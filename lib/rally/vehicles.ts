@@ -1,0 +1,307 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { SharedCarMaterials } from './materials';
+import { CAR_SPECS, VEHICLE_CATALOG, VehicleId } from './types';
+
+export interface RiggedRallyVehicle {
+  id: string;
+  root: THREE.Group;
+  bodyPivot: THREE.Group;
+  wheels: {
+    fl: THREE.Group;
+    fr: THREE.Group;
+    rl: THREE.Group;
+    rr: THREE.Group;
+  };
+  wheelSpinMeshes: THREE.Object3D[];
+  wheelRadius: number;
+  wheelAxleOffsets: {
+    frontZ: number;
+    rearZ: number;
+    halfTrack: number;
+  };
+  taillightMat: THREE.MeshStandardMaterial;
+  dispose?: () => void;
+}
+
+export interface PlayerHeadlightRig {
+  group: THREE.Group;
+  headlightLeft: THREE.SpotLight;
+  headlightRight: THREE.SpotLight;
+  headlightConeL: THREE.Mesh;
+  headlightConeR: THREE.Mesh;
+  dispose: () => void;
+}
+
+// Note: GLTFLoader runs PropertyBinding.sanitizeNodeName(), stripping dots '.' from names.
+// Include both sanitized and raw names as candidates.
+const WHEEL_NODE_CANDIDATES: Record<
+  VehicleId,
+  { fl: string[]; fr: string[]; rl: string[]; rr: string[]; straightenFrontDeg?: number }
+> = {
+  brz: {
+    fl: ['FLW001', 'FLW.001'],
+    fr: ['FRW001', 'FRW.001'],
+    rl: ['RLW001', 'RLW.001'],
+    rr: ['RRW001', 'RRW.001'],
+    straightenFrontDeg: 20, // BRZ GLB has ~20 deg static steering baked into FLW/FRW
+  },
+  alfa155: {
+    fl: ['WHEEL_LF'],
+    fr: ['WHEEL_RF'],
+    rl: ['WHEEL_LR'],
+    rr: ['WHEEL_RR'],
+  },
+  hoonicorn: {
+    fl: ['DEF-WheelFtL_3_38_73', 'DEF-Wheel.Ft.L_3_38_73', 'Hoonicorn-_WheelFtL_2_39_74'],
+    fr: ['DEF-WheelFtR_5_47_89', 'DEF-Wheel.Ft.R_5_47_89', 'Hoonicorn-_WheelFtR_4_48_90'],
+    rl: ['DEF-WheelBkL_7_56_105', 'DEF-Wheel.Bk.L_7_56_105', 'Hoonicorn-_WheelBkL_6_57_106'],
+    rr: ['DEF-WheelBkR_9_65_121', 'DEF-Wheel.Bk.R_9_65_121', 'Hoonicorn-_WheelBkR_8_66_122'],
+  },
+};
+
+/**
+ * Persistent player headlight rig mounted once on the scene (synced to carState),
+ * preventing SpotLight shader recompiles across the world when swapping vehicles.
+ */
+export function createPlayerHeadlightRig(): PlayerHeadlightRig {
+  const group = new THREE.Group();
+
+  const beamGeo = new THREE.ConeGeometry(2.6, 15, 16, 1, true);
+  beamGeo.translate(0, -7.5, 0);
+  beamGeo.rotateX(-Math.PI / 2);
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xffe4a0,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+
+  const headlightConeL = new THREE.Mesh(beamGeo, beamMat);
+  headlightConeL.position.set(-0.62, 0.62, -2.16);
+  group.add(headlightConeL);
+
+  const headlightConeR = new THREE.Mesh(beamGeo, beamMat);
+  headlightConeR.position.set(0.62, 0.62, -2.16);
+  group.add(headlightConeR);
+
+  const headlightLeft = new THREE.SpotLight(0xffe09a, 0, 42, Math.PI / 4.8, 0.65, 1.3);
+  headlightLeft.position.set(-0.62, 0.72, -2.05);
+  const targetL = new THREE.Object3D();
+  targetL.position.set(-1.1, 0.1, -18);
+  group.add(targetL);
+  headlightLeft.target = targetL;
+  group.add(headlightLeft);
+
+  const headlightRight = new THREE.SpotLight(0xffe09a, 0, 42, Math.PI / 4.8, 0.65, 1.3);
+  headlightRight.position.set(0.62, 0.72, -2.05);
+  const targetR = new THREE.Object3D();
+  targetR.position.set(1.1, 0.1, -18);
+  group.add(targetR);
+  headlightRight.target = targetR;
+  group.add(headlightRight);
+
+  return {
+    group,
+    headlightLeft,
+    headlightRight,
+    headlightConeL,
+    headlightConeR,
+    dispose: () => {
+      beamGeo.dispose();
+      beamMat.dispose();
+    },
+  };
+}
+
+function createContactShadow(contactShadowTex: THREE.Texture): THREE.Mesh {
+  const shadowGeo = new THREE.PlaneGeometry(2.55, 5.0);
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    map: contactShadowTex,
+    transparent: true,
+    opacity: 0.82,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const shadowPlane = new THREE.Mesh(shadowGeo, shadowMat);
+  shadowPlane.position.y = 0.015;
+  shadowPlane.renderOrder = 2;
+  return shadowPlane;
+}
+
+const gltfLoader = new GLTFLoader();
+
+function findWheelObject(model: THREE.Object3D, names: string[]): THREE.Object3D | undefined {
+  for (const name of names) {
+    const found = model.getObjectByName(name);
+    if (found) return found;
+  }
+  const normalizedTargets = names.map((n) => n.replace(/[^a-z0-9_]/gi, '').toLowerCase());
+  let fallback: THREE.Object3D | undefined;
+  model.traverse((child) => {
+    if (fallback) return;
+    const norm = child.name.replace(/[^a-z0-9_]/gi, '').toLowerCase();
+    if (normalizedTargets.includes(norm)) {
+      fallback = child;
+    }
+  });
+  return fallback;
+}
+
+/**
+ * Loads an external .glb car model, strips multi-pass transmission shaders,
+ * normalizes it to per-car spec.targetLength with bottom at y = 0 facing -Z forward,
+ * attaches a radial contact shadow, and wraps each wheel node in clean
+ * world-aligned steerPivot -> spinPivot containers.
+ */
+export async function loadGlbRallyVehicle(
+  vehicleId: VehicleId,
+  cars: SharedCarMaterials,
+  contactShadowTex: THREE.Texture
+): Promise<RiggedRallyVehicle> {
+  const entry = VEHICLE_CATALOG.find((v) => v.id === vehicleId);
+  if (!entry?.glbUrl) {
+    throw new Error(`Missing glbUrl for ${vehicleId}`);
+  }
+
+  const gltf = await gltfLoader.loadAsync(entry.glbUrl);
+  const model = gltf.scene;
+
+  model.traverse((child) => {
+    if ((child as THREE.Mesh).isMesh) {
+      const m = child as THREE.Mesh;
+      m.castShadow = true;
+      m.receiveShadow = true;
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) {
+        if (!mat) continue;
+        // Strip multi-pass transmission on imported glass (breaks/stalls Software WebGL)
+        if ('transmission' in mat && (mat as THREE.MeshPhysicalMaterial).transmission > 0) {
+          const phys = mat as THREE.MeshPhysicalMaterial;
+          phys.transmission = 0;
+          phys.thickness = 0;
+          phys.transparent = true;
+          phys.opacity = Math.min(phys.opacity, 0.45);
+          phys.needsUpdate = true;
+        }
+        if ('envMapIntensity' in mat) {
+          (mat as THREE.MeshStandardMaterial).envMapIntensity = 0.85;
+        }
+      }
+    }
+  });
+
+  // 1. Rotate model 180 deg around Y so +Z forward becomes -Z forward
+  const orientWrap = new THREE.Group();
+  model.rotation.y = Math.PI;
+  orientWrap.add(model);
+  orientWrap.updateMatrixWorld(true);
+
+  // 2. Measure bounding box & scale uniformly to per-car targetLength, bottom at y = 0, centered in X/Z
+  const spec = CAR_SPECS[vehicleId];
+  const box = new THREE.Box3().setFromObject(orientWrap);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const targetLength = spec.targetLength;
+  const maxHoriz = Math.max(size.x, size.z) || 1;
+  const scaleFactor = targetLength / maxHoriz;
+
+  orientWrap.scale.setScalar(scaleFactor);
+  orientWrap.position.set(
+    -center.x * scaleFactor,
+    -box.min.y * scaleFactor,
+    -center.z * scaleFactor
+  );
+
+  const root = new THREE.Group();
+  const bodyPivot = new THREE.Group();
+  root.add(bodyPivot);
+  root.add(createContactShadow(contactShadowTex));
+  bodyPivot.add(orientWrap);
+  root.updateMatrixWorld(true);
+
+  // 3. Rig each wheel into clean world-aligned steerPivot -> spinPivot
+  const wheelSpec = WHEEL_NODE_CANDIDATES[vehicleId];
+  const rigWheel = (
+    names: string[],
+    isFront: boolean
+  ): { steer: THREE.Group; spin: THREE.Group; radius: number } => {
+    const steer = new THREE.Group();
+    const spin = new THREE.Group();
+    const neutralAlign = new THREE.Group();
+    steer.add(spin);
+    spin.add(neutralAlign);
+    root.add(steer);
+
+    let radius = 0.32;
+    const wNode = findWheelObject(model, names);
+    if (wNode) {
+      const wBox = new THREE.Box3().setFromObject(wNode);
+      const wCenter = wBox.getCenter(new THREE.Vector3());
+      const wSize = wBox.getSize(new THREE.Vector3());
+      radius = Math.max(0.24, Math.max(wSize.y, wSize.z) * 0.5);
+      steer.position.copy(wCenter);
+      root.updateMatrixWorld(true);
+      neutralAlign.attach(wNode);
+      if (isFront && wheelSpec.straightenFrontDeg) {
+        neutralAlign.rotation.y = THREE.MathUtils.degToRad(wheelSpec.straightenFrontDeg);
+      }
+    }
+    return { steer, spin, radius };
+  };
+
+  const wFL = rigWheel(wheelSpec.fl, true);
+  const wFR = rigWheel(wheelSpec.fr, true);
+  const wRL = rigWheel(wheelSpec.rl, false);
+  const wRR = rigWheel(wheelSpec.rr, false);
+
+  const measuredRadius = (wFL.radius + wFR.radius + wRL.radius + wRR.radius) * 0.25;
+  const frontZ = (wFL.steer.position.z + wFR.steer.position.z) * 0.5;
+  const rearZ = (wRL.steer.position.z + wRR.steer.position.z) * 0.5;
+  const halfTrack =
+    (Math.abs(wFL.steer.position.x) +
+      Math.abs(wFR.steer.position.x) +
+      Math.abs(wRL.steer.position.x) +
+      Math.abs(wRR.steer.position.x)) *
+    0.25;
+
+  const tailMat = cars.taillight.clone();
+
+  const dispose = () => {
+    tailMat.dispose();
+    model.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        mats.forEach((m) => m?.dispose?.());
+      }
+    });
+  };
+
+  return {
+    id: vehicleId,
+    root,
+    bodyPivot,
+    wheels: {
+      fl: wFL.steer,
+      fr: wFR.steer,
+      rl: wRL.steer,
+      rr: wRR.steer,
+    },
+    wheelSpinMeshes: [wFL.spin, wFR.spin, wRL.spin, wRR.spin],
+    wheelRadius: measuredRadius,
+    wheelAxleOffsets: {
+      frontZ,
+      rearZ,
+      halfTrack,
+    },
+    taillightMat: tailMat,
+    dispose,
+  };
+}

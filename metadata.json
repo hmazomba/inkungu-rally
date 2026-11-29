@@ -1,0 +1,6 @@
+{
+  "name": "Alice to Hogsback — Inkungu Rally",
+  "description": "Playable 3D vertical slice of the Alice-to-Hogsback stylized rally stage combining elevated sightline flow, red-clay switchbacks, Sawmill Gymkhana, and misty Amathole forest.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
