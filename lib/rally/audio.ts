@@ -15,6 +15,7 @@ export class RallyAudioEngine {
   private noiseGain: GainNode | null = null;
 
   private muted = false;
+  private coDriverMuted = false;
   private started = false;
   private lastNoteId = '';
 
@@ -96,6 +97,11 @@ export class RallyAudioEngine {
     }
   }
 
+  setCoDriverMuted(muted: boolean) {
+    this.coDriverMuted = muted;
+    if (muted && typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+  }
+
   isMuted() {
     return this.muted;
   }
@@ -146,7 +152,7 @@ export class RallyAudioEngine {
   triggerPaceNoteCue(noteId: string, callText: string) {
     if (noteId === this.lastNoteId) return;
     this.lastNoteId = noteId;
-    if (this.muted) return;
+    if (this.muted || this.coDriverMuted) return;
 
     // Subtle crisp rally intercom chime
     if (this.ctx && this.masterGain) {
@@ -167,7 +173,7 @@ export class RallyAudioEngine {
     // Optional co-driver spoken callout
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
-        window.speechSynthesis.cancel();
+        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) return;
         const utter = new SpeechSynthesisUtterance(callText.replace(/·/g, ', '));
         utter.rate = 1.12;
         utter.pitch = 0.94;
@@ -180,6 +186,7 @@ export class RallyAudioEngine {
   }
 
   resetNotes() {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
     this.lastNoteId = '';
   }
 

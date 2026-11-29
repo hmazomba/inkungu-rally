@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { PACE_NOTES, RallyTrack, SAWMILL_CENTER, SAWMILL_RADIUS, STAGE_TOTAL_METERS } from './trackSpline';
 import { CAR_SPECS, CarSpec, ControlInputs, PaceNote, StageZone, SurfaceType } from './types';
-import type { SolidCollider } from './worldBuilder';
+import type { StaticObstacleGrid } from './obstacles';
 
 export const FIXED_DT = 1 / 120;
 const GROUND_SNAP_HYSTERESIS = 0.04; // 0.04m ground-snap hysteresis
@@ -64,6 +64,7 @@ export interface RivalState {
   prevYaw: number;
   distanceM: number;
   lateralOffset: number;
+  speedMs: number;
   wheelSpin: number;
   prevWheelSpin: number;
   steerAngle: number;
@@ -199,6 +200,7 @@ export function createInitialRivalState(track: RallyTrack): RivalState {
     prevYaw: yaw,
     distanceM: 28,
     lateralOffset: 1.8,
+    speedMs: 0,
     wheelSpin: 0,
     prevWheelSpin: 0,
     steerAngle: 0,
@@ -218,7 +220,7 @@ export function stepCarPhysics120Hz(
   dt: number,
   spec: CarSpec = CAR_SPECS.brz,
   wheelRadius = 0.31,
-  solidColliders: SolidCollider[] = []
+  solidColliders?: StaticObstacleGrid
 ): void {
   const clampedDt = Math.min(dt, 1 / 30);
 
@@ -279,9 +281,9 @@ export function stepCarPhysics120Hz(
   // Per-car torque curve (1.35x low-end punch for steep climbs -> 0.75x top-end, tapering cleanly at topSpeedKmh)
   const topSpeedMs = spec.topSpeedKmh / 3.6;
   const speedFrac = THREE.MathUtils.clamp(Math.abs(vFwd) / topSpeedMs, 0, 1.05);
-  const torqueCurve = THREE.MathUtils.lerp(1.35, 0.75, THREE.MathUtils.clamp(speedFrac, 0, 1));
+  const torqueCurve = THREE.MathUtils.lerp(1.28, 0.42, Math.pow(THREE.MathUtils.clamp(speedFrac, 0, 1), 0.85));
   const topEndFade = 1 - THREE.MathUtils.smoothstep(speedFrac, 0.9, 1.02);
-  let longAccel = inputs.throttle * spec.accel * torqueCurve * topEndFade;
+  let longAccel = inputs.throttle * spec.accel * torqueCurve * topEndFade * THREE.MathUtils.lerp(0.82, 1.05, surf.lateralGrip);
 
   if (inputs.brake > 0.05) {
     if (vFwd > 1.2) {
@@ -297,7 +299,13 @@ export function stepCarPhysics120Hz(
     longAccel -= Math.sign(vFwd) * 9.5;
   }
 
-  longAccel -= vFwd * (surf.rollingDrag * 0.48) + vFwd * Math.abs(vFwd) * 0.0022;
+  longAccel -= vFwd * (surf.rollingDrag * 0.48) + vFwd * Math.abs(vFwd) * 0.0034;
+
+  // Project gravity onto the road in the direction the car is facing.
+  if (state.isGrounded && preOffRoadBlend < 0.5) {
+    const slope = proj.sample.tangent.y * (fwdX * proj.sample.tangent.x + fwdZ * proj.sample.tangent.z);
+    longAccel -= 9.81 * THREE.MathUtils.clamp(slope, -0.45, 0.45) * 0.65;
+  }
 
   const effectiveGrip = (inputs.handbrake ? surf.lateralGrip * 0.34 : surf.lateralGrip) * spec.lateralGrip;
   const yawGain = inputs.handbrake ? 5.3 * (spec.driftYawBoost / 1.75) : 4.0 * steerRatio;
@@ -345,65 +353,11 @@ export function stepCarPhysics120Hz(
   state.offTrackWarning = !postProj.inSawmillArena && absLat > halfRoad + 1.2;
   state.isOffRoad = state.offTrackWarning;
 
-  // Solid collision check ONLY against tree trunks and buildings (+ Sawmill central log stack)
-  const carRadius = 1.08;
-  for (let i = 0; i < solidColliders.length; i++) {
-    const col = solidColliders[i];
-    const dx = state.pos.x - col.x;
-    const dz = state.pos.z - col.z;
-    if (Math.abs(dx) > 14 || Math.abs(dz) > 14) continue;
-
-    if (col.kind === 'circle') {
-      const minDist = col.radius + carRadius;
-      const distSq = dx * dx + dz * dz;
-      if (distSq < minDist * minDist && distSq > 0.0001) {
-        const dist = Math.sqrt(distSq);
-        const nx = dx / dist;
-        const nz = dz / dist;
-        const push = minDist - dist;
-        state.pos.x += nx * push;
-        state.pos.z += nz * push;
-        const vn = state.vel.x * nx + state.vel.z * nz;
-        if (vn < 0) {
-          state.vel.x -= nx * vn * 1.25;
-          state.vel.z -= nz * vn * 1.25;
-          state.vel.multiplyScalar(0.76);
-          state.impactShake = Math.min(0.75, Math.max(state.impactShake, 0.22 + Math.abs(vn) / 28));
-        }
-      }
-    } else {
-      // Oriented bounding box (buildings)
-      const lx = dx * col.cosR - dz * col.sinR;
-      const lz = dx * col.sinR + dz * col.cosR;
-      const limX = col.halfW + carRadius;
-      const limZ = col.halfD + carRadius;
-      if (Math.abs(lx) < limX && Math.abs(lz) < limZ) {
-        const penX = limX - Math.abs(lx);
-        const penZ = limZ - Math.abs(lz);
-        let pushLX = 0;
-        let pushLZ = 0;
-        if (penX < penZ) {
-          pushLX = (lx >= 0 ? 1 : -1) * penX;
-        } else {
-          pushLZ = (lz >= 0 ? 1 : -1) * penZ;
-        }
-        const pushWX = pushLX * col.cosR + pushLZ * col.sinR;
-        const pushWZ = -pushLX * col.sinR + pushLZ * col.cosR;
-        state.pos.x += pushWX;
-        state.pos.z += pushWZ;
-
-        const pLen = Math.hypot(pushWX, pushWZ) || 1;
-        const nx = pushWX / pLen;
-        const nz = pushWZ / pLen;
-        const vn = state.vel.x * nx + state.vel.z * nz;
-        if (vn < 0) {
-          state.vel.x -= nx * vn * 1.22;
-          state.vel.z -= nz * vn * 1.22;
-          state.vel.multiplyScalar(0.72);
-          state.impactShake = Math.min(0.8, Math.max(state.impactShake, 0.25 + Math.abs(vn) / 26));
-        }
-      }
-    }
+  // Resolve against both axle circles using only nearby static obstacles.
+  const impact = solidColliders?.resolve(state.pos, state.vel, nFwdX, nFwdZ) ?? 0;
+  if (impact > 0) {
+    state.impactShake = Math.min(0.8, Math.max(state.impactShake, 0.22 + impact / 28));
+    state.chassisBounceVel -= Math.min(0.38, impact * 0.025);
   }
 
   if (postProj.inSawmillArena) {
@@ -528,7 +482,7 @@ export function stepCarPhysics120Hz(
 
 export function stepRivalAI(
   rival: RivalState,
-  playerDistanceM: number,
+  _playerDistanceM: number,
   track: RallyTrack,
   dt: number
 ): void {
@@ -542,16 +496,21 @@ export function stepRivalAI(
   rival.prevPitch = rival.pitch;
   rival.prevRoll = rival.roll;
 
-  const targetSample = track.getSampleAtDistance(rival.distanceM);
-  const curvatureSlow = THREE.MathUtils.clamp(1 - targetSample.curvature * 9.5, 0.64, 1.0);
-  const baseSpeed = 28.5 * curvatureSlow;
-  const gap = playerDistanceM - rival.distanceM;
-  const catchup = THREE.MathUtils.clamp(gap * 0.24, -4.0, 10.5);
-  const speedMs = Math.max(15, baseSpeed + catchup);
-
-  // Convert world m/s into stage distance meters/sec using spline world-to-stage ratio (~1.72x)
+  // Plan ahead for corners; speed changes are bounded so Slate does not rubber-band.
   const stageScale = STAGE_TOTAL_METERS / Math.max(1, track.totalWorldLength);
-  rival.distanceM = Math.min(STAGE_TOTAL_METERS - 8, rival.distanceM + speedMs * stageScale * clampedDt);
+  const lookAhead = Math.max(25, rival.speedMs * 2.2 * stageScale);
+  let maxCurvature = 0;
+  for (let i = 0; i <= 4; i++) {
+    const sample = track.getSampleAtDistance(rival.distanceM + lookAhead * i / 4);
+    maxCurvature = Math.max(maxCurvature, sample.curvature);
+  }
+  const cornerSpeed = Math.sqrt(5.5 / Math.max(0.004, maxCurvature));
+  const targetSpeed = Math.min(28, Math.max(9, cornerSpeed));
+  const acceleration = targetSpeed < rival.speedMs ? 11 : 5;
+  rival.speedMs = THREE.MathUtils.clamp(targetSpeed, rival.speedMs - acceleration * clampedDt, rival.speedMs + acceleration * clampedDt);
+  if (rival.distanceM >= STAGE_TOTAL_METERS) rival.speedMs = 0;
+  const speedMs = rival.speedMs;
+  rival.distanceM = Math.min(STAGE_TOTAL_METERS, rival.distanceM + speedMs * stageScale * clampedDt);
   const tCont = THREE.MathUtils.clamp(rival.distanceM / STAGE_TOTAL_METERS, 0, 1);
   const curvePos = track.curve.getPointAt(tCont);
   const curveTan = track.curve.getTangentAt(tCont).normalize();

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { NatureMaterialSet, SharedCarMaterials, WorldTextures } from './materials';
 import { RallyTrack, SAWMILL_CENTER, SAWMILL_RADIUS, STAGE_TOTAL_METERS } from './trackSpline';
 import { DestructibleBarrierSystem } from './barriers';
+import { StaticObstacleGrid } from './obstacles';
 
 export type SolidCollider =
   | { kind: 'circle'; x: number; z: number; radius: number }
@@ -11,7 +12,7 @@ export interface WorldHandles {
   root: THREE.Group;
   occluders: THREE.Object3D[];
   barriers: DestructibleBarrierSystem;
-  solidColliders: SolidCollider[];
+  solidColliders: StaticObstacleGrid;
   windsockMesh: THREE.Mesh;
   mistSprites: THREE.Sprite[];
   sunbeamMeshes: THREE.Mesh[];
@@ -424,6 +425,7 @@ export function buildRallyWorld(
     const sx = 0.55 + rand() * 1.15;
     const sy = 0.42 + rand() * 0.75;
     const sz = 0.55 + rand() * 1.1;
+    solidColliders.push({ kind: 'circle', x: bx, z: bz, radius: Math.max(sx, sz) * 0.8 });
     riverBoulderPositions.push({
       pos: new THREE.Vector3(bx, tInfo.height - sy * 0.22, bz),
       scale: new THREE.Vector3(sx, sy, sz),
@@ -981,6 +983,16 @@ export function buildRallyWorld(
   const pineCone3Geo = new THREE.ConeGeometry(1.5, 3.8, 7);
   pineCone3Geo.translate(0, 11.7, 0);
 
+  for (const geo of [pineCone1Geo, pineCone2Geo, pineCone3Geo]) {
+    const vertices = geo.attributes.position;
+    for (let i = 0; i < vertices.count; i++) {
+      const x = vertices.getX(i), z = vertices.getZ(i);
+      const variation = 0.78 + 0.22 * Math.abs(Math.sin(x * 3.4 + z * 4.7));
+      vertices.setXYZ(i, x * variation, vertices.getY(i) + Math.sin(x * 4 + z * 3) * 0.16, z * variation);
+    }
+    geo.computeVertexNormals();
+  }
+
   const cPineDark = new THREE.Color(0x2a4a28);
   const cPineLight = new THREE.Color(0x3d6134);
   const pineTints = pinePositions.map(() => {
@@ -1024,7 +1036,8 @@ export function buildRallyWorld(
   }
 
   // Faceted Stratified Rock & Cliff Geometry (slate #594f49 on steep faces, mossy #4e6135 on upward faces)
-  const cSlateFace = new THREE.Color(0x594f49);
+  const cSlateFace = new THREE.Color(0x45484f);
+  const cSunlitFace = new THREE.Color(0x8c725e);
   const cMossTop = new THREE.Color(0x4e6135);
   const buildStratifiedRockGeo = (seedPhase: number, yShift = 0): THREE.BufferGeometry => {
     const base = new THREE.IcosahedronGeometry(1.0, 1);
@@ -1046,9 +1059,10 @@ export function buildRallyWorld(
     for (let i = 0; i < pos.count; i++) {
       const ny = norm.getY(i);
       const mossT = THREE.MathUtils.smoothstep(ny, 0.58, 0.76);
-      const cr = THREE.MathUtils.lerp(cSlateFace.r, cMossTop.r, mossT);
-      const cg = THREE.MathUtils.lerp(cSlateFace.g, cMossTop.g, mossT);
-      const cb = THREE.MathUtils.lerp(cSlateFace.b, cMossTop.b, mossT);
+      const light = THREE.MathUtils.clamp(norm.getX(i) * 0.35 + 0.45, 0.12, 0.8);
+      const cr = THREE.MathUtils.lerp(THREE.MathUtils.lerp(cSlateFace.r, cSunlitFace.r, light), cMossTop.r, mossT);
+      const cg = THREE.MathUtils.lerp(THREE.MathUtils.lerp(cSlateFace.g, cSunlitFace.g, light), cMossTop.g, mossT);
+      const cb = THREE.MathUtils.lerp(THREE.MathUtils.lerp(cSlateFace.b, cSunlitFace.b, light), cMossTop.b, mossT);
       vColors[i * 3] = cr;
       vColors[i * 3 + 1] = cg;
       vColors[i * 3 + 2] = cb;
@@ -1079,6 +1093,9 @@ export function buildRallyWorld(
     true
   );
   if (rockInst) occluders.push(rockInst);
+  for (const rock of rockPositions) {
+    solidColliders.push({ kind: 'circle', x: rock.x, z: rock.z, radius: Math.max(rock.sx, rock.sz) * 0.7 });
+  }
 
   // Stratified Faceted Cliff Walls along inner uphill turns
   const cliffGeo = buildStratifiedRockGeo(4.7, 0.38);
@@ -1095,6 +1112,89 @@ export function buildRallyWorld(
     true
   );
   if (cliffInst) occluders.push(cliffInst);
+
+  // Low-poly valley ridges sit beyond the switchback guardrail.
+  const valleyHills = Array.from({ length: 16 }, (_, i) => {
+    const sample = track.getSampleAtDistance(350 + i * 65);
+    const offset = 175 + (i % 3) * 32;
+    return { x: sample.position.x - sample.right.x * offset,
+      z: sample.position.z - sample.right.z * offset,
+      y: sample.position.y - 48 - (i % 3) * 5, scale: 42 + (i % 4) * 5 };
+  });
+  const hillGeo = new THREE.IcosahedronGeometry(1, 1);
+  const hillMat = new THREE.MeshStandardMaterial({ color: 0xb9985b, flatShading: true, roughness: 1 });
+  disposables.push(hillMat);
+  addInstanced(hillGeo, hillMat, valleyHills.length, (i, dummy) => {
+    const hill = valleyHills[i];
+    dummy.position.set(hill.x, hill.y, hill.z);
+    dummy.rotation.set(0, i * 1.7, 0);
+    dummy.scale.set(hill.scale * 1.8, 20, hill.scale);
+  }, false);
+  const acaciaTrunk = new THREE.CylinderGeometry(0.45, 0.75, 6, 5);
+  const acaciaCrown = new THREE.DodecahedronGeometry(1, 0);
+  const acaciaBark = new THREE.MeshStandardMaterial({ color: 0x514535, roughness: 1, flatShading: true });
+  const acaciaLeaf = new THREE.MeshStandardMaterial({ color: 0x62673d, roughness: 1, flatShading: true });
+  disposables.push(acaciaBark, acaciaLeaf);
+  addInstanced(acaciaTrunk, acaciaBark, valleyHills.length, (i, dummy) => {
+    const hill = valleyHills[i]; dummy.position.set(hill.x, hill.y + 22, hill.z);
+  }, false);
+  addInstanced(acaciaCrown, acaciaLeaf, valleyHills.length, (i, dummy) => {
+    const hill = valleyHills[i]; dummy.position.set(hill.x, hill.y + 26, hill.z);
+    dummy.rotation.set(0, i, 0); dummy.scale.set(8, 2.1, 6);
+  }, false);
+
+  // Reproducible shoulder scatter, batched into two draw calls.
+  const scatter = Array.from({ length: 1200 }, (_, i) => {
+    const sample = track.getSampleAtDistance((i + rand()) / 1200 * STAGE_TOTAL_METERS);
+    const side = i % 2 ? 1 : -1;
+    const offset = sample.width * 0.5 + 1.5 + rand() * 8;
+    const x = sample.position.x + sample.right.x * side * offset;
+    const z = sample.position.z + sample.right.z * side * offset;
+    return { x, z, y: track.getTerrainHeight(x, z).height, yaw: rand() * Math.PI * 2, scale: 0.6 + rand() * 0.8 };
+  });
+  const fernGeo = new THREE.ConeGeometry(0.42, 1.0, 5);
+  fernGeo.translate(0, 0.35, 0);
+  addInstanced(fernGeo, nature.fernGrass, 800, (i, dummy) => {
+    const item = scatter[i];
+    dummy.position.set(item.x, item.y, item.z);
+    dummy.rotation.set(0, item.yaw, 0.16);
+    dummy.scale.set(item.scale * 1.4, item.scale, item.scale * 1.4);
+  }, false);
+  const pebbleGeo = new THREE.IcosahedronGeometry(0.23, 0);
+  const pebbleMat = new THREE.MeshStandardMaterial({ color: 0x62594f, roughness: 1, flatShading: true });
+  disposables.push(pebbleMat);
+  addInstanced(pebbleGeo, pebbleMat, scatter.length, (i, dummy) => {
+    const item = scatter[i];
+    dummy.position.set(item.x + 0.5, item.y + 0.08, item.z - 0.35);
+    dummy.rotation.set(0, item.yaw, 0);
+    dummy.scale.set(item.scale, item.scale * 0.55, item.scale * 1.2);
+  }, false);
+
+  // Fine roadside grasses and a broken carpet of pine needles on the plateau.
+  const tuftGeo = new THREE.ConeGeometry(0.32, 0.85, 4);
+  tuftGeo.translate(0, 0.35, 0);
+  addInstanced(tuftGeo, nature.fernGrass, bushPositions.length * 2, (i, dummy) => {
+    const bush = bushPositions[Math.floor(i / 2)];
+    dummy.position.set(bush.x + (i % 2 ? 1.0 : -0.9), bush.y + 0.12, bush.z + (i % 2 ? -0.5 : 0.6));
+    dummy.rotation.set(0, bush.r, (i % 2 ? 1 : -1) * 0.15);
+    dummy.scale.setScalar(bush.s * 0.8);
+  }, false);
+
+  const needleGeo = new THREE.CircleGeometry(1, 7);
+  needleGeo.rotateX(-Math.PI / 2);
+  const needleMat = new THREE.MeshStandardMaterial({ color: 0x69492e, roughness: 1, side: THREE.DoubleSide });
+  disposables.push(needleMat);
+  const needleSamples = track.samples.filter((sample, i) => sample.zone === 'forest' && i % 5 === 0);
+  addInstanced(needleGeo, needleMat, needleSamples.length, (i, dummy) => {
+    const sample = needleSamples[i];
+    const side = i % 2 ? 1 : -1;
+    const offset = sample.width * 0.5 + 0.7;
+    const x = sample.position.x + sample.right.x * offset * side;
+    const z = sample.position.z + sample.right.z * offset * side;
+    dummy.position.set(x, track.getTerrainHeight(x, z).height + 0.09, z);
+    dummy.rotation.set(0, i * 1.7, 0);
+    dummy.scale.set(1.3, 1, 2.2);
+  }, false);
 
   // Upright Multi-Lobe Dark Scrub Bushes along road shoulders (replaces inverted cones)
   const bushLobe1 = new THREE.DodecahedronGeometry(0.65, 0);
@@ -1207,11 +1307,16 @@ export function buildRallyWorld(
   const coneGeo = new THREE.ConeGeometry(0.28, 0.72, 8);
   coneGeo.translate(0, 0.36, 0);
   const coneMat = new THREE.MeshStandardMaterial({ color: 0xe65322, roughness: 0.7 });
-  disposables.push(coneGeo, coneMat);
+  const coneStripeGeo = new THREE.CylinderGeometry(0.11, 0.19, 0.16, 8, 1, true);
+  const coneStripeMat = new THREE.MeshStandardMaterial({ color: 0xf2e8d9, roughness: 0.8 });
+  disposables.push(coneGeo, coneMat, coneStripeGeo, coneStripeMat);
   for (let i = 0; i < conePositions.length; i++) {
     const c = conePositions[i];
     const cone = new THREE.Mesh(coneGeo, coneMat);
     cone.position.set(c.x, c.y, c.z);
+    const stripe = new THREE.Mesh(coneStripeGeo, coneStripeMat);
+    stripe.position.y = 0.38;
+    cone.add(stripe);
     root.add(cone);
     barriers.register(c.trackDist, cone.position, c.outward, cone, 0.85);
   }
@@ -1273,16 +1378,33 @@ export function buildRallyWorld(
 
   // Golden sunbeams filtering through pine canopies (Sawmill & Switchbacks)
   const sunbeamMeshes: THREE.Mesh[] = [];
-  const sunbeamGeo = new THREE.ConeGeometry(9, 44, 12, 1, true);
+  const sunbeamGeo = new THREE.PlaneGeometry(22, 54);
+  const rayCanvas = document.createElement('canvas');
+  rayCanvas.width = 64; rayCanvas.height = 128;
+  const rayContext = rayCanvas.getContext('2d')!;
+  const rayX = rayContext.createLinearGradient(0, 0, 64, 0);
+  rayX.addColorStop(0, 'rgba(255,255,255,0)');
+  rayX.addColorStop(0.5, 'rgba(255,255,255,1)');
+  rayX.addColorStop(1, 'rgba(255,255,255,0)');
+  rayContext.fillStyle = rayX; rayContext.fillRect(0, 0, 64, 128);
+  rayContext.globalCompositeOperation = 'destination-in';
+  const rayY = rayContext.createLinearGradient(0, 0, 0, 128);
+  rayY.addColorStop(0, 'rgba(255,255,255,0)');
+  rayY.addColorStop(0.45, 'rgba(255,255,255,1)');
+  rayY.addColorStop(1, 'rgba(255,255,255,0)');
+  rayContext.fillStyle = rayY; rayContext.fillRect(0, 0, 64, 128);
+  const rayTexture = new THREE.CanvasTexture(rayCanvas);
+  rayTexture.colorSpace = THREE.SRGBColorSpace;
   const sunbeamMat = new THREE.MeshBasicMaterial({
     color: 0xffdf99,
+    map: rayTexture,
     transparent: true,
-    opacity: 0.055,
+    opacity: 0.11,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
   });
-  disposables.push(sunbeamGeo, sunbeamMat);
+  disposables.push(sunbeamGeo, sunbeamMat, rayTexture);
 
   const beamCoords: [number, number, number][] = [
     [SAWMILL_CENTER.x - 4, SAWMILL_CENTER.y + 18, SAWMILL_CENTER.z - 8],
@@ -1294,12 +1416,14 @@ export function buildRallyWorld(
     const beam = new THREE.Mesh(sunbeamGeo, sunbeamMat);
     beam.position.set(bx, by, bz);
     beam.rotation.z = 0.42;
+    beam.rotation.y = -0.65;
     beam.rotation.x = -0.22;
     sunbeamMeshes.push(beam);
     root.add(beam);
   }
 
   const updateAtmosphere = (time: number, fogDensity: number, gymkhanaProgress: number) => {
+    sunbeamMat.opacity = THREE.MathUtils.lerp(0.11, 0.035, THREE.MathUtils.clamp((fogDensity - 0.0042) / 0.017, 0, 1));
     // Windsock flutter in Sawmill breeze
     windsockMesh.rotation.y = Math.sin(time * 2.4) * 0.22 + 0.4;
     windsockMesh.rotation.z = Math.sin(time * 3.8) * 0.08 - 0.14;
@@ -1330,7 +1454,7 @@ export function buildRallyWorld(
     root,
     occluders,
     barriers,
-    solidColliders,
+    solidColliders: new StaticObstacleGrid(solidColliders),
     windsockMesh,
     mistSprites,
     sunbeamMeshes,

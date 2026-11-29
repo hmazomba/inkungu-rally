@@ -19,6 +19,8 @@ import { ControlInputs, TelemetrySnapshot } from '@/lib/rally/types';
 interface RallyHudProps {
   telemetry: TelemetrySnapshot;
   muted: boolean;
+  coDriverMuted: boolean;
+  onToggleCoDriver: () => void;
   onToggleMute: () => void;
   onTogglePause: () => void;
   onCycleCamera: () => void;
@@ -56,6 +58,8 @@ function PaceNoteIcon({ direction }: { direction: TelemetrySnapshot['paceNote'][
 export default function RallyHud({
   telemetry,
   muted,
+  coDriverMuted,
+  onToggleCoDriver,
   onToggleMute,
   onTogglePause,
   onCycleCamera,
@@ -151,6 +155,15 @@ export default function RallyHud({
             aria-label="Reset Stage"
           >
             <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onToggleCoDriver}
+            aria-label={coDriverMuted ? 'Unmute co-driver' : 'Mute co-driver'}
+            aria-pressed={coDriverMuted}
+            className="h-9 px-2 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/14 text-xs text-[#F5EFEA]"
+          >
+            {coDriverMuted ? 'Notes off' : 'Notes on'}
           </button>
           <button
             type="button"
