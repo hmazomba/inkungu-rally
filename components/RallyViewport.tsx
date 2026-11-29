@@ -213,6 +213,31 @@ export default function RallyViewport({
       950
     );
 
+    // Camera-centred sky: no texture downloads and no far-plane clipping as the car travels.
+    const skyGeo = new THREE.SphereGeometry(700, 32, 20);
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false, fog: false,
+      uniforms: { uMist: { value: 0 }, uSun: { value: new THREE.Vector3(68, 38, -52).normalize() } },
+      vertexShader: `varying vec3 vDir; void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `uniform float uMist; uniform vec3 uSun; varying vec3 vDir;
+        void main() {
+          vec3 direction = normalize(vDir); float h = max(direction.y, 0.0);
+          vec3 col = mix(vec3(1.0,0.78,0.57), vec3(0.91,0.50,0.31), smoothstep(0.0,0.30,h));
+          col = mix(col, vec3(0.32,0.45,0.58), smoothstep(0.20,0.90,h));
+          float sun = max(dot(direction, normalize(uSun)),0.0);
+          col += vec3(1.0,0.72,0.40) * pow(sun, 24.0) * 0.5;
+          col += vec3(1.0,0.91,0.73) * smoothstep(0.997,0.9994,sun);
+          col = mix(col, vec3(0.59,0.66,0.69), uMist * 0.75);
+          gl_FragColor = vec4(col,1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    });
+    const skyDome = new THREE.Mesh(skyGeo, skyMat);
+    skyDome.frustumCulled = false;
+    skyDome.renderOrder = -1000;
+    scene.add(skyDome);
+
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envRT.texture;
@@ -721,7 +746,7 @@ export default function RallyViewport({
         fog.density = THREE.MathUtils.damp(fog.density, targetFogDensity, 3.2, dt);
 
         _skyBlend.copy(_clearSky).lerp(_mistSky, mistFactor);
-        (scene.background as THREE.Color).copy(_skyBlend);
+        skyMat.uniforms.uMist.value = mistFactor;
         fog.color.copy(_skyBlend);
         sunLight.color.copy(_clearSun).lerp(_mistSun, mistFactor);
         sunLight.intensity = THREE.MathUtils.lerp(2.8, 1.5, mistFactor);
@@ -888,6 +913,7 @@ export default function RallyViewport({
         audio.update(1100, 0, 0, 0, carState.surface, false);
       }
 
+      skyDome.position.copy(camera.position);
       const gymProgressNow = THREE.MathUtils.clamp(carState.gymkhanaAngleAccum / (Math.PI * 2), 0, 1);
       world.updateAtmosphere(totalTime, fog.density, gymProgressNow);
       fx.setAtmosphere(viewportHeight * pixelRatio, camera.fov, _skyBlend, fog.density);
@@ -933,6 +959,8 @@ export default function RallyViewport({
       playerHeadlights.dispose();
       audio.dispose();
       fx.dispose();
+      skyGeo.dispose();
+      skyMat.dispose();
       world.dispose();
       disposeMaterials();
       envRT.dispose();
