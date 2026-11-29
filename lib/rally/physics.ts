@@ -64,6 +64,7 @@ export interface RivalState {
   prevYaw: number;
   distanceM: number;
   lateralOffset: number;
+  speedMs: number;
   wheelSpin: number;
   prevWheelSpin: number;
   steerAngle: number;
@@ -199,6 +200,7 @@ export function createInitialRivalState(track: RallyTrack): RivalState {
     prevYaw: yaw,
     distanceM: 28,
     lateralOffset: 1.8,
+    speedMs: 0,
     wheelSpin: 0,
     prevWheelSpin: 0,
     steerAngle: 0,
@@ -480,7 +482,7 @@ export function stepCarPhysics120Hz(
 
 export function stepRivalAI(
   rival: RivalState,
-  playerDistanceM: number,
+  _playerDistanceM: number,
   track: RallyTrack,
   dt: number
 ): void {
@@ -494,16 +496,21 @@ export function stepRivalAI(
   rival.prevPitch = rival.pitch;
   rival.prevRoll = rival.roll;
 
-  const targetSample = track.getSampleAtDistance(rival.distanceM);
-  const curvatureSlow = THREE.MathUtils.clamp(1 - targetSample.curvature * 9.5, 0.64, 1.0);
-  const baseSpeed = 28.5 * curvatureSlow;
-  const gap = playerDistanceM - rival.distanceM;
-  const catchup = THREE.MathUtils.clamp(gap * 0.24, -4.0, 10.5);
-  const speedMs = Math.max(15, baseSpeed + catchup);
-
-  // Convert world m/s into stage distance meters/sec using spline world-to-stage ratio (~1.72x)
+  // Plan ahead for corners; speed changes are bounded so Slate does not rubber-band.
   const stageScale = STAGE_TOTAL_METERS / Math.max(1, track.totalWorldLength);
-  rival.distanceM = Math.min(STAGE_TOTAL_METERS - 8, rival.distanceM + speedMs * stageScale * clampedDt);
+  const lookAhead = Math.max(25, rival.speedMs * 2.2 * stageScale);
+  let maxCurvature = 0;
+  for (let i = 0; i <= 4; i++) {
+    const sample = track.getSampleAtDistance(rival.distanceM + lookAhead * i / 4);
+    maxCurvature = Math.max(maxCurvature, sample.curvature);
+  }
+  const cornerSpeed = Math.sqrt(5.5 / Math.max(0.004, maxCurvature));
+  const targetSpeed = Math.min(28, Math.max(9, cornerSpeed));
+  const acceleration = targetSpeed < rival.speedMs ? 11 : 5;
+  rival.speedMs = THREE.MathUtils.clamp(targetSpeed, rival.speedMs - acceleration * clampedDt, rival.speedMs + acceleration * clampedDt);
+  if (rival.distanceM >= STAGE_TOTAL_METERS) rival.speedMs = 0;
+  const speedMs = rival.speedMs;
+  rival.distanceM = Math.min(STAGE_TOTAL_METERS, rival.distanceM + speedMs * stageScale * clampedDt);
   const tCont = THREE.MathUtils.clamp(rival.distanceM / STAGE_TOTAL_METERS, 0, 1);
   const curvePos = track.curve.getPointAt(tCont);
   const curveTan = track.curve.getTangentAt(tCont).normalize();

@@ -41,6 +41,7 @@ interface RallyViewportProps {
   cameraMode: CameraMode;
   selectedVehicle: VehicleId;
   muted: boolean;
+  coDriverMuted: boolean;
   resetToken: number;
   touchInputsRef: React.MutableRefObject<ControlInputs>;
   onTelemetry: (snap: TelemetrySnapshot) => void;
@@ -107,6 +108,7 @@ export default function RallyViewport({
   cameraMode,
   selectedVehicle,
   muted,
+  coDriverMuted,
   resetToken,
   touchInputsRef,
   onTelemetry,
@@ -150,6 +152,10 @@ export default function RallyViewport({
   useEffect(() => {
     audioRef.current?.setMuted(muted);
   }, [muted]);
+
+  useEffect(() => {
+    audioRef.current?.setCoDriverMuted(coDriverMuted);
+  }, [coDriverMuted]);
 
   useEffect(() => {
     callbacksRef.current = {
@@ -848,7 +854,9 @@ export default function RallyViewport({
         sunLight.position.set(_renderPos.x + 68, _renderPos.y + 38, _renderPos.z - 52);
         sunLight.target.position.copy(_renderPos);
 
-        const activeNote = getActivePaceNote(carState.distanceM);
+        // The spline uses a stage-distance scale; look ahead roughly two seconds in world space.
+        const noteLead = THREE.MathUtils.clamp(carState.speedMs * 2 * STAGE_TOTAL_METERS / track.totalWorldLength, 0, 100);
+        const activeNote = getActivePaceNote(carState.distanceM + noteLead);
         audio.triggerPaceNoteCue(activeNote.id, activeNote.callText);
         audio.update(
           carState.rpm,

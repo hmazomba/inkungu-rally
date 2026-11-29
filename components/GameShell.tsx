@@ -49,6 +49,7 @@ export default function GameShell() {
   const [selectedVehicle, setSelectedVehicle] = useState<VehicleId>('brz');
   const [vehicleLoading, setVehicleLoading] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [coDriverMuted, setCoDriverMuted] = useState(false);
   const [resetToken, setResetToken] = useState(0);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(INITIAL_TELEMETRY);
   const [finishStats, setFinishStats] = useState<{ timeSec: number; gymkhanaScore: number } | null>(null);
@@ -99,6 +100,7 @@ export default function GameShell() {
         cameraMode={cameraMode}
         selectedVehicle={selectedVehicle}
         muted={muted}
+        coDriverMuted={coDriverMuted}
         resetToken={resetToken}
         touchInputsRef={touchInputsRef}
         onTelemetry={setTelemetry}
@@ -223,6 +225,8 @@ export default function GameShell() {
         <RallyHud
           telemetry={telemetry}
           muted={muted}
+          coDriverMuted={coDriverMuted}
+          onToggleCoDriver={() => setCoDriverMuted((value) => !value)}
           onToggleMute={() => setMuted((m) => !m)}
           onTogglePause={handleTogglePause}
           onCycleCamera={handleCycleCamera}
