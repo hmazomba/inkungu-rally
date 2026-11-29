@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { NatureMaterialSet, SharedCarMaterials, WorldTextures } from './materials';
 import { RallyTrack, SAWMILL_CENTER, SAWMILL_RADIUS, STAGE_TOTAL_METERS } from './trackSpline';
 import { DestructibleBarrierSystem } from './barriers';
+import { StaticObstacleGrid } from './obstacles';
 
 export type SolidCollider =
   | { kind: 'circle'; x: number; z: number; radius: number }
@@ -11,7 +12,7 @@ export interface WorldHandles {
   root: THREE.Group;
   occluders: THREE.Object3D[];
   barriers: DestructibleBarrierSystem;
-  solidColliders: SolidCollider[];
+  solidColliders: StaticObstacleGrid;
   windsockMesh: THREE.Mesh;
   mistSprites: THREE.Sprite[];
   sunbeamMeshes: THREE.Mesh[];
@@ -424,6 +425,7 @@ export function buildRallyWorld(
     const sx = 0.55 + rand() * 1.15;
     const sy = 0.42 + rand() * 0.75;
     const sz = 0.55 + rand() * 1.1;
+    solidColliders.push({ kind: 'circle', x: bx, z: bz, radius: Math.max(sx, sz) * 0.8 });
     riverBoulderPositions.push({
       pos: new THREE.Vector3(bx, tInfo.height - sy * 0.22, bz),
       scale: new THREE.Vector3(sx, sy, sz),
@@ -1079,6 +1081,9 @@ export function buildRallyWorld(
     true
   );
   if (rockInst) occluders.push(rockInst);
+  for (const rock of rockPositions) {
+    solidColliders.push({ kind: 'circle', x: rock.x, z: rock.z, radius: Math.max(rock.sx, rock.sz) * 0.7 });
+  }
 
   // Stratified Faceted Cliff Walls along inner uphill turns
   const cliffGeo = buildStratifiedRockGeo(4.7, 0.38);
@@ -1095,6 +1100,32 @@ export function buildRallyWorld(
     true
   );
   if (cliffInst) occluders.push(cliffInst);
+
+  // Fine roadside grasses and a broken carpet of pine needles on the plateau.
+  const tuftGeo = new THREE.ConeGeometry(0.32, 0.85, 4);
+  tuftGeo.translate(0, 0.35, 0);
+  addInstanced(tuftGeo, nature.fernGrass, bushPositions.length * 2, (i, dummy) => {
+    const bush = bushPositions[Math.floor(i / 2)];
+    dummy.position.set(bush.x + (i % 2 ? 1.0 : -0.9), bush.y + 0.12, bush.z + (i % 2 ? -0.5 : 0.6));
+    dummy.rotation.set(0, bush.r, (i % 2 ? 1 : -1) * 0.15);
+    dummy.scale.setScalar(bush.s * 0.8);
+  }, false);
+
+  const needleGeo = new THREE.CircleGeometry(1, 7);
+  needleGeo.rotateX(-Math.PI / 2);
+  const needleMat = new THREE.MeshStandardMaterial({ color: 0x69492e, roughness: 1, side: THREE.DoubleSide });
+  disposables.push(needleMat);
+  const needleSamples = track.samples.filter((sample, i) => sample.zone === 'forest' && i % 5 === 0);
+  addInstanced(needleGeo, needleMat, needleSamples.length, (i, dummy) => {
+    const sample = needleSamples[i];
+    const side = i % 2 ? 1 : -1;
+    const offset = sample.width * 0.5 + 0.7;
+    const x = sample.position.x + sample.right.x * offset * side;
+    const z = sample.position.z + sample.right.z * offset * side;
+    dummy.position.set(x, track.getTerrainHeight(x, z).height + 0.09, z);
+    dummy.rotation.set(0, i * 1.7, 0);
+    dummy.scale.set(1.3, 1, 2.2);
+  }, false);
 
   // Upright Multi-Lobe Dark Scrub Bushes along road shoulders (replaces inverted cones)
   const bushLobe1 = new THREE.DodecahedronGeometry(0.65, 0);
@@ -1207,11 +1238,16 @@ export function buildRallyWorld(
   const coneGeo = new THREE.ConeGeometry(0.28, 0.72, 8);
   coneGeo.translate(0, 0.36, 0);
   const coneMat = new THREE.MeshStandardMaterial({ color: 0xe65322, roughness: 0.7 });
-  disposables.push(coneGeo, coneMat);
+  const coneStripeGeo = new THREE.CylinderGeometry(0.11, 0.19, 0.16, 8, 1, true);
+  const coneStripeMat = new THREE.MeshStandardMaterial({ color: 0xf2e8d9, roughness: 0.8 });
+  disposables.push(coneGeo, coneMat, coneStripeGeo, coneStripeMat);
   for (let i = 0; i < conePositions.length; i++) {
     const c = conePositions[i];
     const cone = new THREE.Mesh(coneGeo, coneMat);
     cone.position.set(c.x, c.y, c.z);
+    const stripe = new THREE.Mesh(coneStripeGeo, coneStripeMat);
+    stripe.position.y = 0.38;
+    cone.add(stripe);
     root.add(cone);
     barriers.register(c.trackDist, cone.position, c.outward, cone, 0.85);
   }
@@ -1330,7 +1366,7 @@ export function buildRallyWorld(
     root,
     occluders,
     barriers,
-    solidColliders,
+    solidColliders: new StaticObstacleGrid(solidColliders),
     windsockMesh,
     mistSprites,
     sunbeamMeshes,
