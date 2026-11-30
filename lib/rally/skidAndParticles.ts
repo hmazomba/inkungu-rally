@@ -6,19 +6,6 @@ const MAX_PARTICLES = 480;
 const MAX_GRAVEL_CHIPS = 240;
 const SKID_FADE_SECONDS = 14;
 
-interface ParticleSlot {
-  active: boolean;
-  age: number;
-  life: number;
-  gravity: number;
-  pos: THREE.Vector3;
-  vel: THREE.Vector3;
-  startSize: number;
-  endSize: number;
-  peakAlpha: number;
-  color: THREE.Color;
-}
-
 interface GravelSlot {
   active: boolean;
   age: number;
@@ -56,10 +43,12 @@ export class SkidAndParticleSystem {
   private puffMat: THREE.ShaderMaterial;
   private puffPoints: THREE.Points;
   private puffPositions: Float32Array;
-  private puffSizes: Float32Array;
-  private puffAlphas: Float32Array;
+  private puffVelocity: Float32Array;
+  private puffTiming: Float32Array;
+  private puffShape: Float32Array;
   private puffColors: Float32Array;
-  private particles: ParticleSlot[] = [];
+  private puffTime = 0;
+  private puffDirty = false;
   private particleHead = 0;
   private spawnAccum = 0;
 
@@ -125,37 +114,55 @@ export class SkidAndParticleSystem {
     // 2. Soft billboard dust/smoke/splash puffs using THREE.Points
     this.puffGeo = new THREE.BufferGeometry();
     this.puffPositions = new Float32Array(MAX_PARTICLES * 3);
-    this.puffSizes = new Float32Array(MAX_PARTICLES);
-    this.puffAlphas = new Float32Array(MAX_PARTICLES);
+    this.puffVelocity = new Float32Array(MAX_PARTICLES * 3);
+    this.puffTiming = new Float32Array(MAX_PARTICLES * 4);
+    this.puffShape = new Float32Array(MAX_PARTICLES * 3);
     this.puffColors = new Float32Array(MAX_PARTICLES * 3);
 
     this.puffGeo.setAttribute('position', new THREE.BufferAttribute(this.puffPositions, 3));
-    this.puffGeo.setAttribute('aSize', new THREE.BufferAttribute(this.puffSizes, 1));
-    this.puffGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.puffAlphas, 1));
+    this.puffGeo.setAttribute('aVelocity', new THREE.BufferAttribute(this.puffVelocity, 3));
+    this.puffGeo.setAttribute('aTiming', new THREE.BufferAttribute(this.puffTiming, 4));
+    this.puffGeo.setAttribute('aShape', new THREE.BufferAttribute(this.puffShape, 3));
     this.puffGeo.setAttribute('aColor', new THREE.BufferAttribute(this.puffColors, 3));
 
     this.puffMat = new THREE.ShaderMaterial({
       uniforms: {
         uMap: { value: softDustTexture },
         uScale: { value: 650.0 },
+        uTime: { value: 0.0 },
         uFogColor: { value: new THREE.Color(0xe6a173) },
         uFogDensity: { value: 0.0042 },
       },
       vertexShader: `
-        attribute float aSize;
-        attribute float aAlpha;
+        attribute vec3 aVelocity;
+        // spawn time, lifetime, vertical acceleration, seed
+        attribute vec4 aTiming;
+        // initial size, final size, peak opacity
+        attribute vec3 aShape;
         attribute vec3 aColor;
         varying float vAlpha;
         varying vec3 vColor;
         varying float vViewDepth;
         uniform float uScale;
+        uniform float uTime;
 
         void main() {
-          vAlpha = aAlpha;
+          float age = max(uTime - aTiming.x, 0.0);
+          float life = max(aTiming.y, 0.001);
+          float t = clamp(age / life, 0.0, 1.0);
+          float puffAlive = step(0.001, aTiming.y) * (1.0 - step(life, age));
+          float drag = (1.0 - exp(-1.5 * age)) / 1.5;
+          vec3 p = position + aVelocity * drag;
+          p.y += aTiming.z * age * age * 0.5;
+          // Curl of a smooth oscillating vector field; dust and spray retain distinct arcs.
+          vec3 q = position * 0.22 + vec3(aTiming.w, uTime * 0.7, aTiming.w * 0.7);
+          vec3 curl = vec3(cos(q.y) - cos(q.z), cos(q.z) - cos(q.x), cos(q.x) - cos(q.y));
+          p += curl * (0.22 * age * (1.0 - t * 0.4));
+          vAlpha = aShape.z * min(t * 10.0, 1.0) * (1.0 - pow(t, 1.55)) * puffAlive;
           vColor = aColor;
-          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
           vViewDepth = -mvPosition.z;
-          gl_PointSize = aAlpha > 0.002 ? aSize * (uScale / max(1.0, vViewDepth)) : 0.0;
+          gl_PointSize = vAlpha > 0.002 ? mix(aShape.x, aShape.y, sqrt(t)) * (uScale / max(1.0, vViewDepth)) : 0.0;
           gl_Position = projectionMatrix * mvPosition;
         }
       `,
@@ -184,21 +191,6 @@ export class SkidAndParticleSystem {
     this.puffPoints.frustumCulled = false;
     this.puffPoints.renderOrder = 4;
     this.group.add(this.puffPoints);
-
-    for (let i = 0; i < MAX_PARTICLES; i++) {
-      this.particles.push({
-        active: false,
-        age: 0,
-        life: 0.8,
-        gravity: 0,
-        pos: new THREE.Vector3(),
-        vel: new THREE.Vector3(),
-        startSize: 0.4,
-        endSize: 2.4,
-        peakAlpha: 0.65,
-        color: new THREE.Color(0xffffff),
-      });
-    }
 
     // 3. Pooled flying gravel, dark dirt clods & water droplets
     this.chipGeo = new THREE.DodecahedronGeometry(0.056, 0);
@@ -251,16 +243,11 @@ export class SkidAndParticleSystem {
     this.skidGeo.attributes.position.needsUpdate = true;
     this.skidGeo.attributes.color.needsUpdate = true;
 
-    this.puffPositions.fill(0);
-    this.puffSizes.fill(0);
-    this.puffAlphas.fill(0);
+    this.puffTiming.fill(0);
+    this.puffGeo.attributes.aTiming.needsUpdate = true;
     this.spawnAccum = 0;
-    for (let i = 0; i < MAX_PARTICLES; i++) {
-      this.particles[i].active = false;
-    }
-    this.puffGeo.attributes.position.needsUpdate = true;
-    this.puffGeo.attributes.aSize.needsUpdate = true;
-    this.puffGeo.attributes.aAlpha.needsUpdate = true;
+    this.particleHead = 0;
+    this.puffDirty = false;
 
     this.dummy.scale.setScalar(0);
     this.dummy.updateMatrix();
@@ -328,18 +315,17 @@ export class SkidAndParticleSystem {
     gravity = 0,
     peakAlpha = 0.65
   ) {
-    const slot = this.particles[this.particleHead];
-    this.particleHead = (this.particleHead + 1) % MAX_PARTICLES;
-    slot.active = true;
-    slot.age = 0;
-    slot.life = life;
-    slot.gravity = gravity;
-    slot.pos.set(x, y, z);
-    slot.vel.set(vx, vy, vz);
-    slot.startSize = startSize;
-    slot.endSize = endSize;
-    slot.peakAlpha = peakAlpha;
-    slot.color.copy(color);
+    const i = this.particleHead;
+    this.particleHead = (i + 1) % MAX_PARTICLES;
+    const i3 = i * 3;
+    const i4 = i * 4;
+    this.puffPositions[i3] = x; this.puffPositions[i3 + 1] = y; this.puffPositions[i3 + 2] = z;
+    this.puffVelocity[i3] = vx; this.puffVelocity[i3 + 1] = vy; this.puffVelocity[i3 + 2] = vz;
+    this.puffTiming[i4] = this.puffTime; this.puffTiming[i4 + 1] = life;
+    this.puffTiming[i4 + 2] = gravity > 0 ? -gravity : 0.65; this.puffTiming[i4 + 3] = Math.random() * 6.283;
+    this.puffShape[i3] = startSize; this.puffShape[i3 + 1] = endSize; this.puffShape[i3 + 2] = peakAlpha;
+    this.puffColors[i3] = color.r; this.puffColors[i3 + 1] = color.g; this.puffColors[i3 + 2] = color.b;
+    this.puffDirty = true;
   }
 
   private spawnChip(
@@ -566,45 +552,14 @@ export class SkidAndParticleSystem {
       this.skidGeo.attributes.color.needsUpdate = true;
     }
 
-    // 2. Update soft radial billboard puffs
-    let anyPuff = false;
-    for (let i = 0; i < MAX_PARTICLES; i++) {
-      const p = this.particles[i];
-      if (!p.active) continue;
-      anyPuff = true;
-      p.age += dt;
-      if (p.age >= p.life) {
-        p.active = false;
-        this.puffAlphas[i] = 0;
-        this.puffSizes[i] = 0;
-        continue;
+    // The GPU advances all puffs; upload buffers only when new particles spawn.
+    this.puffTime += dt;
+    this.puffMat.uniforms.uTime.value = this.puffTime;
+    if (this.puffDirty) {
+      for (const name of ['position', 'aVelocity', 'aTiming', 'aShape', 'aColor']) {
+        this.puffGeo.attributes[name].needsUpdate = true;
       }
-      const t = p.age / p.life;
-      if (p.gravity > 0) p.vel.y -= p.gravity * dt;
-      else p.vel.y += 0.65 * dt;
-      p.pos.addScaledVector(p.vel, dt);
-      p.vel.multiplyScalar(1 - 1.5 * dt);
-
-      const i3 = i * 3;
-      this.puffPositions[i3] = p.pos.x;
-      this.puffPositions[i3 + 1] = p.pos.y;
-      this.puffPositions[i3 + 2] = p.pos.z;
-
-      this.puffColors[i3] = p.color.r;
-      this.puffColors[i3 + 1] = p.color.g;
-      this.puffColors[i3 + 2] = p.color.b;
-
-      // Expand smoothly (startSize -> endSize) and curl upward cleanly
-      this.puffSizes[i] = THREE.MathUtils.lerp(p.startSize, p.endSize, Math.sqrt(t));
-      const fadeIn = THREE.MathUtils.clamp(t / 0.1, 0, 1);
-      const fadeOut = Math.max(0, 1 - Math.pow(t, 1.55));
-      this.puffAlphas[i] = p.peakAlpha * fadeIn * fadeOut;
-    }
-    if (anyPuff) {
-      this.puffGeo.attributes.position.needsUpdate = true;
-      this.puffGeo.attributes.aSize.needsUpdate = true;
-      this.puffGeo.attributes.aAlpha.needsUpdate = true;
-      this.puffGeo.attributes.aColor.needsUpdate = true;
+      this.puffDirty = false;
     }
 
     // 3. Update flying gravel chips & water droplets

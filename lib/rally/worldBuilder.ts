@@ -14,12 +14,51 @@ export interface WorldHandles {
   barriers: DestructibleBarrierSystem;
   solidColliders: StaticObstacleGrid;
   windsockMesh: THREE.Mesh;
-  mistSprites: THREE.Sprite[];
+  mistMesh: THREE.Mesh;
   sunbeamMeshes: THREE.Mesh[];
   waterMesh: THREE.Mesh;
   gymkhanaRingMat: THREE.MeshBasicMaterial;
   updateAtmosphere: (time: number, fogDensity: number, gymkhanaProgress: number) => void;
   dispose: () => void;
+}
+
+// World-space variation keeps the long road and repeated rock meshes from tiling visibly.
+function applySurfaceDetail(material: THREE.MeshStandardMaterial, scale: number, strength: number) {
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = 'varying vec3 rallyDetailPos;\n' + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `
+      #include <project_vertex>
+      vec4 rallyDetailLocal = vec4(transformed, 1.0);
+      #ifdef USE_INSTANCING
+        rallyDetailLocal = instanceMatrix * rallyDetailLocal;
+      #endif
+      rallyDetailPos = (modelMatrix * rallyDetailLocal).xyz;
+    `);
+    shader.fragmentShader = `
+      varying vec3 rallyDetailPos;
+      float detailHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+      float detailNoise(vec3 p) {
+        vec3 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+        float a = mix(detailHash(i), detailHash(i+vec3(1,0,0)), f.x);
+        float b = mix(detailHash(i+vec3(0,1,0)), detailHash(i+vec3(1,1,0)), f.x);
+        float c = mix(detailHash(i+vec3(0,0,1)), detailHash(i+vec3(1,0,1)), f.x);
+        float d = mix(detailHash(i+vec3(0,1,1)), detailHash(i+vec3(1,1,1)), f.x);
+        return mix(mix(a,b,f.y), mix(c,d,f.y), f.z);
+      }
+    ` + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `
+      #include <color_fragment>
+      vec3 rallyP = rallyDetailPos * ${scale.toFixed(3)};
+      float rallyDetail = detailNoise(rallyP) * 0.65 + detailNoise(rallyP * 2.07) * 0.35;
+      diffuseColor.rgb *= 1.0 + (rallyDetail - 0.5) * ${strength.toFixed(3)};
+    `);
+    shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `
+      #include <roughnessmap_fragment>
+      roughnessFactor = clamp(roughnessFactor + (rallyDetail - 0.5) * 0.12, 0.0, 1.0);
+    `);
+  };
+  material.customProgramCacheKey = () => `rally-detail-${scale}-${strength}`;
+  material.needsUpdate = true;
 }
 
 // Deterministic pseudo-random for reproducible world dressing
@@ -258,6 +297,7 @@ export function buildRallyWorld(
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+  applySurfaceDetail(roadMat, 0.52, 0.28);
   disposables.push(roadMat);
 
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
@@ -333,6 +373,7 @@ export function buildRallyWorld(
   waterGeo.setIndex(rIndices);
   waterGeo.computeVertexNormals();
 
+  const shaderTime = { value: 0 };
   const waterMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     map: textures.waterSurface,
@@ -347,6 +388,58 @@ export function buildRallyWorld(
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+  waterMat.onBeforeCompile = (shader) => {
+    shader.uniforms.rallyTime = shaderTime;
+    shader.vertexShader = `varying vec3 rallyWorldPos;
+` + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
+ rallyWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
+    shader.fragmentShader = `
+      uniform float rallyTime;
+      varying vec3 rallyWorldPos;
+      float rallyHash(vec2 p) { return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+      float rallyNoise(vec2 p) {
+        vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+        return mix(mix(rallyHash(i),rallyHash(i+vec2(1.,0.)),f.x),mix(rallyHash(i+vec2(0.,1.)),rallyHash(i+vec2(1.)),f.x),f.y);
+      }
+      float rallyFbm(vec2 p) { float v=0.0, a=0.5; for(int i=0;i<4;i++){v+=a*rallyNoise(p);p=p*2.03;a*=0.5;} return v; }
+    ` + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      vec2 flow = rallyWorldPos.xz * 0.16 + vec2(rallyTime * 0.12, 0.0);
+      float warp = rallyFbm(flow);
+      float ripple = rallyFbm(flow * 2.2 + vec2(warp * 1.8, -rallyTime * 0.12));
+      float bank = 1.0 - smoothstep(0.15, 0.75, vColor.a);
+      float foam = smoothstep(0.62, 0.82, ripple + bank * 0.4) * bank;
+      float fresnel = pow(1.0 - abs(dot(normalize(cameraPosition - rallyWorldPos), vec3(0.0,1.0,0.0))), 3.2);
+      diffuseColor.rgb *= 0.8 + ripple * 0.4;
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.85,0.72,0.57), fresnel * 0.25);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8,0.87,0.83), foam * 0.45);
+    `);
+  };
+  const applyWind = (material: THREE.Material, strength: number, height: number) => {
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.rallyTime = shaderTime;
+      shader.vertexShader = 'uniform float rallyTime;\n' + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+        #ifdef USE_INSTANCING
+          vec3 anchor = (modelMatrix * instanceMatrix * vec4(0.0,0.0,0.0,1.0)).xyz;
+          float phase = anchor.x * 0.35 + anchor.z * 0.28;
+          float h = max(position.y, 0.0) / ${height.toFixed(1)};
+          float gust = sin(rallyTime * 1.9 + phase) * 0.65 + sin(rallyTime * 3.7 + phase * 1.7) * 0.35;
+          transformed.x += gust * ${strength.toFixed(3)} * h * h;
+          transformed.z += cos(rallyTime * 1.5 + phase) * ${ (strength * 0.5).toFixed(3) } * h * h;
+        #endif
+      `);
+    };
+    material.customProgramCacheKey = () => `rally-wind-${strength}-${height}`;
+    material.needsUpdate = true;
+  };
+  applyWind(nature.pineNeedle, 0.18, 12);
+  applyWind(nature.fernGrass, 0.10, 1);
+  // Match the displaced silhouette in the directional-light shadow map.
+  const pineWindDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  applyWind(pineWindDepth, 0.18, 12);
+  disposables.push(pineWindDepth);
   disposables.push(waterGeo, waterMat);
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.position.set(0, track.riverSpec.waterY, 0);
@@ -956,6 +1049,7 @@ export function buildRallyWorld(
     disposables.push(geo);
     const inst = new THREE.InstancedMesh(geo, mat, count);
     inst.castShadow = castShadow;
+    if (mat === nature.pineNeedle) inst.customDepthMaterial = pineWindDepth;
     inst.receiveShadow = true;
     const dummy = new THREE.Object3D();
     for (let i = 0; i < count; i++) {
@@ -969,6 +1063,10 @@ export function buildRallyWorld(
     inst.instanceMatrix.needsUpdate = true;
     if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
     inst.computeBoundingSphere();
+    // Vertex displacement extends beyond the original geometry bounds.
+    if (inst.boundingSphere && (mat === nature.pineNeedle || mat === nature.fernGrass)) {
+      inst.boundingSphere.radius += 0.5;
+    }
     root.add(inst);
     return inst;
   };
@@ -1077,6 +1175,7 @@ export function buildRallyWorld(
     metalness: 0.0,
     flatShading: true,
   });
+  applySurfaceDetail(stratifiedRockMat, 0.65, 0.35);
   disposables.push(stratifiedRockMat);
 
   const rockGeo1 = buildStratifiedRockGeo(1.1, 0);
@@ -1350,31 +1449,79 @@ export function buildRallyWorld(
   }
 
   // 7. VOLUMETRIC INKUNGU MIST BANKS & GOLDEN SUNBEAM SHAFTS
-  const mistSprites: THREE.Sprite[] = [];
-  const mistMat = new THREE.SpriteMaterial({
-    map: textures.mistPuff,
-    transparent: true,
-    opacity: 0.0,
-    depthWrite: false,
-  });
-  disposables.push(mistMat);
-
+  const mistCenters: number[] = [];
+  const mistSizes: number[] = [];
+  const mistPhases: number[] = [];
   for (let d = 1780; d < STAGE_TOTAL_METERS; d += 72) {
-    const s = track.getSampleAtDistance(d);
-    const sprite = new THREE.Sprite(mistMat);
+    const sample = track.getSampleAtDistance(d);
     const spread = (rand() - 0.5) * 24;
-    sprite.position.set(
-      s.position.x + s.right.x * spread,
-      s.position.y + 3.2 + rand() * 4.5,
-      s.position.z + s.right.z * spread
+    mistCenters.push(
+      sample.position.x + sample.right.x * spread,
+      sample.position.y + 3.2 + rand() * 4.5,
+      sample.position.z + sample.right.z * spread
     );
-    const sz = 24 + rand() * 18;
-    sprite.scale.set(sz, sz * 0.65, 1);
-    sprite.userData.baseX = sprite.position.x;
-    sprite.userData.phase = rand() * Math.PI * 2;
-    mistSprites.push(sprite);
-    root.add(sprite);
+    mistSizes.push(24 + rand() * 18);
+    mistPhases.push(rand() * Math.PI * 2);
   }
+
+  // Camera-facing quads avoid hardware point-size limits while remaining one draw call.
+  const mistBase = new THREE.PlaneGeometry(1, 1);
+  const mistGeo = new THREE.InstancedBufferGeometry();
+  mistGeo.index = mistBase.index;
+  mistGeo.setAttribute('position', mistBase.getAttribute('position'));
+  mistGeo.setAttribute('uv', mistBase.getAttribute('uv'));
+  mistGeo.setAttribute('aCenter', new THREE.InstancedBufferAttribute(new Float32Array(mistCenters), 3));
+  mistGeo.setAttribute('aSize', new THREE.InstancedBufferAttribute(new Float32Array(mistSizes), 1));
+  mistGeo.setAttribute('aPhase', new THREE.InstancedBufferAttribute(new Float32Array(mistPhases), 1));
+  mistGeo.instanceCount = mistSizes.length;
+  const mistMat = new THREE.ShaderMaterial({
+    uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+      uMap: { value: textures.mistPuff },
+      uTime: shaderTime,
+      uOpacity: { value: 0 },
+    },
+    vertexShader: `
+      attribute vec3 aCenter;
+      attribute float aSize;
+      attribute float aPhase;
+      uniform float uTime;
+      varying vec2 vMistUv;
+      #include <fog_pars_vertex>
+      void main() {
+        vMistUv = uv;
+        vec3 center = aCenter;
+        center.x += sin(uTime * 0.28 + aPhase) * 3.5;
+        center.z += sin(uTime * 0.19 + aPhase * 1.7) * 1.3;
+        center.y += sin(uTime * 0.16 + aPhase) * 0.5;
+        vec4 mvPosition = modelViewMatrix * vec4(center, 1.0);
+        mvPosition.xy += position.xy * vec2(aSize, aSize * 0.65);
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uMap;
+      uniform float uOpacity;
+      varying vec2 vMistUv;
+      #include <fog_pars_fragment>
+      void main() {
+        vec4 puff = texture2D(uMap, vMistUv);
+        gl_FragColor = vec4(puff.rgb, puff.a * uOpacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        #include <fog_fragment>
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    fog: true,
+  });
+  const mistMesh = new THREE.Mesh(mistGeo, mistMat);
+  // The banks span much of the stage, and are displaced in the shader.
+  mistMesh.frustumCulled = false;
+  root.add(mistMesh);
+  disposables.push(mistBase, mistGeo, mistMat);
 
   // Golden sunbeams filtering through pine canopies (Sawmill & Switchbacks)
   const sunbeamMeshes: THREE.Mesh[] = [];
@@ -1424,6 +1571,7 @@ export function buildRallyWorld(
 
   const updateAtmosphere = (time: number, fogDensity: number, gymkhanaProgress: number) => {
     sunbeamMat.opacity = THREE.MathUtils.lerp(0.11, 0.035, THREE.MathUtils.clamp((fogDensity - 0.0042) / 0.017, 0, 1));
+    shaderTime.value = time;
     // Windsock flutter in Sawmill breeze
     windsockMesh.rotation.y = Math.sin(time * 2.4) * 0.22 + 0.4;
     windsockMesh.rotation.z = Math.sin(time * 3.8) * 0.08 - 0.14;
@@ -1435,11 +1583,8 @@ export function buildRallyWorld(
     waterMesh.position.y = track.riverSpec.waterY + Math.sin(time * 2.1) * 0.008;
 
     // Mist density scales smoothly as player ascends into Inkungu plateau
-    mistMat.opacity = THREE.MathUtils.clamp((fogDensity - 0.004) * 28, 0.08, 0.55);
-    for (let i = 0; i < mistSprites.length; i++) {
-      const sp = mistSprites[i];
-      sp.position.x = sp.userData.baseX + Math.sin(time * 0.28 + sp.userData.phase) * 3.5;
-    }
+    mistMat.uniforms.uTime.value = time;
+    mistMat.uniforms.uOpacity.value = THREE.MathUtils.clamp((fogDensity - 0.004) * 28, 0.08, 0.55);
 
     // Sawmill Gymkhana ring feedback
     gymkhanaRingMat.opacity = gymkhanaProgress >= 1 ? 0.72 : 0.35 + Math.sin(time * 3.0) * 0.12;
@@ -1456,7 +1601,7 @@ export function buildRallyWorld(
     barriers,
     solidColliders: new StaticObstacleGrid(solidColliders),
     windsockMesh,
-    mistSprites,
+    mistMesh,
     sunbeamMeshes,
     waterMesh,
     gymkhanaRingMat,

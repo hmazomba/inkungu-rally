@@ -584,6 +584,7 @@ export default function RallyViewport({
       lastNow = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 1 / 30);
       totalTime += dt;
+      radialBlurPass.uniforms.uShockTime.value += dt;
 
       const curPhase = phaseRef.current;
       const inputs = readInputs();
@@ -628,7 +629,8 @@ export default function RallyViewport({
             FIXED_DT,
             activeSpec,
             activeWheelRadius,
-            world.solidColliders
+            world.solidColliders,
+            () => { radialBlurPass.uniforms.uShockTime.value = 0; }
           );
           stepRivalAI(rivalState, carState.distanceM, track, FIXED_DT);
           accumulator -= FIXED_DT;
@@ -689,11 +691,13 @@ export default function RallyViewport({
 
         // Test & simulate breakable guardrails, chevron signs, and apex cones
         world.barriers.update(dt, carState.pos, carState.vel, carState.distanceM, (impactSpeed) => {
+          radialBlurPass.uniforms.uShockTime.value = 0;
           carState.impactShake = Math.min(0.85, Math.max(carState.impactShake, 0.28 + impactSpeed / 36));
           audio.triggerImpact(Math.min(1.0, 0.35 + impactSpeed / 28));
         });
 
         if (carState.impactShake > prevShake + 0.12) {
+          radialBlurPass.uniforms.uShockTime.value = 0;
           audio.triggerImpact(carState.impactShake);
         }
 

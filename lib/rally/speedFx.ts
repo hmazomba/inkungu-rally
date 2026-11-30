@@ -6,6 +6,7 @@ export const RadialMotionBlurShader = {
     tDiffuse: { value: null as THREE.Texture | null },
     uStrength: { value: 0.0 },
     uCenter: { value: new THREE.Vector2(0.5, 0.45) },
+    uShockTime: { value: 99.0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -18,10 +19,11 @@ export const RadialMotionBlurShader = {
     uniform sampler2D tDiffuse;
     uniform float uStrength;
     uniform vec2 uCenter;
+    uniform float uShockTime;
     varying vec2 vUv;
 
     void main() {
-      if (uStrength <= 0.0001) {
+      if (uStrength <= 0.0001 && uShockTime >= 0.45) {
         gl_FragColor = texture2D(tDiffuse, vUv);
         return;
       }
@@ -31,15 +33,25 @@ export const RadialMotionBlurShader = {
       // Keep car and center screen sharp; streak outer periphery radially outward
       float mask = smoothstep(0.28, 0.95, dist);
       float blurAmt = uStrength * mask;
+      vec2 blurStep = dir * blurAmt;
+      float ring = exp(-pow((dist - uShockTime * 2.2) * 14.0, 2.0)) * max(0.0, 1.0 - uShockTime / 0.45);
+      vec2 baseUv = vUv + normalize(dir + vec2(0.0001)) * ring * 0.025;
+      vec2 chroma = dir * uStrength * 0.13 * mask;
 
       vec4 accum = vec4(0.0);
       for (int i = 0; i < 8; i++) {
         float t = float(i) / 7.0;
-        vec2 sampleUv = clamp(vUv - dir * (t * blurAmt), 0.001, 0.999);
+        vec2 sampleUv = clamp(baseUv - dir * (t * blurAmt), 0.001, 0.999);
         accum += texture2D(tDiffuse, sampleUv);
       }
 
-      gl_FragColor = accum * 0.125;
+      vec4 blurred = accum * 0.125;
+      // Two extra taps provide colour separation without tripling every blur sample.
+      vec2 chromaUv = clamp(baseUv - blurStep * 0.5, 0.001, 0.999);
+      vec3 middle = texture2D(tDiffuse, chromaUv).rgb;
+      blurred.r += texture2D(tDiffuse, clamp(chromaUv + chroma, 0.001, 0.999)).r - middle.r;
+      blurred.b += texture2D(tDiffuse, clamp(chromaUv - chroma, 0.001, 0.999)).b - middle.b;
+      gl_FragColor = blurred;
     }
   `,
 };

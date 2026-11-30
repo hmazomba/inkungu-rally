@@ -220,7 +220,8 @@ export function stepCarPhysics120Hz(
   dt: number,
   spec: CarSpec = CAR_SPECS.brz,
   wheelRadius = 0.31,
-  solidColliders?: StaticObstacleGrid
+  solidColliders?: StaticObstacleGrid,
+  onSolidImpact?: (speed: number) => void
 ): void {
   const clampedDt = Math.min(dt, 1 / 30);
 
@@ -356,6 +357,7 @@ export function stepCarPhysics120Hz(
   // Resolve against both axle circles using only nearby static obstacles.
   const impact = solidColliders?.resolve(state.pos, state.vel, nFwdX, nFwdZ) ?? 0;
   if (impact > 0) {
+    onSolidImpact?.(impact);
     state.impactShake = Math.min(0.8, Math.max(state.impactShake, 0.22 + impact / 28));
     state.chassisBounceVel -= Math.min(0.38, impact * 0.025);
   }
