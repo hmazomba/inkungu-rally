@@ -28,9 +28,15 @@ const { createInitialCarState, stepCarPhysics120Hz, FIXED_DT } = require(path.jo
 const { getSpeedFeedbackIntensity, SPEED_FEEDBACK } = require(path.join(buildDir, 'speedFeedback.js'));
 const { SpeedRibbonTrail } = require(path.join(buildDir, 'speedFx.js'));
 
-// Captured on be9585a before changing speed feedback. The driver follows the real
-// spline with curvature-based braking; no position corrections or track resets.
+// Captured after fixing cornering inertia and separating the plateau branches.
+// The driver follows the real spline with curvature-based braking;
+// no position corrections or track resets.
 const baseline = {
+  brz: { distanceM: 1108.1733852501131, maxKmh: 98.93024909641296 },
+  alfa155: { distanceM: 1128.640892271046, maxKmh: 100.89962948128914 },
+  hoonicorn: { distanceM: 1140.604517895213, maxKmh: 101.02611913441915 },
+};
+const original = {
   brz: { distanceM: 1154.044592018938, maxKmh: 98.85195160257382 },
   alfa155: { distanceM: 1172.4260655120881, maxKmh: 100.88683371430734 },
   hoonicorn: { distanceM: 1188.7411954425627, maxKmh: 101.0320169266613 },
@@ -70,6 +76,9 @@ for (const spec of Object.values(CAR_SPECS)) {
     assert.equal(offRoadFrames, 0);
     assert.ok(Math.abs(state.distanceM - baseline[spec.id].distanceM) < 1e-6, 'stage progress changed');
     assert.ok(Math.abs(maxKmh - baseline[spec.id].maxKmh) < 1e-6, 'peak speed changed');
+    // Keep the pre-fix pace envelope as well as the new deterministic snapshot.
+    assert.ok(Math.abs(state.distanceM / original[spec.id].distanceM - 1) < 0.05);
+    assert.ok(Math.abs(maxKmh / original[spec.id].maxKmh - 1) < 0.01);
     assert.ok(newActiveFrames > oldActiveFrames + frames * 0.4, 'normal rally pace should activate feedback');
     assert.ok(maxIntensity > 0.7 && maxIntensity < 1, 'opening sector should retain effect headroom');
     t.diagnostic(JSON.stringify({ car: spec.id, distanceM: state.distanceM, maxKmh, meanKmh,

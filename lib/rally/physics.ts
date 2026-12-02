@@ -333,7 +333,7 @@ export function stepCarPhysics120Hz(
   const steerRamp = THREE.MathUtils.clamp(state.steerAngle * 3.5, -1, 1);
   const rwdOversteer = spec.drivetrain === 'RWD' ? 1 - inputs.throttle * Math.abs(steerRamp) * 0.18 : 1;
   const latFriction = -vLat * (inputs.handbrake ? 2.2 : 6.2 * effectiveGrip * rwdOversteer);
-  const powerSlidePush = -inputs.throttle * slideRamp * steerRamp * 3.4 * spec.driftFactor;
+  const powerSlidePush = inputs.throttle * slideRamp * steerRamp * 3.4 * spec.driftFactor;
 
   const newFwd = vFwd + longAccel * clampedDt;
   const newLat = vLat + (latFriction + powerSlidePush) * clampedDt;
@@ -345,8 +345,10 @@ export function stepCarPhysics120Hz(
   const nRightX = nCos;
   const nRightZ = -nSin;
 
-  state.vel.x = nFwdX * newFwd + nRightX * newLat;
-  state.vel.z = nFwdZ * newFwd + nRightZ * newLat;
+  // Tire forces act in the basis in which velocity was measured. Rotating this
+  // velocity into the new yaw would rotate momentum for free and erase slip.
+  state.vel.x = fwdX * newFwd + rightX * newLat;
+  state.vel.z = fwdZ * newFwd + rightZ * newLat;
 
   state.pos.x += state.vel.x * clampedDt;
   state.pos.z += state.vel.z * clampedDt;
