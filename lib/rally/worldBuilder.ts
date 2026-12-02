@@ -1,6 +1,15 @@
 import * as THREE from 'three';
 import { NatureMaterialSet, SharedCarMaterials, WorldTextures } from './materials';
-import { RallyTrack, SAWMILL_CENTER, SAWMILL_RADIUS, STAGE_TOTAL_METERS } from './trackSpline';
+import {
+  getMossyStoneWeight,
+  RallyTrack,
+  SAWMILL_CENTER,
+  SAWMILL_ENTRY_DISTANCE,
+  SAWMILL_EXIT_DISTANCE,
+  SAWMILL_RADIUS,
+  STAGE_SECTORS,
+  STAGE_TOTAL_METERS,
+} from './trackSpline';
 import { DestructibleBarrierSystem } from './barriers';
 import { StaticObstacleGrid } from './obstacles';
 
@@ -88,12 +97,12 @@ export function buildRallyWorld(
   const rand = mulberry32(20260345);
 
   // 1. TERRAIN MESH (SRTM-style Alice valley -> R345 cuttings -> Hogsback plateau)
-  const minX = -260;
-  const maxX = 390;
-  const minZ = -1860;
+  const minX = -320;
+  const maxX = 460;
+  const minZ = -2600;
   const maxZ = 140;
-  const segX = 192;
-  const segZ = 420;
+  const segX = 190;
+  const segZ = 500;
 
   const terrainGeo = new THREE.PlaneGeometry(maxX - minX, maxZ - minZ, segX, segZ);
   terrainGeo.rotateX(-Math.PI / 2);
@@ -128,7 +137,7 @@ export function buildRallyWorld(
       THREE.MathUtils.smoothstep(info.roadDist, 6.0, 14.0) *
       (1 - THREE.MathUtils.smoothstep(info.roadDist, 28.0, 44.0));
     const rockMix = THREE.MathUtils.clamp((info.roadDist - 12.0) / 24.0, 0, 0.72) * cliffBlend;
-    const forestWeight = THREE.MathUtils.smoothstep(s.distance, 1760, 1980);
+    const forestWeight = THREE.MathUtils.smoothstep(s.distance, 1380, 1580);
     const sawmillWeight = 1 - THREE.MathUtils.smoothstep(sawDist, SAWMILL_RADIUS - 8, SAWMILL_RADIUS + 4);
 
     // Base valley savanna with subtle organic clay patches
@@ -243,16 +252,14 @@ export function buildRallyWorld(
     const gravelBand =
       THREE.MathUtils.smoothstep(distVal, 250, 310) *
       (1 - THREE.MathUtils.smoothstep(distVal, 380, 440));
-    const wetMudBlend = THREE.MathUtils.smoothstep(distVal, 1820, 2090);
-    const stoneGravelBlend =
-      THREE.MathUtils.smoothstep(distVal, 2410, 2480) *
-      (1 - THREE.MathUtils.smoothstep(distVal, 2650, 2720));
+    const wetMudBlend = THREE.MathUtils.smoothstep(distVal, 1380, 1600);
+    const stoneGravelBlend = getMossyStoneWeight(distVal);
 
     tmpColor.copy(cRoadClay);
     tmpColor.lerp(cRoadGravel, Math.max(gravelBand * 0.72, stoneGravelBlend * 0.8));
     tmpColor.lerp(cRoadWetApproach, wetFordBlend * 0.92);
     tmpColor.lerp(cRoadWetMud, wetMudBlend * (1 - stoneGravelBlend * 0.65));
-    if (s.zone === 'forest' && wetMudBlend < 0.7) {
+    if ((s.zone === 'forest' || s.zone === 'plateau') && wetMudBlend < 0.7) {
       tmpColor.lerp(cRoadNeedles, 0.25);
     }
 
@@ -661,7 +668,7 @@ export function buildRallyWorld(
   };
 
   buildCorrugatedShed(SAWMILL_CENTER.x + 21, SAWMILL_CENTER.y, SAWMILL_CENTER.z - 16, -0.65, 1.0);
-  buildCorrugatedShed(SAWMILL_CENTER.x + 26, SAWMILL_CENTER.y, SAWMILL_CENTER.z + 10, -1.35, 0.88);
+  buildCorrugatedShed(SAWMILL_CENTER.x - 27, SAWMILL_CENTER.y, SAWMILL_CENTER.z - 15, -1.35, 0.88);
 
   // Orange Windsock on mast (Screenshot 1 right side)
   const poleGeo = new THREE.CylinderGeometry(0.09, 0.12, 8.2, 6);
@@ -672,11 +679,11 @@ export function buildRallyWorld(
   disposables.push(poleGeo, sockGeo, sockMat);
 
   const mast = new THREE.Mesh(poleGeo, cars.metallic);
-  mast.position.set(SAWMILL_CENTER.x + 17, SAWMILL_CENTER.y + 4.1, SAWMILL_CENTER.z + 2);
+  mast.position.set(SAWMILL_CENTER.x + 21, SAWMILL_CENTER.y + 4.1, SAWMILL_CENTER.z - 22);
   sawmillGroup.add(mast);
 
   const windsockMesh = new THREE.Mesh(sockGeo, sockMat);
-  windsockMesh.position.set(SAWMILL_CENTER.x + 17, SAWMILL_CENTER.y + 7.9, SAWMILL_CENTER.z + 2);
+  windsockMesh.position.set(SAWMILL_CENTER.x + 21, SAWMILL_CENTER.y + 7.9, SAWMILL_CENTER.z - 22);
   sawmillGroup.add(windsockMesh);
 
   // Two Timber Gantry Arches at Sawmill Entry & Exit + Summit Finish Banner
@@ -722,9 +729,16 @@ export function buildRallyWorld(
     root.add(g);
   };
 
-  const sEntry = track.getSampleAtDistance(1465);
+  // Mark the valley, pass and plateau sector boundaries as visible stage checkpoints.
+  for (const sector of STAGE_SECTORS.slice(0, -1)) {
+    if (sector.zone === 'switchbacks' || sector.zone === 'sawmill') continue;
+    const checkpoint = track.getSampleAtDistance(sector.endM);
+    buildTimberGantry(checkpoint.position, checkpoint.tangent, 0x62726b);
+  }
+
+  const sEntry = track.getSampleAtDistance(SAWMILL_ENTRY_DISTANCE);
   buildTimberGantry(sEntry.position, sEntry.tangent, 0xb03a2e);
-  const sExit = track.getSampleAtDistance(1810);
+  const sExit = track.getSampleAtDistance(SAWMILL_EXIT_DISTANCE);
   buildTimberGantry(sExit.position, sExit.tangent, 0xd89c36);
   const sFinish = track.getSampleAtDistance(STAGE_TOTAL_METERS - 12);
   buildTimberGantry(sFinish.position, sFinish.tangent, 0xe6b432);
@@ -746,7 +760,7 @@ export function buildRallyWorld(
     sawmillGroup.add(drum);
   }
   const tireSpots: [number, number, number][] = [
-    [-6, 5, 3], [6.5, -5, 2], [-22, -8, 4], [19, 14, 3],
+    [-6, 5, 3], [6.5, -5, 2], [-22, -8, 4], [27, -18, 3],
   ];
   for (const [tx, tz, stackH] of tireSpots) {
     for (let h = 0; h < stackH; h++) {
@@ -921,7 +935,7 @@ export function buildRallyWorld(
   const conePositions: { trackDist: number; x: number; y: number; z: number; outward: THREE.Vector3 }[] = [];
 
   // Scatter trees & boulders deterministically respecting road clearance
-  for (let i = 0; i < 680; i++) {
+  for (let i = 0; i < 1050; i++) {
     const dist = rand() * STAGE_TOTAL_METERS;
     const s = track.getSampleAtDistance(dist);
     const side = rand() > 0.5 ? 1 : -1;
@@ -938,7 +952,7 @@ export function buildRallyWorld(
     if (info.roadDist < s.width * 0.5 + 3.2) continue;
     if (s.zone === 'drift' && Math.hypot(px - driftOrigin.x, pz - driftOrigin.z) < 38 && info.height < driftOrigin.y + 0.3) continue;
 
-    if (s.zone === 'forest' || (s.zone === 'sawmill' && rand() > 0.25)) {
+    if (s.zone === 'forest' || s.zone === 'plateau' || (s.zone === 'sawmill' && rand() > 0.25)) {
       if (rand() > 0.24) {
         pinePositions.push({ x: px, y: info.height - 0.15, z: pz, s: 0.9 + rand() * 0.85, r: rand() * Math.PI * 2 });
       } else {
@@ -960,7 +974,7 @@ export function buildRallyWorld(
 
     if (d % 8 === 0) {
       // Stratified faceted cliff walls pushed >= 4.5m outside road shoulder on inside uphill cutting (+right)
-      if (d > 290 && d < 1850 && d % 16 === 0) {
+      if (d > 200 && d < 1000 && d % 16 === 0) {
         const sx = 3.2 + rand() * 2.4;
         const cwDist = halfW + 4.5 + sx * 0.55 + rand() * 3.8;
         const cx = s.position.x + s.right.x * cwDist;
@@ -980,7 +994,8 @@ export function buildRallyWorld(
 
       // Stratified boulders well clear of road shoulders (>= 2.8m outside shoulder)
       if (d % 24 === 0) {
-        const side = s.zone === 'forest' ? (rand() > 0.5 ? 1 : -1) : 1;
+        const isForest = s.zone === 'forest' || s.zone === 'plateau';
+        const side = isForest ? (rand() > 0.5 ? 1 : -1) : 1;
         const rx = s.position.x + s.right.x * side * (halfW + 3.0 + rand() * 4.0);
         const rz = s.position.z + s.right.z * side * (halfW + 3.0 + rand() * 4.0);
         const ry = track.getTerrainHeight(rx, rz).height;
@@ -996,9 +1011,10 @@ export function buildRallyWorld(
       }
 
       // Upright dark scrub bushes along road shoulders, firmly seated into slope
-      if ((d % 16 === 0 || s.zone === 'forest') && s.surface !== 'water_drift') {
+      const isForest = s.zone === 'forest' || s.zone === 'plateau';
+      if ((d % 16 === 0 || isForest) && s.surface !== 'water_drift') {
         for (const side of [-1, 1]) {
-          if (s.zone !== 'forest' && rand() < 0.35) continue;
+          if (!isForest && rand() < 0.35) continue;
           const fx = s.position.x + s.right.x * side * (halfW + 1.4 + rand() * 2.4);
           const fz = s.position.z + s.right.z * side * (halfW + 1.4 + rand() * 2.4);
           const infoB = track.getTerrainHeight(fx, fz);
@@ -1009,7 +1025,7 @@ export function buildRallyWorld(
     }
 
     // Modular 4m guardrail post-and-rail segments along R345 switchbacks
-    if (s.zone === 'switchbacks' && d >= 360 && d <= 1380) {
+    if (s.zone === 'switchbacks' && d >= 250 && d <= 1040) {
       const gx = s.position.x - s.right.x * (halfW + 0.38);
       const gz = s.position.z - s.right.z * (halfW + 0.38);
       const terrainY = track.getTerrainHeight(gx, gz).height;
@@ -1283,7 +1299,9 @@ export function buildRallyWorld(
   needleGeo.rotateX(-Math.PI / 2);
   const needleMat = new THREE.MeshStandardMaterial({ color: 0x69492e, roughness: 1, side: THREE.DoubleSide });
   disposables.push(needleMat);
-  const needleSamples = track.samples.filter((sample, i) => sample.zone === 'forest' && i % 5 === 0);
+  const needleSamples = track.samples.filter(
+    (sample, i) => (sample.zone === 'forest' || sample.zone === 'plateau') && i % 5 === 0
+  );
   addInstanced(needleGeo, needleMat, needleSamples.length, (i, dummy) => {
     const sample = needleSamples[i];
     const side = i % 2 ? 1 : -1;
@@ -1452,7 +1470,7 @@ export function buildRallyWorld(
   const mistCenters: number[] = [];
   const mistSizes: number[] = [];
   const mistPhases: number[] = [];
-  for (let d = 1780; d < STAGE_TOTAL_METERS; d += 72) {
+  for (let d = 1380; d < STAGE_TOTAL_METERS; d += 72) {
     const sample = track.getSampleAtDistance(d);
     const spread = (rand() - 0.5) * 24;
     mistCenters.push(

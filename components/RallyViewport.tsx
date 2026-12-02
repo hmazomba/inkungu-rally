@@ -56,6 +56,7 @@ const ZONE_LABELS = {
   switchbacks: 'R345 PASS · CLAY SWITCHBACKS',
   sawmill: 'HOGSBACK SAWMILL · GYMKHANA',
   forest: 'HOGSBACK PLATEAU · INKUNGU FOREST',
+  plateau: 'HOGSBACK · MISTY PLATEAU RIDGE',
 } as const;
 
 const SURFACE_LABELS = {
@@ -751,7 +752,7 @@ export default function RallyViewport({
         tireTrailL.update(_rearTrailL, _carRight, speedKmhNow, dt, 0.095);
         tireTrailR.update(_rearTrailR, _carRight, speedKmhNow, dt, 0.095);
 
-        const mistFactor = THREE.MathUtils.smoothstep(carState.distanceM, 1780, 2320);
+        const mistFactor = THREE.MathUtils.smoothstep(carState.distanceM, 1380, 1820);
         const targetFogDensity = THREE.MathUtils.lerp(0.0042, 0.021, mistFactor);
         fog.density = THREE.MathUtils.damp(fog.density, targetFogDensity, 3.2, dt);
 

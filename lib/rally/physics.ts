@@ -1,5 +1,12 @@
 import * as THREE from 'three';
-import { PACE_NOTES, RallyTrack, SAWMILL_CENTER, SAWMILL_RADIUS, STAGE_TOTAL_METERS } from './trackSpline';
+import {
+  getMossyStoneWeight,
+  PACE_NOTES,
+  RallyTrack,
+  SAWMILL_CENTER,
+  SAWMILL_RADIUS,
+  STAGE_TOTAL_METERS,
+} from './trackSpline';
 import { CAR_SPECS, CarSpec, ControlInputs, PaceNote, StageZone, SurfaceType } from './types';
 import type { StaticObstacleGrid } from './obstacles';
 
@@ -114,11 +121,9 @@ function sampleBlendedSurface(distanceM: number): BlendedSurfaceProps {
       wDrift
     );
   } else {
-    // dry_clay -> pine_needles (1860m) -> mossy_stone (2450m) -> pine_needles (2680m)
-    const enterForest = blend8m(1860);
-    const enterStone = blend8m(2450);
-    const exitStone = blend8m(2680);
-    const wStone = enterStone * (1 - exitStone);
+    // Clay transitions into Inkungu pine at the sawmill exit, with two mossy ridge sectors.
+    const enterForest = blend8m(1380);
+    const wStone = getMossyStoneWeight(distanceM);
     const wPine = enterForest * (1 - wStone);
     const wClay = 1 - enterForest;
 

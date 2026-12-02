@@ -33,8 +33,9 @@ export function carveRiverChannel(
   return THREE.MathUtils.lerp(baseHeight, targetBedY, mask);
 }
 
-// 3,000m vertical slice spline scaled ~0.58x in world units (1,740 world units)
-// Climbing from Alice Tyhume drift (520m) -> R345 switchbacks -> Sawmill Gymkhana -> Hogsback Summit (1,300m)
+// World coordinates are metres, so the completed spline itself measures about 5.2km.
+// It climbs from the Tyhume valley through the R345, the sawmill gymkhana,
+// Inkungu Forest and two connected upper-plateau ridge sectors.
 const CONTROL_POINTS: [number, number, number][] = [
   // 0..4: Alice town approach & Tyhume River Drift (flat valley floor, ~520m ASL)
   [0, 1.8, 0],
@@ -43,7 +44,7 @@ const CONTROL_POINTS: [number, number, number][] = [
   [16, 0.35, -118], // Tyhume concrete low-water drift exit (~207m)
   [42, 2.0, -185],
 
-  // 4..11: R345 Clay Switchbacks climbing the Amatole escarpment
+  // 4..12: R345 Clay Switchbacks climbing the Amatole escarpment
   [110, 9, -295],
   [185, 18, -335], // Hairpin 1 Right overlooking Alice valley
   [155, 27, -410],
@@ -53,13 +54,21 @@ const CONTROL_POINTS: [number, number, number][] = [
   [215, 65, -695],
   [155, 72, -775],
 
-  // 12..15: Hogsback Sawmill Gymkhana Hub (plateau ledge, ~980m ASL)
+  // 13..: Hogsback Sawmill Gymkhana Hub (plateau ledge, ~980m ASL)
   [115, 75, -855], // South timber gantry entry
-  [92, 75.2, -915], // Sawmill courtyard center-west
-  [136, 75.2, -945], // Sawmill courtyard north-east
+  [134, 75.2, -890], // Approach the eastern loop around the log stack
+  [134, 75.2, -910], // Figure-eight entry, south of the central log stack
+  [128, 75.2, -918],
+  [114, 75.2, -910], // First crossing, clear of the central logs
+  [100, 75.2, -902],
+  [94, 75.2, -910],
+  [100, 75.2, -918],
+  [114, 75.2, -910], // Second crossing completes both gymkhana loops
+  [128, 75.2, -902],
+  [134, 75.2, -910], // Figure-eight exit
   [120, 77, -1015], // North timber gantry exit
 
-  // 16..23: Hogsback Plateau Inkungu Forest (misty pine & yellowwood canopy, up to 1,300m ASL)
+  // Inkungu Forest (misty pine & yellowwood canopy, up to 1,300m ASL)
   [80, 84, -1105],
   [15, 92, -1175],
   [-30, 100, -1265],
@@ -67,12 +76,73 @@ const CONTROL_POINTS: [number, number, number][] = [
   [95, 116, -1440],
   [40, 123, -1535],
   [-15, 129, -1625],
-  [-5, 134, -1710], // Hogsback Summit Finish Arch
+  [-5, 134, -1710], // Former summit marker; now the entrance to the upper plateau
+
+  // New misty plateau sector: linked ridges and a long return through open yellowwood country
+  [-85, 133, -1790],
+  [-190, 132, -1860],
+  [-240, 132, -1960],
+  [-205, 132, -2070],
+  [-105, 133, -2140],
+  [25, 133, -2170],
+  [165, 133, -2150],
+  [285, 132, -2070],
+  [340, 132, -1960],
+  [330, 133, -1835],
+  [250, 133, -1765],
+  [145, 134, -1780],
+  [90, 134, -1785], // Upper plateau approach; the route continues around the ridge
+
+  // Extended Hogsback ridge loop: traverse the eastern escarpment, then return across the southern shelf
+  [190, 133, -1815],
+  [320, 132, -1870],
+  [370, 131, -1975],
+  [385, 130, -2110],
+  [350, 130, -2240],
+  [260, 131, -2320],
+  [140, 133, -2355],
+  [20, 133, -2325],
+  [-80, 132, -2280],
+  [-180, 132, -2310],
+  [-250, 132, -2410],
+  [-210, 132, -2470],
+  [-150, 134, -2500], // Hogsback Summit Finish Arch at 1,300m ASL
 ];
 
 export const SAWMILL_CENTER = new THREE.Vector3(114, 75.2, -928);
-export const SAWMILL_RADIUS = 38;
-export const STAGE_TOTAL_METERS = 3000;
+export const SAWMILL_RADIUS = 40;
+export const STAGE_TOTAL_METERS = 5200;
+export const SAWMILL_ENTRY_DISTANCE = 1080;
+export const SAWMILL_EXIT_DISTANCE = 1360;
+
+export interface StageSector {
+  id: string;
+  zone: StageZone;
+  startM: number;
+  endM: number;
+}
+
+export const STAGE_SECTORS: readonly StageSector[] = [
+  { id: 'tyhume-valley', zone: 'drift', startM: 0, endM: 265 },
+  { id: 'r345-switchbacks', zone: 'switchbacks', startM: 265, endM: 1080 },
+  { id: 'sawmill-gymkhana', zone: 'sawmill', startM: 1080, endM: 1380 },
+  { id: 'inkungu-forest', zone: 'forest', startM: 1380, endM: 2200 },
+  { id: 'misty-plateau', zone: 'plateau', startM: 2200, endM: STAGE_TOTAL_METERS },
+];
+
+export const MOSSY_STONE_SECTORS: readonly (readonly [number, number])[] = [
+  [1700, 1940],
+  [4450, 4720],
+];
+
+export function getMossyStoneWeight(distanceM: number): number {
+  return Math.max(
+    ...MOSSY_STONE_SECTORS.map(([start, end]) =>
+      THREE.MathUtils.smoothstep(distanceM, start, start + 30) *
+      (1 - THREE.MathUtils.smoothstep(distanceM, end - 30, end))
+    )
+  );
+}
 
 export const PACE_NOTES: PaceNote[] = [
   {
@@ -89,7 +159,7 @@ export const PACE_NOTES: PaceNote[] = [
     severity: 1,
     callText: 'Hairpin Right · Steep Climb',
     subText: 'Alice clay switchbacks · Guardrail outside',
-    triggerDist: 360,
+    triggerDist: 250,
   },
   {
     id: 'pn_hairpin2',
@@ -97,7 +167,7 @@ export const PACE_NOTES: PaceNote[] = [
     severity: 2,
     callText: 'Hairpin Left · Loose Red Clay',
     subText: 'Watch cliff cutting on inside apex',
-    triggerDist: 650,
+    triggerDist: 460,
   },
   {
     id: 'pn_r345_bend',
@@ -105,7 +175,7 @@ export const PACE_NOTES: PaceNote[] = [
     severity: 3,
     callText: '3 Right Long · Opens',
     subText: 'R345 Pass · Rival Slate alongside',
-    triggerDist: 980,
+    triggerDist: 700,
   },
   {
     id: 'pn_sawmill',
@@ -113,7 +183,7 @@ export const PACE_NOTES: PaceNote[] = [
     severity: 4,
     callText: 'Sawmill Gymkhana Ahead',
     subText: 'Slide around central log stack or push north gate',
-    triggerDist: 1380,
+    triggerDist: 970,
   },
   {
     id: 'pn_inkungu_enter',
@@ -121,7 +191,7 @@ export const PACE_NOTES: PaceNote[] = [
     severity: 5,
     callText: 'Crest Into Inkungu Mist',
     subText: 'Headlights on · Wet pine needles ahead',
-    triggerDist: 1850,
+    triggerDist: 1280,
   },
   {
     id: 'pn_forest_left',
@@ -129,27 +199,59 @@ export const PACE_NOTES: PaceNote[] = [
     severity: 3,
     callText: '3 Left Tightens · Mossy Rock',
     subText: 'Hogsback Plateau · Low grip in mist',
-    triggerDist: 2220,
+    triggerDist: 1550,
   },
   {
     id: 'pn_forest_right',
     direction: 'right',
     severity: 4,
     callText: '4 Right Over Crest',
-    subText: 'Yellowwood canopy arch · 400m to summit',
-    triggerDist: 2560,
+    subText: 'Yellowwood canopy arch · open ridge ahead',
+    triggerDist: 1800,
+  },
+  {
+    id: 'pn_plateau_hairpin',
+    direction: 'hairpin-left',
+    severity: 2,
+    callText: 'Hairpin Left Across the Ridge',
+    subText: 'Misty plateau shelf · stay wide on loose stone',
+    triggerDist: 2500,
+  },
+  {
+    id: 'pn_plateau_crest',
+    direction: 'crest',
+    severity: 4,
+    callText: 'Crest Into Yellowwood',
+    subText: 'Upper Hogsback ridge · narrow road beyond',
+    triggerDist: 3200,
+  },
+  {
+    id: 'pn_plateau_saddle',
+    direction: 'right',
+    severity: 3,
+    callText: '3 Right Into the Saddle',
+    subText: 'Exposed ridge line · loose stone outside',
+    triggerDist: 3850,
+  },
+  {
+    id: 'pn_summit_shelf',
+    direction: 'left',
+    severity: 4,
+    callText: 'Left Onto the Summit Shelf',
+    subText: 'Yellowwood edge · keep momentum to finish',
+    triggerDist: 4550,
   },
   {
     id: 'pn_finish',
     direction: 'finish',
     severity: 6,
-    callText: 'Flying Finish · Hogsback',
-    subText: '1,300m ASL · Flat out to the banner',
-    triggerDist: 2820,
+    callText: 'Final Crest · Hogsback Finish',
+    subText: '1,300m ASL · drive through the summit banner',
+    triggerDist: 5100,
   },
 ];
 
-const SAMPLE_COUNT = 600;
+const SAMPLE_COUNT = 720;
 
 export class RallyTrack {
   readonly curve: THREE.CatmullRomCurve3;
@@ -165,6 +267,8 @@ export class RallyTrack {
   constructor() {
     const vecs = CONTROL_POINTS.map(([x, y, z]) => new THREE.Vector3(x, y, z));
     this.curve = new THREE.CatmullRomCurve3(vecs, false, 'catmullrom', 0.48);
+    // Use a fine arc-length table so long-stage distance and pace remain physically grounded.
+    this.curve.arcLengthDivisions = 4096;
     this.totalWorldLength = this.curve.getLength();
 
     const up = new THREE.Vector3(0, 1, 0);
@@ -184,12 +288,12 @@ export class RallyTrack {
       const curvature = prevT.angleTo(nextT) / Math.max(0.001, (tNext - tPrev) * this.totalWorldLength);
 
       const distance = t * STAGE_TOTAL_METERS;
-      let zone: StageZone = 'drift';
+      const sector = STAGE_SECTORS.find((item) => distance < item.endM) ?? STAGE_SECTORS[STAGE_SECTORS.length - 1];
+      const zone = sector.zone;
       let surface: SurfaceType = 'dry_clay';
       let width = 10.2;
 
-      if (distance < 380) {
-        zone = 'drift';
+      if (zone === 'drift') {
         if (distance > 156 && distance < 200) {
           surface = 'water_drift';
           width = 11.5;
@@ -197,19 +301,16 @@ export class RallyTrack {
           surface = 'dry_clay';
           width = 10.4;
         }
-      } else if (distance < 1420) {
-        zone = 'switchbacks';
+      } else if (zone === 'switchbacks') {
         surface = 'dry_clay';
         width = 10.6;
-      } else if (distance < 1860) {
-        zone = 'sawmill';
+      } else if (zone === 'sawmill') {
         surface = 'dry_clay';
-        // Widen slightly entering & exiting the Sawmill yard
-        const mid = Math.abs(distance - 1640);
-        width = mid < 120 ? 15.5 : 11.0;
+        width = 15.5;
       } else {
-        zone = 'forest';
-        surface = distance > 2450 && distance < 2680 ? 'mossy_stone' : 'pine_needles';
+        surface = MOSSY_STONE_SECTORS.some(([start, end]) => distance >= start && distance <= end)
+          ? 'mossy_stone'
+          : 'pine_needles';
         width = 9.8;
       }
 
@@ -328,8 +429,10 @@ export class RallyTrack {
     let bestIdx = 0;
     let bestDistSq = Infinity;
 
-    const start = hintIndex !== undefined ? Math.max(0, hintIndex - 35) : 0;
-    const end = hintIndex !== undefined ? Math.min(SAMPLE_COUNT, hintIndex + 35) : SAMPLE_COUNT;
+    // Keep local searches tight so the nearby figure-eight crossing cannot swap lanes.
+    const hintWindow = 4;
+    const start = hintIndex !== undefined ? Math.max(0, hintIndex - hintWindow) : 0;
+    const end = hintIndex !== undefined ? Math.min(SAMPLE_COUNT, hintIndex + hintWindow) : SAMPLE_COUNT;
 
     for (let i = start; i <= end; i++) {
       const p = this.samples[i].position;
@@ -439,8 +542,9 @@ export class RallyTrack {
     // Scan spline samples for nearest cross-section (use hint window first when available)
     let bestIdx = 0;
     let bestDistSq = Infinity;
-    const start = hintIdx !== undefined ? Math.max(0, hintIdx - 48) : 0;
-    const end = hintIdx !== undefined ? Math.min(SAMPLE_COUNT, hintIdx + 48) : SAMPLE_COUNT;
+    const hintWindow = 6;
+    const start = hintIdx !== undefined ? Math.max(0, hintIdx - hintWindow) : 0;
+    const end = hintIdx !== undefined ? Math.min(SAMPLE_COUNT, hintIdx + hintWindow) : SAMPLE_COUNT;
     for (let i = start; i <= end; i++) {
       const p = this.samples[i].position;
       const dx = x - p.x;

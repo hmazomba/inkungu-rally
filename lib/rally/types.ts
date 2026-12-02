@@ -1,6 +1,6 @@
 export type GamePhase = 'title' | 'playing' | 'paused' | 'finished';
 
-export type StageZone = 'drift' | 'switchbacks' | 'sawmill' | 'forest';
+export type StageZone = 'drift' | 'switchbacks' | 'sawmill' | 'forest' | 'plateau';
 
 export type SurfaceType = 'dry_clay' | 'water_drift' | 'pine_needles' | 'mossy_stone';
 

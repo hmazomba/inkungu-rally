@@ -1,0 +1,42 @@
+- generic [active] [ref=e1]:
+  - main [ref=e2]:
+    - generic:
+      - generic:
+        - generic:
+          - generic: 00:19.97
+          - generic:
+            - generic: 415m / 5200m
+            - generic [aria-hidden]: ·
+            - generic: +5m vs Slate
+        - generic:
+          - generic:
+            - generic:
+              - generic: R345 PASS · CLAY SWITCHBACKS
+              - generic: Hairpin Right · Steep Climb
+        - generic [ref=e79]:
+          - button "elevated" [ref=e80]
+          - button "Reset Stage" [ref=e85]
+          - button "Mute co-driver" [ref=e89]: Notes on
+          - button "Mute Audio" [ref=e90]
+          - button "Pause Game" [ref=e95]
+      - generic:
+        - generic:
+          - generic:
+            - generic: Red Clay
+            - generic: 631m ASL
+          - generic:
+            - generic: Alice 520m
+            - generic: Hogsback 1,300m
+        - generic:
+          - generic:
+            - generic:
+              - generic: "11"
+              - generic: km/h
+            - generic:
+              - generic: GEAR
+              - generic: "1"
+          - generic:
+            - generic: 3363 RPM
+            - generic: GRIP
+  - button "Open Next.js Dev Tools" [ref=e51] [cursor=pointer]
+  - alert [ref=e45]

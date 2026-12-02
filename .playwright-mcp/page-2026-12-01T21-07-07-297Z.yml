@@ -1,0 +1,28 @@
+- generic [active] [ref=f1e1]:
+  - main [ref=f1e2]:
+    - generic [ref=f1e5]:
+      - generic [ref=f1e6]:
+        - generic [ref=f1e7]: EASTERN CAPE STAGE · R345 PASS · 520M TO 1,300M ASL
+        - generic [ref=f1e8]:
+          - button "Unity 6.3 URP Scripts" [ref=f1e9]
+          - button "Mute Audio" [ref=f1e15]
+      - generic [ref=f1e20]:
+        - 'img "Alice to Hogsback: Inkungu Rally" [ref=f1e21]':
+          - generic [ref=f1e24]: ALICE TO HOGSBACK
+          - generic [ref=f1e25]: INKUNGU RALLY · HOGSBACK STAGE
+        - paragraph [ref=f1e26]: Launch across the Tyhume river drift, battle Slate up the R345 switchbacks, thread the Sawmill figure-eight, and race the misty Hogsback plateau ridge.
+        - generic [ref=f1e27]:
+          - generic [ref=f1e28]: SELECT STAGE CAR · LOADING MODEL...
+          - generic [ref=f1e29]:
+            - button "Subaru BRZ RWD Drift · 158 km/h" [ref=f1e30] [cursor=pointer]:
+              - generic [ref=f1e31]: Subaru BRZ
+              - generic [ref=f1e32]: RWD Drift · 158 km/h
+            - button "Alfa Romeo 155 TI AWD DTM · 170 km/h" [ref=f1e33] [cursor=pointer]:
+              - generic [ref=f1e34]: Alfa Romeo 155 TI
+              - generic [ref=f1e35]: AWD DTM · 170 km/h
+            - button "Hoonicorn AWD Twin-Turbo · 184 km/h" [ref=f1e36] [cursor=pointer]:
+              - generic [ref=f1e37]: Hoonicorn AWD
+              - generic [ref=f1e38]: Twin-Turbo · 184 km/h
+        - button "Start Stage" [ref=f1e40] [cursor=pointer]
+      - generic [ref=f1e44]: WASD / Arrows Drive · Space Handbrake · C Camera · R Reset · Esc Pause
+  - alert [ref=f1e45]

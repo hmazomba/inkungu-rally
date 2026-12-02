@@ -1,0 +1,26 @@
+{
+  "recording_id": "hlu50-proof",
+  "edition": "clipy-cli",
+  "mode": "local",
+  "compiler": "clipy 0.21.0 --local",
+  "mediaType": "video/mp4",
+  "title": "Inkungu Rally Hogsback HLU-50 UI proof",
+  "createdAt": "2026-12-01T21:22:29.776Z",
+  "createdAtMs": 1796160149776,
+  "origin": {
+    "kind": "capture",
+    "sourceName": "proof frames"
+  },
+  "capture": null,
+  "duration_ms": 6000,
+  "transcription": {
+    "engine": "narration notes",
+    "language": null,
+    "failed": null
+  },
+  "planner": {
+    "used": "rules",
+    "model": null,
+    "fallback": null
+  }
+}

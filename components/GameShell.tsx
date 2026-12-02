@@ -167,12 +167,12 @@ export default function GameShell() {
                 fontSize="28"
                 letterSpacing="4"
               >
-                INKUNGU RALLY · VERTICAL SLICE
+                INKUNGU RALLY · HOGSBACK STAGE
               </text>
             </svg>
 
             <p className="text-sm sm:text-base text-[#E5DDD5] max-w-md leading-relaxed mb-5">
-              Launch across the Tyhume river drift, battle Slate up the red-clay R345 switchbacks, slide the Sawmill Gymkhana ring, and climb into the Hogsback mist.
+              Launch across the Tyhume river drift, battle Slate up the R345 switchbacks, thread the Sawmill figure-eight, and race the misty Hogsback plateau ridge.
             </p>
 
             {/* Vehicle Selector Strip */}

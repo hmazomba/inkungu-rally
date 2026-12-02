@@ -1,0 +1,17 @@
+{
+  "through_ms": 6000,
+  "engine": "narration notes",
+  "segments": [
+    {
+      "startMs": 0,
+      "endMs": 3000,
+      "text": "Narration: [proof frame 1/2] Hogsback start screen: the stage card names Tyhume, R345, Sawmill figure-eight, and the misty plateau."
+    },
+    {
+      "startMs": 3000,
+      "endMs": 6000,
+      "text": "Narration: [proof frame 2/2] Live stage at Tyhume Drift: HUD reads 14m / 5200m."
+    }
+  ],
+  "gaps": []
+}
