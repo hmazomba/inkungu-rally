@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { SPEED_FEEDBACK } from './speedFeedback';
 
 export const RadialMotionBlurShader = {
   uniforms: {
@@ -64,7 +65,7 @@ export function createRadialBlurPass(): ShaderPass {
 
 /**
  * Zero-GC dynamic 3D ribbon trail attached to rear wingtips & rear tires.
- * Uses a pre-allocated ring buffer and fades in smoothly above 95 km/h.
+ * Uses a pre-allocated ring buffer and the shared, braking-aware speed intensity.
  */
 export class SpeedRibbonTrail {
   readonly mesh: THREE.Mesh;
@@ -133,13 +134,13 @@ export class SpeedRibbonTrail {
   update(
     worldPos: THREE.Vector3,
     sideVec: THREE.Vector3,
-    speedKmh: number,
+    intensity: number,
     dt: number,
     halfWidth = 0.08
   ) {
-    const targetAlpha = THREE.MathUtils.smoothstep(speedKmh, 95, 195) * 0.45;
+    const targetAlpha = THREE.MathUtils.clamp(intensity, 0, 1) * SPEED_FEEDBACK.maxRibbonAlpha;
 
-    if (speedKmh > 80) {
+    if (targetAlpha > 0.001) {
       if (this.count === 0) {
         this.head = 0;
         this.count = 1;

@@ -16,6 +16,7 @@ import { RallyTrack, STAGE_TOTAL_METERS } from '@/lib/rally/trackSpline';
 import { buildRallyWorld } from '@/lib/rally/worldBuilder';
 import { SkidAndParticleSystem } from '@/lib/rally/skidAndParticles';
 import { createRadialBlurPass, SpeedRibbonTrail } from '@/lib/rally/speedFx';
+import { getSpeedFeedbackIntensity, SPEED_FEEDBACK } from '@/lib/rally/speedFeedback';
 import { NearestTrackPoint, OffRoadHudState, OffRoadRecoverySystem } from '@/lib/rally/offRoadRecovery';
 import {
   createInitialCarState,
@@ -480,6 +481,10 @@ export default function RallyViewport({
       stageFinishedFlag = false;
       fx.reset();
       resetAllTrails();
+      radialBlurPass.uniforms.uStrength.value = 0;
+      radialBlurPass.uniforms.uShockTime.value = 99;
+      camera.fov = SPEED_FEEDBACK.baseFov;
+      camera.updateProjectionMatrix();
       offRoadRecovery.resetTimers();
       offRoadHudState = { isOffRoad: false, secondsRemaining: 0, reason: 'none' };
       recoveryFlashTimer = 0;
@@ -739,6 +744,7 @@ export default function RallyViewport({
         fx.update(dt);
 
         const speedKmhNow = carState.speedMs * 3.6;
+        const speedIntensity = getSpeedFeedbackIntensity(speedKmhNow, inputs.brake, inputs.handbrake);
         const rearWingCenterX = _renderPos.x + sinY * (rearZ + 0.34);
         const rearWingCenterZ = _renderPos.z + cosY * (rearZ + 0.34);
         const wingLat = halfTrack * 0.88;
@@ -747,10 +753,10 @@ export default function RallyViewport({
         _wingR.set(rearWingCenterX + _carRight.x * wingLat, wingY, rearWingCenterZ + _carRight.z * wingLat);
         _rearTrailL.set(_rearL.x + sinY * 0.2, _rearL.y + 0.14, _rearL.z + cosY * 0.2);
         _rearTrailR.set(_rearR.x + sinY * 0.2, _rearR.y + 0.14, _rearR.z + cosY * 0.2);
-        wingTrailL.update(_wingL, _carRight, speedKmhNow, dt, 0.062);
-        wingTrailR.update(_wingR, _carRight, speedKmhNow, dt, 0.062);
-        tireTrailL.update(_rearTrailL, _carRight, speedKmhNow, dt, 0.095);
-        tireTrailR.update(_rearTrailR, _carRight, speedKmhNow, dt, 0.095);
+        wingTrailL.update(_wingL, _carRight, speedIntensity, dt, 0.062);
+        wingTrailR.update(_wingR, _carRight, speedIntensity, dt, 0.062);
+        tireTrailL.update(_rearTrailL, _carRight, speedIntensity, dt, 0.095);
+        tireTrailR.update(_rearTrailR, _carRight, speedIntensity, dt, 0.095);
 
         const mistFactor = THREE.MathUtils.smoothstep(carState.distanceM, 1380, 1820);
         const targetFogDensity = THREE.MathUtils.lerp(0.0042, 0.021, mistFactor);
@@ -842,16 +848,14 @@ export default function RallyViewport({
         );
         camera.lookAt(_camCurrentLook);
 
-        const speedKmhFov = carState.speedMs * 3.6;
-        const speedNormBlur = THREE.MathUtils.smoothstep(speedKmhFov, 100, 225);
-        const targetFov = THREE.MathUtils.lerp(58, 74, speedNormBlur);
+        const targetFov = THREE.MathUtils.lerp(SPEED_FEEDBACK.baseFov, SPEED_FEEDBACK.maxFov, speedIntensity);
         if (Math.abs(camera.fov - targetFov) > 0.02) {
           camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 4.5, dt);
           camera.updateProjectionMatrix();
         }
         radialBlurPass.uniforms.uStrength.value = THREE.MathUtils.damp(
           radialBlurPass.uniforms.uStrength.value as number,
-          speedNormBlur * 0.035,
+          speedIntensity * SPEED_FEEDBACK.maxBlur,
           6.0,
           dt
         );
