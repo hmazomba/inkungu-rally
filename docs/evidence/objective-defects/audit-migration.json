@@ -1,0 +1,1146 @@
+{
+  "previousBaseline": {
+    "commit": "161180a70ba59d976488487e1930d6b17b2fb045",
+    "dirty": true,
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64",
+    "typescript": "5.9.3",
+    "three": "187",
+    "sourceSha256": {
+      "lib/rally/physics.ts": "a890585c528dab230c2d0c5ab499f2de38aac48f9b70fbc362279a6c693eb2d9",
+      "lib/rally/trackSpline.ts": "16aaf88315558883043bce27f48aea519f66ad7a084b172b3c6e6cd584c56f22",
+      "lib/rally/types.ts": "76410281ed704d73b6a3bf4059d4e14622d2cf224b777e830e9961b924f82b8b",
+      "lib/rally/offRoadRecovery.ts": "231c76195d7c58fae5b0bd1cbf31597e504de36acc3fdf7255067af00ea01151",
+      "lib/rally/obstacles.ts": "67ed13f073398793dfed067906c697679c0f9f461a1d64b5ba2bf80229e7b66f",
+      "scripts/audit/scenarios.mjs": "1154cfedbad5d0f447522155640ebff24951bc9c49b56e45130f90f715c827f8",
+      "bun.lock": "b64e71e4fed3747a86130caa96a3510cc8f42a2ef7d645adf08117cffb391ab2"
+    }
+  },
+  "candidateEnvironment": {
+    "commit": "fe326619a917aaa4bab97ae68c6ff51467a318a6",
+    "dirty": false,
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64",
+    "typescript": "5.9.3",
+    "three": "187",
+    "sourceSha256": {
+      "lib/rally/physics.ts": "d48a94ebbc7d5244bf68e902a6ad1a2e1311a168265ba5cce783f46430d6b58a",
+      "lib/rally/trackSpline.ts": "1675bb73931763929197edb44bfb52c626ef018d0f5e45953e3aed82b739ae11",
+      "lib/rally/types.ts": "76410281ed704d73b6a3bf4059d4e14622d2cf224b777e830e9961b924f82b8b",
+      "lib/rally/offRoadRecovery.ts": "231c76195d7c58fae5b0bd1cbf31597e504de36acc3fdf7255067af00ea01151",
+      "lib/rally/obstacles.ts": "67ed13f073398793dfed067906c697679c0f9f461a1d64b5ba2bf80229e7b66f",
+      "scripts/audit/scenarios.mjs": "e5192f65b93b78cf602fa58371ca28d20c824db045e9fa9abee52563a1945908",
+      "bun.lock": "b64e71e4fed3747a86130caa96a3510cc8f42a2ef7d645adf08117cffb391ab2"
+    }
+  },
+  "changes": [
+    {
+      "scenario": "brz/drive/opening",
+      "metric": "progressM",
+      "expected": 1142.044592018938,
+      "actual": 1096.1733852501131,
+      "delta": -45.87120676882478,
+      "tolerance": 0.00011420445920189379,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/opening",
+      "metric": "maxKmh",
+      "expected": 98.85195160257382,
+      "actual": 98.93024909641296,
+      "delta": 0.07829749383914475,
+      "tolerance": 0.000009885195160257381,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/opening",
+      "metric": "meanKmh",
+      "expected": 67.83100590150246,
+      "actual": 67.93042383712648,
+      "delta": 0.09941793562401813,
+      "tolerance": 0.000006783100590150246,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/opening",
+      "metric": "maxLateralM",
+      "expected": 3.7161075576121765,
+      "actual": 1.5623102118780399,
+      "delta": -2.1537973457341364,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/sawmill",
+      "metric": "progressM",
+      "expected": 80.02203836467265,
+      "actual": 79.91798698606772,
+      "delta": -0.10405137860493596,
+      "tolerance": 0.000008002203836467264,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/sawmill",
+      "metric": "maxKmh",
+      "expected": 51.78746871395825,
+      "actual": 47.577970750394556,
+      "delta": -4.209497963563692,
+      "tolerance": 0.000005178746871395825,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/sawmill",
+      "metric": "meanKmh",
+      "expected": 33.29983518479794,
+      "actual": 33.454199728288145,
+      "delta": 0.15436454349020323,
+      "tolerance": 0.000003329983518479794,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/sawmill",
+      "metric": "airborneFrames",
+      "expected": 0,
+      "actual": 10,
+      "delta": 10,
+      "tolerance": 0,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/sawmill",
+      "metric": "maxLateralM",
+      "expected": 3.719063573577189,
+      "actual": 2.3133934739139543,
+      "delta": -1.4056700996632348,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/forest",
+      "metric": "progressM",
+      "expected": 281.5214323768905,
+      "actual": 266.79507026774695,
+      "delta": -14.726362109143565,
+      "tolerance": 0.00002815214323768905,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/forest",
+      "metric": "maxKmh",
+      "expected": 88.55701917455987,
+      "actual": 86.94490209597637,
+      "delta": -1.6121170785834948,
+      "tolerance": 0.000008855701917455986,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/forest",
+      "metric": "meanKmh",
+      "expected": 67.35167234813278,
+      "actual": 66.32385466500484,
+      "delta": -1.0278176831279353,
+      "tolerance": 0.000006735167234813278,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/forest",
+      "metric": "maxLateralM",
+      "expected": 0.9962769917965959,
+      "actual": 0.5333161866062,
+      "delta": -0.46296080519039595,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/forest",
+      "reason": "fixture or surface/zone coverage changed"
+    },
+    {
+      "scenario": "brz/drive/plateau",
+      "metric": "progressM",
+      "expected": 318.03988922367125,
+      "actual": 308.48104877682863,
+      "delta": -9.558840446842623,
+      "tolerance": 0.000031803988922367125,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/plateau",
+      "metric": "maxKmh",
+      "expected": 90.6557015178832,
+      "actual": 91.4406692444527,
+      "delta": 0.784967726569505,
+      "tolerance": 0.000009065570151788319,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/plateau",
+      "metric": "meanKmh",
+      "expected": 76.38385672191147,
+      "actual": 76.95293598651149,
+      "delta": 0.5690792646000205,
+      "tolerance": 0.000007638385672191148,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/plateau",
+      "metric": "maxLateralM",
+      "expected": 0.7939582695288927,
+      "actual": 0.46521219197120106,
+      "delta": -0.32874607755769164,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/upper-stone",
+      "metric": "progressM",
+      "expected": 215.93005553899638,
+      "actual": 206.5223939612515,
+      "delta": -9.407661577744875,
+      "tolerance": 0.000021593005553899637,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/upper-stone",
+      "metric": "maxKmh",
+      "expected": 97.7017427688181,
+      "actual": 97.01549554031881,
+      "delta": -0.6862472284992833,
+      "tolerance": 0.000009770174276881808,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/upper-stone",
+      "metric": "meanKmh",
+      "expected": 77.931879536812,
+      "actual": 77.19445158014048,
+      "delta": -0.7374279566715245,
+      "tolerance": 0.0000077931879536812,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/upper-stone",
+      "metric": "maxLateralM",
+      "expected": 0.7063199169672322,
+      "actual": 0.2933267364121968,
+      "delta": -0.41299318055503537,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/summit",
+      "metric": "progressM",
+      "expected": 189.36184022146972,
+      "actual": 187.26307120986257,
+      "delta": -2.0987690116071462,
+      "tolerance": 0.00001893618402214697,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/summit",
+      "metric": "maxKmh",
+      "expected": 91.11509812609727,
+      "actual": 91.0328973201809,
+      "delta": -0.08220080591637213,
+      "tolerance": 0.000009111509812609727,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/summit",
+      "metric": "meanKmh",
+      "expected": 68.27409081568288,
+      "actual": 70.04566081487484,
+      "delta": 1.7715699991919536,
+      "tolerance": 0.000006827409081568288,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/summit",
+      "metric": "maxLateralM",
+      "expected": 0.7159617535311409,
+      "actual": 0.4719818839960559,
+      "delta": -0.243979869535085,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/controls",
+      "metric": "accelerateKmh",
+      "expected": 63.76256217501911,
+      "actual": 63.81432734627891,
+      "delta": 0.051765171259795295,
+      "tolerance": 0.000006376256217501911,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/controls",
+      "metric": "coastKmh",
+      "expected": 60.963388325032916,
+      "actual": 60.9956937936477,
+      "delta": 0.032305468614787,
+      "tolerance": 0.0000060963388325032915,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/controls",
+      "metric": "brakeKmh",
+      "expected": 3.5764430580403777,
+      "actual": 3.614003419621709,
+      "delta": 0.037560361581331136,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/controls",
+      "metric": "reverseKmh",
+      "expected": 27.815411596016517,
+      "actual": 27.78859518907304,
+      "delta": -0.0268164069434782,
+      "tolerance": 0.0000027815411596016516,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/controls",
+      "metric": "leftYawRad",
+      "expected": 1.0492169702482559,
+      "actual": 0.9023403431634858,
+      "delta": -0.14687662708477012,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/controls",
+      "metric": "rightYawRad",
+      "expected": -1.0491669852095025,
+      "actual": -0.9023427539218281,
+      "delta": 0.1468242312876744,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/controls",
+      "metric": "handbrakeKmh",
+      "expected": 12.577992812876662,
+      "actual": 10.239641697819488,
+      "delta": -2.338351115057174,
+      "tolerance": 0.0000012577992812876662,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/controls",
+      "metric": "handbrakePeakSlip",
+      "expected": 0.5500000000000004,
+      "actual": 1,
+      "delta": 0.4499999999999996,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/surfaces",
+      "metric": "dry_clayEndKmh",
+      "expected": 39.58989161089883,
+      "actual": 39.56210064865786,
+      "delta": -0.027790962240970885,
+      "tolerance": 0.0000039589891610898826,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/surfaces",
+      "metric": "water_driftEndKmh",
+      "expected": 33.9749278988146,
+      "actual": 33.935809784903086,
+      "delta": -0.03911811391151332,
+      "tolerance": 0.00000339749278988146,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/surfaces",
+      "metric": "pine_needlesEndKmh",
+      "expected": 37.731816874499806,
+      "actual": 37.68086936362927,
+      "delta": -0.05094751087053595,
+      "tolerance": 0.0000037731816874499806,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/surfaces",
+      "metric": "mossy_stoneEndKmh",
+      "expected": 38.272209527446655,
+      "actual": 38.152440618359904,
+      "delta": -0.11976890908675131,
+      "tolerance": 0.000003827220952744666,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/offroad-drag",
+      "metric": "roadKmh",
+      "expected": 39.58989161089883,
+      "actual": 39.56210064865786,
+      "delta": -0.027790962240970885,
+      "tolerance": 0.0000039589891610898826,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/offroad-drag",
+      "metric": "shoulderKmh",
+      "expected": 23.822678082465192,
+      "actual": 23.82444286141505,
+      "delta": 0.0017647789498589361,
+      "tolerance": 0.000002382267808246519,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/landing",
+      "metric": "settledBounceM",
+      "expected": -0.000057329371733058804,
+      "actual": -0.000050559666868865245,
+      "delta": 0.0000067697048641935585,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/opening",
+      "metric": "progressM",
+      "expected": 1160.4260655120881,
+      "actual": 1116.640892271046,
+      "delta": -43.78517324104223,
+      "tolerance": 0.00011604260655120881,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/opening",
+      "metric": "maxKmh",
+      "expected": 100.88683371430734,
+      "actual": 100.89962948128914,
+      "delta": 0.012795766981795964,
+      "tolerance": 0.000010088683371430734,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/opening",
+      "metric": "meanKmh",
+      "expected": 68.92956888011962,
+      "actual": 69.09318435511489,
+      "delta": 0.16361547499526807,
+      "tolerance": 0.000006892956888011961,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/opening",
+      "metric": "maxLateralM",
+      "expected": 3.576478503604663,
+      "actual": 2.194044361820885,
+      "delta": -1.382434141783778,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/sawmill",
+      "metric": "progressM",
+      "expected": 80.6978337220171,
+      "actual": 81.35536411783232,
+      "delta": 0.657530395815229,
+      "tolerance": 0.000008069783372201709,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/sawmill",
+      "metric": "maxKmh",
+      "expected": 52.459878113158126,
+      "actual": 49.401360184093846,
+      "delta": -3.05851792906428,
+      "tolerance": 0.000005245987811315812,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/sawmill",
+      "metric": "meanKmh",
+      "expected": 33.73245517223955,
+      "actual": 33.902449624299656,
+      "delta": 0.16999445206010932,
+      "tolerance": 0.0000033732455172239547,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/sawmill",
+      "metric": "airborneFrames",
+      "expected": 0,
+      "actual": 10,
+      "delta": 10,
+      "tolerance": 0,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/sawmill",
+      "metric": "maxLateralM",
+      "expected": 3.5793335105050765,
+      "actual": 2.293424590933091,
+      "delta": -1.2859089195719857,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/forest",
+      "metric": "progressM",
+      "expected": 302.34418769762965,
+      "actual": 287.8194044353097,
+      "delta": -14.524783262319943,
+      "tolerance": 0.000030234418769762965,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/forest",
+      "metric": "maxKmh",
+      "expected": 97.14528087809573,
+      "actual": 95.22584694322394,
+      "delta": -1.9194339348717904,
+      "tolerance": 0.000009714528087809573,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/forest",
+      "metric": "meanKmh",
+      "expected": 72.37054313423248,
+      "actual": 71.55694936850568,
+      "delta": -0.8135937657267931,
+      "tolerance": 0.0000072370543134232474,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/forest",
+      "metric": "maxLateralM",
+      "expected": 0.9149575061753228,
+      "actual": 0.5543898158462998,
+      "delta": -0.360567690329023,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/plateau",
+      "metric": "progressM",
+      "expected": 336.3119448560624,
+      "actual": 327.73855279445615,
+      "delta": -8.573392061606228,
+      "tolerance": 0.00003363119448560624,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/plateau",
+      "metric": "maxKmh",
+      "expected": 97.31795438260832,
+      "actual": 100.03756708027102,
+      "delta": 2.719612697662697,
+      "tolerance": 0.000009731795438260832,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/plateau",
+      "metric": "meanKmh",
+      "expected": 80.79116035903759,
+      "actual": 81.77124831741395,
+      "delta": 0.9800879583763589,
+      "tolerance": 0.000008079116035903759,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/plateau",
+      "metric": "maxLateralM",
+      "expected": 0.7130417317648281,
+      "actual": 0.5117117314867746,
+      "delta": -0.20133000027805348,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/upper-stone",
+      "metric": "progressM",
+      "expected": 229.968098040702,
+      "actual": 221.1255091601097,
+      "delta": -8.842588880592302,
+      "tolerance": 0.000022996809804070197,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/upper-stone",
+      "metric": "maxKmh",
+      "expected": 100.86381254891842,
+      "actual": 100.85687107620961,
+      "delta": -0.006941472708803076,
+      "tolerance": 0.000010086381254891841,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/upper-stone",
+      "metric": "meanKmh",
+      "expected": 83.01378229850775,
+      "actual": 82.664258012317,
+      "delta": -0.34952428619074283,
+      "tolerance": 0.000008301378229850774,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/upper-stone",
+      "metric": "maxLateralM",
+      "expected": 0.6336486670308179,
+      "actual": 0.3598530779592479,
+      "delta": -0.27379558907157,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/upper-stone",
+      "reason": "fixture or surface/zone coverage changed"
+    },
+    {
+      "scenario": "alfa155/drive/summit",
+      "metric": "progressM",
+      "expected": 196.47503267229695,
+      "actual": 194.10469870084307,
+      "delta": -2.3703339714538743,
+      "tolerance": 0.000019647503267229695,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/summit",
+      "metric": "maxKmh",
+      "expected": 98.86472892279063,
+      "actual": 98.5226994446752,
+      "delta": -0.3420294781154354,
+      "tolerance": 0.000009886472892279063,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/summit",
+      "metric": "meanKmh",
+      "expected": 70.81082081506484,
+      "actual": 72.6221910532473,
+      "delta": 1.8113702381824623,
+      "tolerance": 0.000007081082081506484,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/summit",
+      "metric": "maxLateralM",
+      "expected": 0.7034052794901816,
+      "actual": 0.546691534106674,
+      "delta": -0.15671374538350757,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/controls",
+      "metric": "accelerateKmh",
+      "expected": 71.62023559785155,
+      "actual": 71.66596127823506,
+      "delta": 0.04572568038351221,
+      "tolerance": 0.0000071620235597851544,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/controls",
+      "metric": "coastKmh",
+      "expected": 60.963388325032916,
+      "actual": 60.9956937936477,
+      "delta": 0.032305468614787,
+      "tolerance": 0.0000060963388325032915,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/controls",
+      "metric": "brakeKmh",
+      "expected": 0.8803127304947432,
+      "actual": 0.918479476779125,
+      "delta": 0.03816674628438177,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/controls",
+      "metric": "reverseKmh",
+      "expected": 29.454322411088683,
+      "actual": 29.427732541070732,
+      "delta": -0.026589870017950545,
+      "tolerance": 0.000002945432241108868,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/controls",
+      "metric": "leftYawRad",
+      "expected": 0.9338099772768477,
+      "actual": 0.8078861943759768,
+      "delta": -0.12592378290087092,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/controls",
+      "metric": "rightYawRad",
+      "expected": -0.9337699098526309,
+      "actual": -0.8078870294202389,
+      "delta": 0.12588288043239193,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/controls",
+      "metric": "handbrakeKmh",
+      "expected": 12.460233105152795,
+      "actual": 10.428605632963594,
+      "delta": -2.031627472189202,
+      "tolerance": 0.0000012460233105152794,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/controls",
+      "metric": "handbrakePeakSlip",
+      "expected": 0.5500000000000006,
+      "actual": 1,
+      "delta": 0.4499999999999994,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/surfaces",
+      "metric": "dry_clayEndKmh",
+      "expected": 39.58989161089883,
+      "actual": 39.56210064865786,
+      "delta": -0.027790962240970885,
+      "tolerance": 0.0000039589891610898826,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/surfaces",
+      "metric": "water_driftEndKmh",
+      "expected": 33.9749278988146,
+      "actual": 33.935809784903086,
+      "delta": -0.03911811391151332,
+      "tolerance": 0.00000339749278988146,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/surfaces",
+      "metric": "pine_needlesEndKmh",
+      "expected": 37.731816874499806,
+      "actual": 37.68086936362927,
+      "delta": -0.05094751087053595,
+      "tolerance": 0.0000037731816874499806,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/surfaces",
+      "metric": "mossy_stoneEndKmh",
+      "expected": 38.272209527446655,
+      "actual": 38.152440618359904,
+      "delta": -0.11976890908675131,
+      "tolerance": 0.000003827220952744666,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/offroad-drag",
+      "metric": "roadKmh",
+      "expected": 39.58989161089883,
+      "actual": 39.56210064865786,
+      "delta": -0.027790962240970885,
+      "tolerance": 0.0000039589891610898826,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/offroad-drag",
+      "metric": "shoulderKmh",
+      "expected": 23.822476035985503,
+      "actual": 23.82425584887273,
+      "delta": 0.0017798128872286156,
+      "tolerance": 0.00000238224760359855,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/landing",
+      "metric": "settledBounceM",
+      "expected": -0.000057329371733058804,
+      "actual": -0.000050559666868865245,
+      "delta": 0.0000067697048641935585,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/opening",
+      "metric": "progressM",
+      "expected": 1176.7411954425627,
+      "actual": 1128.604517895213,
+      "delta": -48.13667754734979,
+      "tolerance": 0.00011767411954425626,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/opening",
+      "metric": "maxKmh",
+      "expected": 101.0320169266613,
+      "actual": 101.02611913441915,
+      "delta": -0.0058977922421519224,
+      "tolerance": 0.00001010320169266613,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/opening",
+      "metric": "meanKmh",
+      "expected": 69.6112506247735,
+      "actual": 69.79453634218056,
+      "delta": 0.18328571740705968,
+      "tolerance": 0.00000696112506247735,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/opening",
+      "metric": "maxLateralM",
+      "expected": 3.799217872808455,
+      "actual": 2.320498472854069,
+      "delta": -1.478719399954386,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/sawmill",
+      "metric": "progressM",
+      "expected": 81.87976495675389,
+      "actual": 82.69815897150056,
+      "delta": 0.8183940147466728,
+      "tolerance": 0.000008187976495675388,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/sawmill",
+      "metric": "maxKmh",
+      "expected": 53.26888100721177,
+      "actual": 50.76497535595238,
+      "delta": -2.5039056512593874,
+      "tolerance": 0.000005326888100721177,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/sawmill",
+      "metric": "meanKmh",
+      "expected": 34.194237634135625,
+      "actual": 34.27563569529376,
+      "delta": 0.08139806115813286,
+      "tolerance": 0.0000034194237634135623,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/sawmill",
+      "metric": "airborneFrames",
+      "expected": 0,
+      "actual": 10,
+      "delta": 10,
+      "tolerance": 0,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/sawmill",
+      "metric": "maxLateralM",
+      "expected": 3.8045802546597742,
+      "actual": 2.3804084644981836,
+      "delta": -1.4241717901615907,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/forest",
+      "metric": "progressM",
+      "expected": 326.148996767746,
+      "actual": 312.93205200080274,
+      "delta": -13.216944766943243,
+      "tolerance": 0.0000326148996767746,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/forest",
+      "metric": "maxKmh",
+      "expected": 100.96317666771851,
+      "actual": 100.95734822770206,
+      "delta": -0.005828440016458103,
+      "tolerance": 0.000010096317666771851,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/forest",
+      "metric": "meanKmh",
+      "expected": 78.04744821506135,
+      "actual": 77.7750934050488,
+      "delta": -0.27235481001254414,
+      "tolerance": 0.000007804744821506134,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/forest",
+      "metric": "maxLateralM",
+      "expected": 1.0479588347759132,
+      "actual": 0.5626686340265515,
+      "delta": -0.4852902007493617,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/plateau",
+      "metric": "progressM",
+      "expected": 354.44316658973275,
+      "actual": 343.71359382247147,
+      "delta": -10.729572767261288,
+      "tolerance": 0.000035444316658973275,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/plateau",
+      "metric": "maxKmh",
+      "expected": 100.9263611953617,
+      "actual": 100.92602561071382,
+      "delta": -0.000335584647871201,
+      "tolerance": 0.000010092636119536168,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/plateau",
+      "metric": "meanKmh",
+      "expected": 85.08424537551096,
+      "actual": 85.73995625183461,
+      "delta": 0.6557108763236528,
+      "tolerance": 0.000008508424537551095,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/plateau",
+      "metric": "maxLateralM",
+      "expected": 0.8438429086402716,
+      "actual": 0.4816524594688403,
+      "delta": -0.3621904491714313,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/upper-stone",
+      "metric": "progressM",
+      "expected": 241.33570404248167,
+      "actual": 233.17847411114963,
+      "delta": -8.15722993133204,
+      "tolerance": 0.000024133570404248165,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/upper-stone",
+      "metric": "maxKmh",
+      "expected": 100.9895307252028,
+      "actual": 100.99030639585557,
+      "delta": 0.0007756706527715096,
+      "tolerance": 0.00001009895307252028,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/upper-stone",
+      "metric": "meanKmh",
+      "expected": 87.07964922936803,
+      "actual": 87.15553534696359,
+      "delta": 0.07588611759555874,
+      "tolerance": 0.000008707964922936803,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/upper-stone",
+      "metric": "maxLateralM",
+      "expected": 0.7719961592377564,
+      "actual": 0.3048401624838722,
+      "delta": -0.46715599675388425,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/summit",
+      "metric": "progressM",
+      "expected": 201.6380013871003,
+      "actual": 199.4883257577867,
+      "delta": -2.149675629313606,
+      "tolerance": 0.00002016380013871003,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/summit",
+      "metric": "maxKmh",
+      "expected": 100.9306529618571,
+      "actual": 100.92671466803465,
+      "delta": -0.003938293822457695,
+      "tolerance": 0.00001009306529618571,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/summit",
+      "metric": "meanKmh",
+      "expected": 72.63161967352161,
+      "actual": 74.62439144979076,
+      "delta": 1.9927717762691515,
+      "tolerance": 0.000007263161967352161,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/summit",
+      "metric": "maxLateralM",
+      "expected": 0.9829559895005273,
+      "actual": 0.5158341099295589,
+      "delta": -0.4671218795709684,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/controls",
+      "metric": "accelerateKmh",
+      "expected": 83.26434785793869,
+      "actual": 83.29991721942436,
+      "delta": 0.03556936148567047,
+      "tolerance": 0.000008326434785793868,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/controls",
+      "metric": "coastKmh",
+      "expected": 60.963388325032916,
+      "actual": 60.9956937936477,
+      "delta": 0.032305468614787,
+      "tolerance": 0.0000060963388325032915,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/controls",
+      "metric": "brakeKmh",
+      "expected": 1.1137087495518387,
+      "actual": 1.0751619222671431,
+      "delta": -0.038546827284695606,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/controls",
+      "metric": "reverseKmh",
+      "expected": 32.72741629122681,
+      "actual": 32.701254869219156,
+      "delta": -0.026161422007653812,
+      "tolerance": 0.000003272741629122681,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/controls",
+      "metric": "leftYawRad",
+      "expected": 1.1298872270717535,
+      "actual": 0.9686639127790109,
+      "delta": -0.16122331429274261,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/controls",
+      "metric": "rightYawRad",
+      "expected": -1.1298297833432258,
+      "actual": -0.9686676432881349,
+      "delta": 0.16116214005509089,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/controls",
+      "metric": "handbrakeKmh",
+      "expected": 12.669487993806692,
+      "actual": 10.41052308254655,
+      "delta": -2.2589649112601418,
+      "tolerance": 0.000001266948799380669,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/controls",
+      "metric": "handbrakePeakSlip",
+      "expected": 0.5500000000000006,
+      "actual": 1,
+      "delta": 0.4499999999999994,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/surfaces",
+      "metric": "dry_clayEndKmh",
+      "expected": 39.58989161089883,
+      "actual": 39.56210064865786,
+      "delta": -0.027790962240970885,
+      "tolerance": 0.0000039589891610898826,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/surfaces",
+      "metric": "water_driftEndKmh",
+      "expected": 33.9749278988146,
+      "actual": 33.935809784903086,
+      "delta": -0.03911811391151332,
+      "tolerance": 0.00000339749278988146,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/surfaces",
+      "metric": "pine_needlesEndKmh",
+      "expected": 37.731816874499806,
+      "actual": 37.68086936362927,
+      "delta": -0.05094751087053595,
+      "tolerance": 0.0000037731816874499806,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/surfaces",
+      "metric": "mossy_stoneEndKmh",
+      "expected": 38.272209527446655,
+      "actual": 38.152440618359904,
+      "delta": -0.11976890908675131,
+      "tolerance": 0.000003827220952744666,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/offroad-drag",
+      "metric": "roadKmh",
+      "expected": 39.58989161089883,
+      "actual": 39.56210064865786,
+      "delta": -0.027790962240970885,
+      "tolerance": 0.0000039589891610898826,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/offroad-drag",
+      "metric": "shoulderKmh",
+      "expected": 23.822784525193708,
+      "actual": 23.82454117709917,
+      "delta": 0.0017566519054632579,
+      "tolerance": 0.0000023822784525193708,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/landing",
+      "metric": "settledBounceM",
+      "expected": -0.000057329371733058804,
+      "actual": -0.000050559666868865245,
+      "delta": 0.0000067697048641935585,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "collision/physics-integration",
+      "metric": "maxImpactMs",
+      "expected": 11.98241199608232,
+      "actual": 11.982337938572016,
+      "delta": -0.00007405751030375995,
+      "tolerance": 0.000001198241199608232,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "rival/stage",
+      "metric": "finishSeconds",
+      "expected": 236.55833333333334,
+      "actual": 245.075,
+      "delta": 8.516666666666652,
+      "tolerance": 0.00002365583333333333,
+      "reason": "outside baseline tolerance"
+    }
+  ]
+}

@@ -125,7 +125,7 @@ test('all rendered roadside rock colliders clear every road branch and the Sawmi
     const rocks = scene.world.occluders.find((mesh) => mesh.isInstancedMesh);
     assert.ok(rocks && rocks.count > 100, 'inspect the actual boulder instances');
     const matrix = new THREE.Matrix4(), position = new THREE.Vector3(), scale = new THREE.Vector3(), rotation = new THREE.Quaternion();
-    let overlaps = 0, arenaOverlaps = 0, minimumClearanceM = Infinity;
+    let overlaps = 0, arenaOverlaps = 0, blockedRocks = 0, minimumClearanceM = Infinity;
     for (let i = 0; i < rocks.count; i++) {
       rocks.getMatrixAt(i, matrix); matrix.decompose(position, rotation, scale);
       const radius = Math.max(scale.x, scale.z) * 0.7;
@@ -138,9 +138,11 @@ test('all rendered roadside rock colliders clear every road branch and the Sawmi
       }
       minimumClearanceM = Math.min(minimumClearanceM, clearance);
       if (clearance < 0) overlaps++;
-      if (Math.hypot(position.x - SAWMILL_CENTER.x, position.z - SAWMILL_CENTER.z) - radius < SAWMILL_RADIUS) arenaOverlaps++;
+      const blocksArena = Math.hypot(position.x - SAWMILL_CENTER.x, position.z - SAWMILL_CENTER.z) - radius < SAWMILL_RADIUS;
+      if (blocksArena) arenaOverlaps++;
+      if (clearance < 0 || blocksArena) blockedRocks++;
     }
-    metrics.rocks = { count: rocks.count, overlaps, arenaOverlaps, minimumClearanceM };
+    metrics.rocks = { count: rocks.count, overlaps, arenaOverlaps, blockedRocks, minimumClearanceM };
     t.diagnostic(JSON.stringify(metrics.rocks));
     assert.equal(overlaps, 0); assert.equal(arenaOverlaps, 0);
     assert.ok(minimumClearanceM >= 0.9, 'leave a shoulder margin beyond the collider');
