@@ -1,6 +1,7 @@
 node_modules/
 .next/
 coverage/
+artifacts/rally-audit*/
 .DS_Store
 *.log
 .env*

@@ -8,6 +8,8 @@
     "start": "next start",
     "lint": "eslint .",
     "test:gameplay": "node --test tests/gameplay.test.mjs",
+    "test:audit": "node --test tests/rally-audit.test.mjs",
+    "audit:rally": "node scripts/rally-audit.mjs",
     "clean": "next clean"
   },
   "dependencies": {
