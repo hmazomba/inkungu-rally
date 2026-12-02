@@ -996,10 +996,11 @@ export function buildRallyWorld(
       if (d % 24 === 0) {
         const isForest = s.zone === 'forest' || s.zone === 'plateau';
         const side = isForest ? (rand() > 0.5 ? 1 : -1) : 1;
-        const rx = s.position.x + s.right.x * side * (halfW + 3.0 + rand() * 4.0);
-        const rz = s.position.z + s.right.z * side * (halfW + 3.0 + rand() * 4.0);
+        const offset = halfW + 3.0 + rand() * 4.0;
+        const rx = s.position.x + s.right.x * side * offset;
+        const rz = s.position.z + s.right.z * side * offset;
         const ry = track.getTerrainHeight(rx, rz).height;
-        rockPositions.push({
+        const rock = {
           x: rx,
           y: ry - 0.55,
           z: rz,
@@ -1007,7 +1008,10 @@ export function buildRallyWorld(
           sy: 1.0 + rand() * 1.6,
           sz: 1.3 + rand() * 1.8,
           r: rand() * Math.PI * 2,
-        });
+        };
+        // An offset from this section can still land on another road branch.
+        // Use the same radius for placement and collision, leaving 1m shoulder.
+        if (track.isRoadsidePositionClear(rx, rz, Math.max(rock.sx, rock.sz) * 0.7)) rockPositions.push(rock);
       }
 
       // Upright dark scrub bushes along road shoulders, firmly seated into slope
@@ -1451,6 +1455,7 @@ export function buildRallyWorld(
 
     const signGroup = new THREE.Group();
     signGroup.position.set(signX, s.position.y, signZ);
+    signGroup.rotation.y = Math.atan2(-s.tangent.x, -s.tangent.z);
 
     const post = new THREE.Mesh(railPostGeo, nature.deadWood);
     post.scale.set(1, postH, 1);
@@ -1459,7 +1464,12 @@ export function buildRallyWorld(
 
     const board = new THREE.Mesh(chevronGeo, chevronMat);
     board.position.set(0, 1.4, 0);
-    board.lookAt(-s.tangent.x * 20, 1.4, -s.tangent.z * 20);
+    const before = track.getSampleAtDistance(dist - 12).tangent;
+    const after = track.getSampleAtDistance(dist + 12).tangent;
+    const turn = before.x * after.z - before.z * after.x;
+    // The shared texture points right. Mirror it for left bends while keeping
+    // its front face aimed at approaching traffic regardless of world origin.
+    board.scale.x = turn >= 0 ? 1 : -1;
     signGroup.add(board);
 
     root.add(signGroup);

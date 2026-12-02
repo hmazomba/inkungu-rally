@@ -89,15 +89,15 @@ const CONTROL_POINTS: [number, number, number][] = [
   [285, 132, -2070],
   [340, 132, -1960],
   [330, 133, -1835],
-  [250, 133, -1765],
-  [145, 134, -1780],
-  [90, 134, -1785], // Upper plateau approach; the route continues around the ridge
+  [250, 133, -1815],
+  [145, 134, -1830],
+  [90, 134, -1835], // Upper plateau approach; the route continues around the ridge
 
   // Extended Hogsback ridge loop: traverse the eastern escarpment, then return across the southern shelf
-  [190, 133, -1815],
-  [320, 132, -1870],
-  [370, 131, -1975],
-  [385, 130, -2110],
+  [190, 133, -1740], // Cross the northern shelf before turning down the eastern ridge
+  [375, 132, -1760], // Stay east of the preceding ridge instead of crossing it
+  [400, 131, -1975],
+  [410, 130, -2110],
   [350, 130, -2240],
   [260, 131, -2320],
   [140, 133, -2355],
@@ -410,6 +410,21 @@ export class RallyTrack {
       surface: frac < 0.5 ? a.surface : b.surface,
       curvature: THREE.MathUtils.lerp(a.curvature, b.curvature, frac),
     };
+  }
+
+  /** Check the whole road corridor, including nearby branches and the arena. */
+  isRoadsidePositionClear(x: number, z: number, radius: number, margin = 1): boolean {
+    if (Math.hypot(x - SAWMILL_CENTER.x, z - SAWMILL_CENTER.z) < SAWMILL_RADIUS + radius + margin) return false;
+    for (let i = 0; i < this.samples.length - 1; i++) {
+      const a = this.samples[i];
+      const b = this.samples[i + 1];
+      const dx = b.position.x - a.position.x;
+      const dz = b.position.z - a.position.z;
+      const u = THREE.MathUtils.clamp(((x - a.position.x) * dx + (z - a.position.z) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+      const clearance = Math.max(a.width, b.width) * 0.5 + radius + margin;
+      if (Math.hypot(x - a.position.x - dx * u, z - a.position.z - dz * u) < clearance) return false;
+    }
+    return true;
   }
 
   /**

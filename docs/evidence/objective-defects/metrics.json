@@ -1,0 +1,318 @@
+{
+  "baselineRevision": "a94f476cff5c313573c1b4d640c0b3f24d974495",
+  "note": "The runtime sources at a94f476 and the initial 982e76f baseline are identical. Before metrics use the same final probes against those sources; after metrics were repeated identically.",
+  "before": {
+    "brz/slip": {
+      "normal": {
+        "peakDeg": 2.30330440233839e-14,
+        "speedKmh": 98.12962477882209
+      },
+      "handbrake": {
+        "peakDeg": 3.815737414731633e-14,
+        "speedKmh": 62.129360527086085
+      },
+      "pine": {
+        "peakDeg": 2.030924566271413e-14,
+        "speedKmh": 89.52978227058952
+      }
+    },
+    "brz/gymkhana": {
+      "score": 6.779558728267493,
+      "angleRad": 0.048425419487624945,
+      "peakDriftDeg": 24.651403067154156,
+      "minRadiusM": 10.448374080538432,
+      "maxRadiusM": 11.026547238936907,
+      "impacts": 1
+    },
+    "alfa155/slip": {
+      "normal": {
+        "peakDeg": 2.0084635607420748e-14,
+        "speedKmh": 107.82130403845875
+      },
+      "handbrake": {
+        "peakDeg": 8.436361826383333e-15,
+        "speedKmh": 72.49829626730087
+      },
+      "pine": {
+        "peakDeg": 2.4556834462394752e-14,
+        "speedKmh": 98.6665252472549
+      }
+    },
+    "alfa155/gymkhana": {
+      "score": 45.90642717107482,
+      "angleRad": 0.3279030512219631,
+      "peakDriftDeg": 28.75090221994054,
+      "minRadiusM": 10.244456028664919,
+      "maxRadiusM": 11.221188886293438,
+      "impacts": 6
+    },
+    "hoonicorn/slip": {
+      "normal": {
+        "peakDeg": 1.8494232589963468e-14,
+        "speedKmh": 121.26838037390678
+      },
+      "handbrake": {
+        "peakDeg": 2.582378402913016e-14,
+        "speedKmh": 86.95506475821776
+      },
+      "pine": {
+        "peakDeg": 1.6490152719590043e-14,
+        "speedKmh": 111.46027214338567
+      }
+    },
+    "hoonicorn/gymkhana": {
+      "score": 160.94526930677463,
+      "angleRad": 1.1496090664769607,
+      "peakDriftDeg": 27.047525975599658,
+      "minRadiusM": 9.50336276730528,
+      "maxRadiusM": 11.080642790407605,
+      "impacts": 7
+    },
+    "rocks": {
+      "count": 208,
+      "overlaps": 7,
+      "arenaOverlaps": 7,
+      "blockedRocks": 11,
+      "minimumClearanceM": -9.922441206962187
+    },
+    "plateau": {
+      "crossings": 1,
+      "crossingDistancesM": [
+        [
+          3374.4707946934877,
+          3997.4811836271588
+        ]
+      ],
+      "minimumSeparationM": 0.22802822835099615,
+      "worldLengthM": 5221.2317660946865,
+      "start": [
+        0,
+        1.8,
+        0
+      ],
+      "finish": [
+        -150,
+        134,
+        -2500
+      ]
+    },
+    "chevrons": [
+      {
+        "distanceM": 420,
+        "facingDot": 1,
+        "arrowTurnDot": -0.9999999997667209
+      },
+      {
+        "distanceM": 460,
+        "facingDot": 1.0000000000000004,
+        "arrowTurnDot": -0.9999999999999081
+      },
+      {
+        "distanceM": 700,
+        "facingDot": 1,
+        "arrowTurnDot": 0.9999999999984616
+      },
+      {
+        "distanceM": 740,
+        "facingDot": 1.0000000000000002,
+        "arrowTurnDot": -0.9999999999999634
+      },
+      {
+        "distanceM": 1020,
+        "facingDot": 0.9999999999999998,
+        "arrowTurnDot": 0.9999999999999836
+      },
+      {
+        "distanceM": 1080,
+        "facingDot": 1,
+        "arrowTurnDot": 0.9999999999726318
+      }
+    ],
+    "brz/stage": {
+      "distanceM": 5198.036871491978,
+      "seconds": 370.96666666666664,
+      "offRoadFrames": 0,
+      "impacts": 15443,
+      "contactSectors": {
+        "1100": 9380,
+        "1200": 6063
+      },
+      "maxProgressJumpM": 8.213069296085905
+    },
+    "alfa155/stage": {
+      "distanceM": 5198.1046537938355,
+      "seconds": 344.7916666666667,
+      "offRoadFrames": 0,
+      "impacts": 13538,
+      "contactSectors": {
+        "1100": 7968,
+        "1200": 5570
+      },
+      "maxProgressJumpM": 8.00952915446942
+    },
+    "hoonicorn/stage": {
+      "distanceM": 5198.176219329284,
+      "seconds": 321.94166666666666,
+      "offRoadFrames": 0,
+      "impacts": 11521,
+      "contactSectors": {
+        "1100": 6792,
+        "1200": 4729
+      },
+      "maxProgressJumpM": 8.322162472483797
+    }
+  },
+  "after": {
+    "brz/slip": {
+      "normal": {
+        "peakDeg": 15.339837528544804,
+        "speedKmh": 70.1388217735728
+      },
+      "handbrake": {
+        "peakDeg": 85.17029551238166,
+        "speedKmh": 15.20085809172015
+      },
+      "pine": {
+        "peakDeg": 21.699324153327847,
+        "speedKmh": 60.09373672135876
+      }
+    },
+    "brz/gymkhana": {
+      "score": 1705.7226814449216,
+      "angleRad": 12.183733438892252,
+      "peakDriftDeg": 33.595485414821596,
+      "minRadiusM": 12.000349466478331,
+      "maxRadiusM": 14.297672463902453,
+      "impacts": 0
+    },
+    "alfa155/slip": {
+      "normal": {
+        "peakDeg": 10.161857409827308,
+        "speedKmh": 87.74151160653838
+      },
+      "handbrake": {
+        "peakDeg": 57.575885249141784,
+        "speedKmh": 29.195541993818193
+      },
+      "pine": {
+        "peakDeg": 13.979932712987981,
+        "speedKmh": 76.15859311719049
+      }
+    },
+    "alfa155/gymkhana": {
+      "score": 2617.727972381126,
+      "angleRad": 18.698056945579484,
+      "peakDriftDeg": 32.493270079118695,
+      "minRadiusM": 12.000350357323253,
+      "maxRadiusM": 14.266022798855099,
+      "impacts": 0
+    },
+    "hoonicorn/slip": {
+      "normal": {
+        "peakDeg": 13.345642603665041,
+        "speedKmh": 91.03225828536792
+      },
+      "handbrake": {
+        "peakDeg": 85.92539917650076,
+        "speedKmh": 20.067784627576316
+      },
+      "pine": {
+        "peakDeg": 18.924771630345575,
+        "speedKmh": 77.8195135712667
+      }
+    },
+    "hoonicorn/gymkhana": {
+      "score": 3334.0311955911343,
+      "angleRad": 23.814508539936654,
+      "peakDriftDeg": 33.42332437680695,
+      "minRadiusM": 12.000351743239108,
+      "maxRadiusM": 14.088625659063473,
+      "impacts": 0
+    },
+    "rocks": {
+      "count": 200,
+      "overlaps": 0,
+      "arenaOverlaps": 0,
+      "blockedRocks": 0,
+      "minimumClearanceM": 1.5013071655333001
+    },
+    "plateau": {
+      "crossings": 0,
+      "crossingDistancesM": [],
+      "minimumSeparationM": 34.174632005194745,
+      "worldLengthM": 5397.0585357328055,
+      "start": [
+        0,
+        1.8,
+        0
+      ],
+      "finish": [
+        -150,
+        134,
+        -2500
+      ]
+    },
+    "chevrons": [
+      {
+        "distanceM": 420,
+        "facingDot": 1.0000000000000002,
+        "arrowTurnDot": 0.9999999999872302
+      },
+      {
+        "distanceM": 460,
+        "facingDot": 1,
+        "arrowTurnDot": 0.9999999999964917
+      },
+      {
+        "distanceM": 700,
+        "facingDot": 0.9999999999999999,
+        "arrowTurnDot": 0.9999999999999961
+      },
+      {
+        "distanceM": 740,
+        "facingDot": 1,
+        "arrowTurnDot": 0.9999999999833531
+      },
+      {
+        "distanceM": 1020,
+        "facingDot": 1.0000000000000002,
+        "arrowTurnDot": 0.9999999999999901
+      },
+      {
+        "distanceM": 1080,
+        "facingDot": 1,
+        "arrowTurnDot": 0.9999999999988542
+      }
+    ],
+    "brz/stage": {
+      "distanceM": 5198.152529009602,
+      "seconds": 305.2583333333333,
+      "offRoadFrames": 0,
+      "impacts": 6199,
+      "contactSectors": {
+        "1200": 6199
+      },
+      "maxProgressJumpM": 3.127302007661001
+    },
+    "alfa155/stage": {
+      "distanceM": 5198.13034146624,
+      "seconds": 288.43333333333334,
+      "offRoadFrames": 0,
+      "impacts": 5516,
+      "contactSectors": {
+        "1200": 5516
+      },
+      "maxProgressJumpM": 3.195400069072093
+    },
+    "hoonicorn/stage": {
+      "distanceM": 5198.112011572493,
+      "seconds": 278.65,
+      "offRoadFrames": 0,
+      "impacts": 4973,
+      "contactSectors": {
+        "1200": 4973
+      },
+      "maxProgressJumpM": 3.295026408832655
+    }
+  }
+}
