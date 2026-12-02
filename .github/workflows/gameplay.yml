@@ -18,5 +18,15 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: npm run test:gameplay
+      - run: npm run test:audit
+      - name: Compare repeatable rally audit with baseline
+        run: npm run audit:rally
+      - name: Upload rally audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rally-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/rally-audit/
+          if-no-files-found: error
       - run: npm run lint
       - run: npm run build
