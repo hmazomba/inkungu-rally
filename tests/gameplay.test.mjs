@@ -28,13 +28,13 @@ const { createInitialCarState, stepCarPhysics120Hz, FIXED_DT } = require(path.jo
 const { getSpeedFeedbackIntensity, SPEED_FEEDBACK } = require(path.join(buildDir, 'speedFeedback.js'));
 const { SpeedRibbonTrail } = require(path.join(buildDir, 'speedFx.js'));
 
-// Captured after fixing cornering inertia and separating the plateau branches.
+// Captured after limiting ford drag to its physical water footprint and sharing its shallow profile.
 // The driver follows the real spline with curvature-based braking;
 // no position corrections or track resets.
 const baseline = {
-  brz: { distanceM: 1108.1733852501131, maxKmh: 98.93024909641296 },
-  alfa155: { distanceM: 1128.640892271046, maxKmh: 100.89962948128914 },
-  hoonicorn: { distanceM: 1140.604517895213, maxKmh: 101.02611913441915 },
+  brz: { distanceM: 1115.515763878026, maxKmh: 99.06491769430528 },
+  alfa155: { distanceM: 1132.210175286516, maxKmh: 100.89962948128914 },
+  hoonicorn: { distanceM: 1143.4964547379934, maxKmh: 101.02611913441915 },
 };
 const original = {
   brz: { distanceM: 1154.044592018938, maxKmh: 98.85195160257382 },

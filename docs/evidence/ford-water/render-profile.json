@@ -1,0 +1,102 @@
+{
+  "method": "Main scene renderer.render plus gl.finish in development; 3 warmups, 12 retained samples; includes shadows; excludes composer, capture setup and browser frame pacing.",
+  "samples": [
+    {
+      "ms": 14.700000002980232,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 13.799999997019768,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 13.5,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 14.800000000745058,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 18.399999998509884,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 15,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 22.5,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 15.200000002980232,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 21.800000000745058,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 23.399999998509884,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 19.400000002235174,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 20.799999997019768,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 23.899999998509884,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 20,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "ms": 18,
+      "calls": 668,
+      "triangles": 919147,
+      "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    }
+  ],
+  "warmMedianMs": 19.700000001117587,
+  "warmMaxMs": 23.899999998509884,
+  "viewport": {
+    "width": 921,
+    "height": 968
+  },
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36 Edg/154.0.0.0"
+}

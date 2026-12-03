@@ -53,7 +53,7 @@ export function environment() {
     typescript: require('typescript/package.json').version,
     three: require('three').REVISION,
     sourceSha256: Object.fromEntries([
-      'lib/rally/physics.ts', 'lib/rally/trackSpline.ts', 'lib/rally/types.ts',
+      'lib/rally/physics.ts', 'lib/rally/trackSpline.ts', 'lib/rally/water.ts', 'lib/rally/types.ts',
       'lib/rally/offRoadRecovery.ts', 'lib/rally/obstacles.ts', 'scripts/audit/scenarios.mjs', 'bun.lock',
     ].map((file) => [file, createHash('sha256').update(readFileSync(path.join(root, file))).digest('hex')])),
   };

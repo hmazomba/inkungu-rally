@@ -549,6 +549,65 @@ export default function RallyViewport({
     let frameId = 0;
     let disposed = false;
     let lastNow = performance.now();
+    // Opt-in local inspection of the real scene, vehicles, water shader and FX.
+    let auditFrozen = false;
+    const auditWindow = window as Window & { __fordAudit?: {
+      capture: (distanceM: number, speedMs?: number) => unknown;
+      resume: () => void;
+    } };
+    if (process.env.NODE_ENV === 'development' && new URLSearchParams(window.location.search).has('fordAudit')) {
+      auditWindow.__fordAudit = {
+        capture(distanceM, speedMs = 0) {
+          auditFrozen = true;
+          const sample = track.getSampleAtDistance(distanceM);
+          carState = createInitialCarState(track);
+          carState.pos.copy(sample.position); carState.pos.y += 0.112;
+          carState.prevPos.copy(carState.pos);
+          carState.yaw = carState.prevYaw = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+          carState.speedMs = speedMs;
+          rivalState.distanceM = distanceM + 16;
+          const rivalSample = track.getSampleAtDistance(rivalState.distanceM);
+          rivalState.yaw = rivalState.prevYaw = Math.atan2(-rivalSample.tangent.x, -rivalSample.tangent.z);
+          stepRivalAI(rivalState, distanceM, track, FIXED_DT);
+          syncCarMeshes();
+          resetAllTrails();
+          const right = sample.right;
+          const tangent = sample.tangent;
+          const offsets = activePlayerRig?.wheelAxleOffsets ?? { frontZ: -1.2, rearZ: 1.25, halfTrack: 0.78 };
+          const wheels = [
+            [offsets.rearZ, -offsets.halfTrack], [offsets.rearZ, offsets.halfTrack],
+            [offsets.frontZ, -offsets.halfTrack], [offsets.frontZ, offsets.halfTrack],
+          ].map(([z, x]) => carState.pos.clone().addScaledVector(tangent, -z).addScaledVector(right, x));
+          fx.reset();
+          for (let i = 0; i < 12; i++) {
+            totalTime += 1 / 60;
+            world.updateAtmosphere(totalTime, fog.density, 0);
+            fx.emitWheelEffects(wheels[0], wheels[1], right, speedMs, 0, 'dry_clay', false,
+              wheels[2], wheels[3], 1 / 60, { track, grounded: true, ripple: world.addWaterRipple });
+            fx.update(1 / 60);
+          }
+          world.updateAtmosphere(totalTime, fog.density, 0);
+          camera.position.copy(carState.pos).addScaledVector(tangent, -10).addScaledVector(right, -5);
+          camera.position.y += 6;
+          camera.lookAt(carState.pos.clone().addScaledVector(tangent, 8));
+          camera.fov = 58; camera.updateProjectionMatrix();
+          sunLight.position.copy(carState.pos).add(new THREE.Vector3(68, 38, -52));
+          sunLight.target.position.copy(carState.pos);
+          const gl = renderer.getContext();
+          const renderStart = performance.now();
+          renderer.render(scene, camera);
+          gl.finish();
+          const renderSynchronizedMs = performance.now() - renderStart;
+          const debugRenderer = gl.getExtension('WEBGL_debug_renderer_info');
+          return { distanceM, speedMs, water: track.getLocalWater(carState.pos.x, carState.pos.z),
+            wheels: wheels.map((p) => ({ position: p.toArray(), ...track.getLocalWater(p.x, p.z) })),
+            render: { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles },
+            renderer: debugRenderer ? gl.getParameter(debugRenderer.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+            renderSynchronizedMs, software: isSoftwareGl, carLoaded: !!activePlayerRig };
+        },
+        resume() { auditFrozen = false; },
+      };
+    }
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -585,6 +644,11 @@ export default function RallyViewport({
 
     const tick = () => {
       if (disposed) return;
+      if (auditFrozen) {
+        lastNow = performance.now();
+        frameId = window.setTimeout(tick, 100);
+        return;
+      }
       const now = performance.now();
       const rawDt = (now - lastNow) / 1000;
       lastNow = now;
@@ -739,7 +803,8 @@ export default function RallyViewport({
           carState.inSawmillArena,
           _frontL,
           _frontR,
-          dt
+          dt,
+          { track, grounded: carState.isGrounded, ripple: world.addWaterRipple }
         );
         fx.update(dt);
 
@@ -957,6 +1022,7 @@ export default function RallyViewport({
 
     return () => {
       disposed = true;
+      delete auditWindow.__fordAudit;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       window.removeEventListener('keydown', onKeyDown);
