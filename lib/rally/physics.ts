@@ -9,11 +9,12 @@ import {
 } from './trackSpline';
 import { CAR_SPECS, CarSpec, ControlInputs, PaceNote, StageZone, SurfaceType } from './types';
 import type { StaticObstacleGrid } from './obstacles';
+import { FORD } from './water';
 
 export const FIXED_DT = 1 / 120;
 const GROUND_SNAP_HYSTERESIS = 0.04; // 0.04m ground-snap hysteresis
 const GRAVITY = 18.0;
-const ROAD_SURFACE_OFFSET = 0.112; // Matches road center ribbon (+0.11m) so tires min.y=0 sit flush
+const ROAD_SURFACE_OFFSET = FORD.roadOffsetM;
 
 // Critically damped suspension constants: damping = 2 * sqrt(stiffness)
 const CHASSIS_SPRING_K = 180;
@@ -100,7 +101,7 @@ const SURFACE_PROPS: Record<SurfaceType, BlendedSurfaceProps> = {
  * Smoothly blends lateralGrip, rollingDrag, and visualRoughness across surface boundaries
  * using THREE.MathUtils.smoothstep over 8m (+/-4m) transition zones — zero height steps.
  */
-function sampleBlendedSurface(distanceM: number): BlendedSurfaceProps {
+function sampleBlendedSurface(distanceM: number, waterWeight: number): BlendedSurfaceProps {
   const blend8m = (boundary: number) => THREE.MathUtils.smoothstep(distanceM, boundary - 4, boundary + 4);
 
   // Start in dry_clay
@@ -109,10 +110,7 @@ function sampleBlendedSurface(distanceM: number): BlendedSurfaceProps {
   let rough = SURFACE_PROPS.dry_clay.visualRoughness;
 
   if (distanceM < 300) {
-    // dry_clay -> water_drift (156m) -> dry_clay (200m)
-    const enterDrift = blend8m(156);
-    const exitDrift = blend8m(200);
-    const wDrift = enterDrift * (1 - exitDrift);
+    const wDrift = waterWeight;
     grip = THREE.MathUtils.lerp(SURFACE_PROPS.dry_clay.lateralGrip, SURFACE_PROPS.water_drift.lateralGrip, wDrift);
     drag = THREE.MathUtils.lerp(SURFACE_PROPS.dry_clay.rollingDrag, SURFACE_PROPS.water_drift.rollingDrag, wDrift);
     rough = THREE.MathUtils.lerp(
@@ -255,7 +253,10 @@ export function stepCarPhysics120Hz(
   state.inSawmillArena = proj.inSawmillArena;
 
   // Smooth 8m surface property transitions, blending into heavy sand/grass off-road physics
-  const roadSurf = sampleBlendedSurface(state.distanceM);
+  const water = track.getLocalWater(state.pos.x, state.pos.z);
+  const waterWeight = water.coverage * THREE.MathUtils.clamp(water.depth / FORD.waterDepthM, 0, 1);
+  if (state.zone === 'drift') state.surface = waterWeight > 0.03 ? 'water_drift' : 'dry_clay';
+  const roadSurf = sampleBlendedSurface(state.distanceM, waterWeight);
   const preHalfRoad = proj.sample.width * 0.5;
   const preOffRoadBlend = proj.inSawmillArena
     ? 0
@@ -514,7 +515,8 @@ export function stepRivalAI(
     maxCurvature = Math.max(maxCurvature, sample.curvature);
   }
   const cornerSpeed = Math.sqrt(5.5 / Math.max(0.004, maxCurvature));
-  const targetSpeed = Math.min(28, Math.max(9, cornerSpeed));
+  const localWater = track.getLocalWater(rival.pos.x, rival.pos.z);
+  const targetSpeed = Math.min(28 - localWater.coverage * 3, Math.max(9, cornerSpeed));
   const acceleration = targetSpeed < rival.speedMs ? 11 : 5;
   rival.speedMs = THREE.MathUtils.clamp(targetSpeed, rival.speedMs - acceleration * clampedDt, rival.speedMs + acceleration * clampedDt);
   if (rival.distanceM >= STAGE_TOTAL_METERS) rival.speedMs = 0;
@@ -523,6 +525,11 @@ export function stepRivalAI(
   const tCont = THREE.MathUtils.clamp(rival.distanceM / STAGE_TOTAL_METERS, 0, 1);
   const curvePos = track.curve.getPointAt(tCont);
   const curveTan = track.curve.getTangentAt(tCont).normalize();
+  const profile = track.getSampleAtDistance(rival.distanceM);
+  if (Math.abs(rival.distanceM - FORD.distanceM) < FORD.flatHalfLengthM + FORD.rampLengthM) {
+    curvePos.y = profile.position.y;
+    curveTan.copy(profile.tangent);
+  }
   const curveRight = new THREE.Vector3(-curveTan.z, 0, curveTan.x).normalize();
 
   const desiredLat = Math.sin(rival.distanceM * 0.015) * 1.9;

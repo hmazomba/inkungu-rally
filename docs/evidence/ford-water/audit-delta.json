@@ -1,0 +1,134 @@
+{
+  "status": "fail",
+  "completedRepeats": 2,
+  "errors": [],
+  "determinism": [],
+  "changes": [
+    {
+      "scenario": "brz/drive/opening",
+      "metric": "progressM",
+      "expected": 1096.1733852501131,
+      "actual": 1103.515763878026,
+      "delta": 7.342378627912922,
+      "tolerance": 0.0001096173385250113,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/opening",
+      "metric": "maxKmh",
+      "expected": 98.93024909641296,
+      "actual": 99.06491769430528,
+      "delta": 0.13466859789231478,
+      "tolerance": 0.000009893024909641297,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/opening",
+      "metric": "meanKmh",
+      "expected": 67.93042383712648,
+      "actual": 68.2593331413014,
+      "delta": 0.32890930417491404,
+      "tolerance": 0.000006793042383712648,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/drive/opening",
+      "metric": "maxLateralM",
+      "expected": 1.5623102118780399,
+      "actual": 2.1753410237398954,
+      "delta": 0.6130308118618555,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "brz/surfaces",
+      "metric": "water_driftEndKmh",
+      "expected": 33.935809784903086,
+      "actual": 34.32751307356126,
+      "delta": 0.39170328865817794,
+      "tolerance": 0.0000033935809784903082,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/opening",
+      "metric": "progressM",
+      "expected": 1116.640892271046,
+      "actual": 1120.210175286516,
+      "delta": 3.5692830154700914,
+      "tolerance": 0.00011166408922710458,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/opening",
+      "metric": "meanKmh",
+      "expected": 69.09318435511489,
+      "actual": 69.3155820111807,
+      "delta": 0.22239765606580875,
+      "tolerance": 0.000006909318435511489,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/drive/opening",
+      "metric": "maxLateralM",
+      "expected": 2.194044361820885,
+      "actual": 2.1947571494993916,
+      "delta": 0.0007127876785064657,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "alfa155/surfaces",
+      "metric": "water_driftEndKmh",
+      "expected": 33.935809784903086,
+      "actual": 34.32751307356126,
+      "delta": 0.39170328865817794,
+      "tolerance": 0.0000033935809784903082,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/opening",
+      "metric": "progressM",
+      "expected": 1128.604517895213,
+      "actual": 1131.4964547379934,
+      "delta": 2.891936842780524,
+      "tolerance": 0.00011286045178952128,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/opening",
+      "metric": "meanKmh",
+      "expected": 69.79453634218056,
+      "actual": 69.90808777080139,
+      "delta": 0.11355142862082346,
+      "tolerance": 0.000006979453634218056,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/drive/opening",
+      "metric": "maxLateralM",
+      "expected": 2.320498472854069,
+      "actual": 2.3108708995954004,
+      "delta": -0.009627573258668587,
+      "tolerance": 0.000001,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "hoonicorn/surfaces",
+      "metric": "water_driftEndKmh",
+      "expected": 33.935809784903086,
+      "actual": 34.32751307356126,
+      "delta": 0.39170328865817794,
+      "tolerance": 0.0000033935809784903082,
+      "reason": "outside baseline tolerance"
+    },
+    {
+      "scenario": "rival/stage",
+      "metric": "finishSeconds",
+      "expected": 245.075,
+      "actual": 245.15833333333333,
+      "delta": 0.08333333333334281,
+      "tolerance": 0.0000245075,
+      "reason": "outside baseline tolerance"
+    }
+  ]
+}

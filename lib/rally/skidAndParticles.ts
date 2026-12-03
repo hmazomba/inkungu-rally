@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { SurfaceType } from './types';
+import { WheelWaterEmitter } from './water';
+import type { RallyTrack } from './trackSpline';
 
 const MAX_SKID_QUADS = 1200;
 const MAX_PARTICLES = 480;
@@ -20,7 +22,7 @@ interface GravelSlot {
 /**
  * Procedural quad-strip skid-mark mesh generator (with progressive alpha fade)
  * + soft radial-gradient billboard THREE.Points dust/smoke/splash emitter
- * + flying gravel/droplet chips. Zero per-frame heap allocations.
+ * + flying gravel/droplet chips in fixed-size pools.
  */
 export class SkidAndParticleSystem {
   readonly group = new THREE.Group();
@@ -51,6 +53,7 @@ export class SkidAndParticleSystem {
   private puffDirty = false;
   private particleHead = 0;
   private spawnAccum = 0;
+  private waterEmitter = new WheelWaterEmitter();
 
   // Flying gravel / water droplet chips
   private chipMesh: THREE.InstancedMesh;
@@ -246,6 +249,7 @@ export class SkidAndParticleSystem {
     this.puffTiming.fill(0);
     this.puffGeo.attributes.aTiming.needsUpdate = true;
     this.spawnAccum = 0;
+    this.waterEmitter.reset();
     this.particleHead = 0;
     this.puffDirty = false;
 
@@ -361,11 +365,33 @@ export class SkidAndParticleSystem {
     isSawmillGymkhana: boolean,
     frontL?: THREE.Vector3,
     frontR?: THREE.Vector3,
-    dt = 1 / 60
+    dt = 1 / 60,
+    contact?: { track: RallyTrack; grounded: boolean; ripple: (x: number, z: number, strength: number) => void }
   ) {
+    if (!contact?.grounded) { this.hasPrevSkid = false; this.waterEmitter.reset(); return; }
+    const backX = -right.z;
+    const backZ = right.x;
+    const wet = this.waterEmitter.update(contact.track, [rearL, rearR, frontL ?? rearL, frontR ?? rearR],
+      contact.grounded, speedMs, dt, (wheel, sideSign, waterY, entry) => {
+        const speedFrac = THREE.MathUtils.clamp(speedMs / 25, 0.12, 1);
+        const outSpeed = (1.4 + Math.random()) * speedFrac;
+        const backSpeed = (0.8 + Math.random()) * speedFrac;
+        const upSpeed = (1.0 + Math.random()) * speedFrac * (entry ? 1.2 : 1);
+        this.spawnPuff(wheel.x, waterY + 0.03, wheel.z,
+          right.x * sideSign * outSpeed + backX * backSpeed, upSpeed,
+          right.z * sideSign * outSpeed + backZ * backSpeed,
+          this.cWaterSplash, 0.16 + speedFrac * 0.1, 0.55 + speedFrac * 0.55,
+          0.3 + speedFrac * 0.15, 8.2, entry ? 0.42 : 0.28);
+        this.spawnChip(wheel.x, waterY + 0.02, wheel.z,
+          right.x * sideSign * outSpeed + backX * backSpeed, upSpeed * 1.2,
+          right.z * sideSign * outSpeed + backZ * backSpeed,
+          this.cWaterDroplet, 0.35 + speedFrac * 0.35, 0.3 + speedFrac * 0.2);
+      }, contact.ripple);
+    if (wet || surface === 'water_drift') { this.hasPrevSkid = false; return; }
+
     const moving = speedMs > 3.5;
     const speedKmh = speedMs * 3.6;
-    if (moving && slipFactor > 0.22 && surface !== 'water_drift') {
+    if (moving && slipFactor > 0.22) {
       if (this.hasPrevSkid) {
         const dSq = this.prevRearL.distanceToSquared(rearL);
         if (dSq > 0.16 && dSq < 16) {
@@ -384,54 +410,8 @@ export class SkidAndParticleSystem {
       this.hasPrevSkid = false;
     }
 
-    const backX = -right.z;
-    const backZ = right.x;
-
-    // Dedicated soft billboard V-wake bow spray & water droplets across Tyhume Drift
-    if (surface === 'water_drift' && moving) {
-      const speedFrac = THREE.MathUtils.clamp(speedMs / 25, 0.25, 1.45);
-      const sprayCount = speedMs > 12 ? 3 : 2;
-      for (let s = 0; s < sprayCount; s++) {
-        const isLeft = Math.random() > 0.5;
-        const sideSign = isLeft ? -1 : 1;
-        const useFront = frontL && frontR && Math.random() > 0.42;
-        const wheel = useFront ? (isLeft ? frontL! : frontR!) : isLeft ? rearL : rearR;
-
-        const outSpeed = (2.8 + Math.random() * 2.4) * speedFrac;
-        const backSpeed = (1.3 + Math.random() * 2.2) * speedFrac;
-        const upSpeed = (2.2 + Math.random() * 2.2) * speedFrac;
-
-        this.spawnPuff(
-          wheel.x + right.x * sideSign * 0.22,
-          wheel.y + 0.22,
-          wheel.z + right.z * sideSign * 0.22,
-          right.x * sideSign * outSpeed + backX * backSpeed + (Math.random() - 0.5) * 0.6,
-          upSpeed,
-          right.z * sideSign * outSpeed + backZ * backSpeed + (Math.random() - 0.5) * 0.6,
-          this.cWaterSplash,
-          0.55 * speedFrac,
-          2.4 * speedFrac,
-          0.58 + Math.random() * 0.22,
-          8.2,
-          0.7
-        );
-
-        if (Math.random() < 0.75) {
-          this.spawnChip(
-            wheel.x + right.x * sideSign * 0.22,
-            wheel.y + 0.16,
-            wheel.z + right.z * sideSign * 0.22,
-            right.x * sideSign * (outSpeed * 1.25) + backX * (backSpeed * 0.8) + (Math.random() - 0.5) * 1.4,
-            upSpeed * 1.3 + Math.random() * 1.2,
-            right.z * sideSign * (outSpeed * 1.25) + backZ * (backSpeed * 0.8) + (Math.random() - 0.5) * 1.4,
-            this.cWaterDroplet,
-            0.75 + Math.random() * 0.65,
-            0.46 + Math.random() * 0.22
-          );
-        }
-      }
-      return;
-    }
+    // The dry concrete ramps can leave tire marks, but cannot throw clay dust or gravel.
+    if (contact.track.isFordDeck(rearL.x, rearL.z) && contact.track.isFordDeck(rearR.x, rearR.z)) return;
 
     // High-visibility volumetric sun-lit dust wake (continuous rooster-tail > 32 km/h, doubled in drifts)
     if (speedKmh > 32 || (moving && slipFactor > 0.16)) {

@@ -12,6 +12,7 @@ import {
 } from './trackSpline';
 import { DestructibleBarrierSystem } from './barriers';
 import { StaticObstacleGrid } from './obstacles';
+import { FORD, fordWeight } from './water';
 
 export type SolidCollider =
   | { kind: 'circle'; x: number; z: number; radius: number }
@@ -26,6 +27,7 @@ export interface WorldHandles {
   mistMesh: THREE.Mesh;
   sunbeamMeshes: THREE.Mesh[];
   waterMesh: THREE.Mesh;
+  addWaterRipple: (x: number, z: number, strength: number) => void;
   gymkhanaRingMat: THREE.MeshBasicMaterial;
   updateAtmosphere: (time: number, fogDensity: number, gymkhanaProgress: number) => void;
   dispose: () => void;
@@ -108,6 +110,50 @@ export function buildRallyWorld(
   terrainGeo.rotateX(-Math.PI / 2);
   terrainGeo.translate((minX + maxX) * 0.5, 0, (minZ + maxZ) * 0.5);
 
+  // Refine only river cells: the stage-wide 4-6m grid otherwise cuts angular gaps into the banks.
+  const coarsePositions = terrainGeo.getAttribute('position');
+  const coarseIndices = terrainGeo.index!;
+  const refinedPositions = Array.from(coarsePositions.array);
+  const refinedIndices: number[] = [];
+  const refinedCells = new Set<number>();
+  const terrainSeams: { vertex: number; a: number; b: number; t: number }[] = [];
+  for (let i = 0; i < coarseIndices.count; i += 6) {
+    const b = coarseIndices.getX(i + 1), d = coarseIndices.getX(i + 2);
+    const cx = (coarsePositions.getX(b) + coarsePositions.getX(d)) * 0.5;
+    const cz = (coarsePositions.getZ(b) + coarsePositions.getZ(d)) * 0.5;
+    if (Math.hypot(cx - track.driftOrigin.x, cz - track.driftOrigin.z) <= 68 && track.getRiverDistance(cx, cz).dist <= 16) {
+      refinedCells.add(i / 6);
+    }
+  }
+  for (let i = 0; i < coarseIndices.count; i += 6) {
+    const a = coarseIndices.getX(i), b = coarseIndices.getX(i + 1), d = coarseIndices.getX(i + 2), c = coarseIndices.getX(i + 4);
+    if (!refinedCells.has(i / 6)) {
+      for (let k = 0; k < 6; k++) refinedIndices.push(coarseIndices.getX(i + k));
+      continue;
+    }
+    const first = refinedPositions.length / 3;
+    for (let u = 0; u <= 4; u++) for (let v = 0; v <= 4; v++) {
+      const vertex = refinedPositions.length / 3;
+      refinedPositions.push(coarsePositions.getX(a) + (coarsePositions.getX(b) - coarsePositions.getX(a)) * u / 4 +
+        (coarsePositions.getX(d) - coarsePositions.getX(a)) * v / 4, 0,
+        coarsePositions.getZ(a) + (coarsePositions.getZ(b) - coarsePositions.getZ(a)) * u / 4 +
+        (coarsePositions.getZ(d) - coarsePositions.getZ(a)) * v / 4);
+      // Match the coarse neighbor's linear edge exactly, avoiding cracks at refinement boundaries.
+      if (u === 0 && !refinedCells.has(i / 6 - segX)) terrainSeams.push({ vertex, a, b: d, t: v / 4 });
+      if (u === 4 && !refinedCells.has(i / 6 + segX)) terrainSeams.push({ vertex, a: b, b: c, t: v / 4 });
+      if (v === 0 && !refinedCells.has(i / 6 - 1)) terrainSeams.push({ vertex, a, b, t: u / 4 });
+      if (v === 4 && !refinedCells.has(i / 6 + 1)) terrainSeams.push({ vertex, a: d, b: c, t: u / 4 });
+    }
+    for (let u = 0; u < 4; u++) for (let v = 0; v < 4; v++) {
+      const p = first + u * 5 + v;
+      refinedIndices.push(p, p + 5, p + 1, p + 5, p + 6, p + 1);
+    }
+  }
+  terrainGeo.setAttribute('position', new THREE.Float32BufferAttribute(refinedPositions, 3));
+  terrainGeo.setIndex(refinedIndices);
+  terrainGeo.deleteAttribute('normal');
+  terrainGeo.deleteAttribute('uv');
+
   const posAttr = terrainGeo.attributes.position;
   const colors = new Float32Array(posAttr.count * 3);
   const cSavanna = new THREE.Color(0xcfb165); // Sunlit Alice valley golden grass
@@ -183,6 +229,9 @@ export function buildRallyWorld(
     colors[i * 3 + 2] = tmpColor.b;
   }
 
+  for (const seam of terrainSeams) {
+    posAttr.setY(seam.vertex, THREE.MathUtils.lerp(posAttr.getY(seam.a), posAttr.getY(seam.b), seam.t));
+  }
   terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   terrainGeo.computeVertexNormals();
   disposables.push(terrainGeo);
@@ -201,17 +250,21 @@ export function buildRallyWorld(
   occluders.push(terrainMesh);
 
   // 2. SMOOTH VISUAL ROAD RIBBON (Dual-Mesh separate from terrain)
-  const samples = track.samples;
+  const samples = [...track.samples.filter((s) => Math.abs(s.distance - FORD.distanceM) > 28),
+    ...Array.from({ length: 57 }, (_, i) => track.getSampleAtDistance(FORD.distanceM - 28 + i))]
+    .sort((a, b) => a.distance - b.distance);
   const roadVerts: number[] = [];
   const roadColors: number[] = [];
   const roadUvs: number[] = [];
   const roadIndices: number[] = [];
+  const fordRoadIndices: number[] = [];
 
   // Neutral-warm tint multiplies against procedural #b84b26 rutted clay canvas albedo
   const cRoadClay = new THREE.Color(0xc98c72);
   const cRoadGravel = new THREE.Color(0x9a948c);
   const cRoadWetApproach = new THREE.Color(0x3b261c);
   const cRoadWetMud = new THREE.Color(0x4c3a2e);
+  const cRoadConcrete = new THREE.Color(0xa5a197);
   const cRoadNeedles = new THREE.Color(0x744c30);
 
   // Build extended sample sequence: 28m behind start line + all track samples (prevents abrupt start cutoff)
@@ -237,18 +290,17 @@ export function buildRallyWorld(
 
     // 5-vertex skirted profile seats road cleanly into -0.95m terrain trench
     roadVerts.push(leftSkirt.x, leftSkirt.y - 1.15, leftSkirt.z);
-    roadVerts.push(leftPt.x, leftPt.y + 0.08, leftPt.z);
-    roadVerts.push(basePos.x, basePos.y + 0.11, basePos.z);
-    roadVerts.push(rightPt.x, rightPt.y + 0.08, rightPt.z);
+    const edgeOffset = THREE.MathUtils.lerp(0.08, FORD.roadOffsetM, fordWeight(distVal));
+    roadVerts.push(leftPt.x, leftPt.y + edgeOffset, leftPt.z);
+    roadVerts.push(basePos.x, basePos.y + FORD.roadOffsetM, basePos.z);
+    roadVerts.push(rightPt.x, rightPt.y + edgeOffset, rightPt.z);
     roadVerts.push(rightSkirt.x, rightSkirt.y - 1.15, rightSkirt.z);
 
     const vCoord = distVal * 0.14;
     roadUvs.push(0, vCoord, 0.05, vCoord, 0.5, vCoord, 0.95, vCoord, 1, vCoord);
 
     // Smooth vertex-color transitions: Red Clay <-> Dark Wet Ford Approach (#3b261c) <-> Gravel <-> Forest Mud
-    const wetFordBlend =
-      THREE.MathUtils.smoothstep(distVal, 144, 158) *
-      (1 - THREE.MathUtils.smoothstep(distVal, 198, 212));
+    const wetFordBlend = track.getLocalWater(basePos.x, basePos.z).coverage;
     const gravelBand =
       THREE.MathUtils.smoothstep(distVal, 250, 310) *
       (1 - THREE.MathUtils.smoothstep(distVal, 380, 440));
@@ -257,7 +309,8 @@ export function buildRallyWorld(
 
     tmpColor.copy(cRoadClay);
     tmpColor.lerp(cRoadGravel, Math.max(gravelBand * 0.72, stoneGravelBlend * 0.8));
-    tmpColor.lerp(cRoadWetApproach, wetFordBlend * 0.92);
+    tmpColor.lerp(cRoadConcrete, fordWeight(distVal));
+    tmpColor.lerp(cRoadWetApproach, wetFordBlend * 0.48);
     tmpColor.lerp(cRoadWetMud, wetMudBlend * (1 - stoneGravelBlend * 0.65));
     if ((s.zone === 'forest' || s.zone === 'plateau') && wetMudBlend < 0.7) {
       tmpColor.lerp(cRoadNeedles, 0.25);
@@ -272,7 +325,9 @@ export function buildRallyWorld(
       const row = idx * 5;
       const next = (idx + 1) * 5;
       for (let strip = 0; strip < 4; strip++) {
-        roadIndices.push(
+        // A concrete wearing surface follows exactly the same road triangles used by the height profile.
+        const indices = strip > 0 && strip < 3 && fordWeight(distVal) > 0.01 ? fordRoadIndices : roadIndices;
+        indices.push(
           row + strip,
           row + strip + 1,
           next + strip,
@@ -288,7 +343,9 @@ export function buildRallyWorld(
   roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(roadVerts, 3));
   roadGeo.setAttribute('color', new THREE.Float32BufferAttribute(roadColors, 3));
   roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(roadUvs, 2));
-  roadGeo.setIndex(roadIndices);
+  roadGeo.setIndex([...roadIndices, ...fordRoadIndices]);
+  roadGeo.addGroup(0, roadIndices.length, 0);
+  roadGeo.addGroup(roadIndices.length, fordRoadIndices.length, 1);
   roadGeo.computeVertexNormals();
   disposables.push(roadGeo);
 
@@ -307,7 +364,11 @@ export function buildRallyWorld(
   applySurfaceDetail(roadMat, 0.52, 0.28);
   disposables.push(roadMat);
 
-  const roadMesh = new THREE.Mesh(roadGeo, roadMat);
+  const fordRoadMat = new THREE.MeshStandardMaterial({ color: 0xa0a69b, vertexColors: true, roughness: 0.9,
+    bumpMap: textures.roadBump, bumpScale: 0.012 });
+  applySurfaceDetail(fordRoadMat, 2, 0.14);
+  disposables.push(fordRoadMat);
+  const roadMesh = new THREE.Mesh(roadGeo, [roadMat, fordRoadMat]);
   roadMesh.receiveShadow = true;
   root.add(roadMesh);
 
@@ -321,15 +382,15 @@ export function buildRallyWorld(
 
   // Curved river ribbon with RGBA vertex-alpha bank feathering (alpha = 0 at banks/ends, 0.82 in center)
   const riverSegments = 64;
-  const riverCols = 12;
-  const riverWidth = 21.0;
+  const riverCols = 32;
+  const riverWidth = 2 * (track.riverSpec.halfWidth + track.riverSpec.bankBlend);
   const rPositions: number[] = [];
   const rColors: number[] = [];
   const rUvs: number[] = [];
   const rIndices: number[] = [];
 
-  const deepWaterColor = new THREE.Color(0x233834);
-  const shallowWaterColor = new THREE.Color(0x4c5e54);
+  const deepWaterColor = new THREE.Color(0x779d91);
+  const shallowWaterColor = new THREE.Color(0xc0c9ac);
   const rPt = new THREE.Vector3();
   const rTan = new THREE.Vector3();
   const rSide = new THREE.Vector3();
@@ -340,24 +401,18 @@ export function buildRallyWorld(
     track.riverCurve.getTangentAt(v, rTan).normalize();
     rSide.set(-rTan.z, 0, rTan.x).normalize();
 
-    const endAlpha =
-      THREE.MathUtils.smoothstep(v, 0.12, 0.24) * (1 - THREE.MathUtils.smoothstep(v, 0.76, 0.88));
-
     for (let j = 0; j <= riverCols; j++) {
       const u = j / riverCols;
       const centered = (u - 0.5) * 2; // -1..1
-      const edgeDist = Math.abs(centered);
 
       const px = rPt.x + rSide.x * centered * (riverWidth * 0.5);
       const pz = rPt.z + rSide.z * centered * (riverWidth * 0.5);
-      // Tuck outer edges & ends cleanly below carved earthen bank as alpha fades to 0
-      const bankDrop = -THREE.MathUtils.smoothstep(edgeDist, 0.65, 1.0) * 0.35 - (1 - endAlpha) * 0.95;
-      rPositions.push(px, bankDrop, pz);
+      const water = track.getLocalWater(px, pz);
+      rPositions.push(px, 0, pz);
       rUvs.push(v * 8, u * 2);
 
-      const edgeAlpha = 1 - THREE.MathUtils.smoothstep(edgeDist, 0.42, 0.88);
-      const alpha = edgeAlpha * endAlpha * 0.82;
-      tmpColor.copy(shallowWaterColor).lerp(deepWaterColor, 1 - edgeDist);
+      const alpha = water.coverage * THREE.MathUtils.lerp(0.36, 0.76, Math.min(water.depth, 1));
+      tmpColor.copy(shallowWaterColor).lerp(deepWaterColor, THREE.MathUtils.smoothstep(water.depth, 0.12, 0.85));
       rColors.push(tmpColor.r, tmpColor.g, tmpColor.b, alpha);
     }
   }
@@ -369,7 +424,7 @@ export function buildRallyWorld(
       const b = a + 1;
       const c = (i + 1) * rStride + j;
       const d = c + 1;
-      rIndices.push(a, c, b, b, c, d);
+      rIndices.push(a, b, c, b, d, c);
     }
   }
 
@@ -381,6 +436,12 @@ export function buildRallyWorld(
   waterGeo.computeVertexNormals();
 
   const shaderTime = { value: 0 };
+  const rippleUniform = { value: Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, -100, 0)) };
+  let rippleHead = 0;
+  const addWaterRipple = (x: number, z: number, strength: number) => {
+    rippleUniform.value[rippleHead].set(x, z, shaderTime.value, strength);
+    rippleHead = (rippleHead + 1) % rippleUniform.value.length;
+  };
   const waterMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     map: textures.waterSurface,
@@ -397,12 +458,14 @@ export function buildRallyWorld(
   });
   waterMat.onBeforeCompile = (shader) => {
     shader.uniforms.rallyTime = shaderTime;
+    shader.uniforms.rallyRipples = rippleUniform;
     shader.vertexShader = `varying vec3 rallyWorldPos;
 ` + shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
  rallyWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
     shader.fragmentShader = `
       uniform float rallyTime;
+      uniform vec4 rallyRipples[8];
       varying vec3 rallyWorldPos;
       float rallyHash(vec2 p) { return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
       float rallyNoise(vec2 p) {
@@ -412,7 +475,7 @@ export function buildRallyWorld(
       float rallyFbm(vec2 p) { float v=0.0, a=0.5; for(int i=0;i<4;i++){v+=a*rallyNoise(p);p=p*2.03;a*=0.5;} return v; }
     ` + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
-      vec2 flow = rallyWorldPos.xz * 0.16 + vec2(rallyTime * 0.12, 0.0);
+      vec2 flow = vMapUv * vec2(1.0, 3.0) - vec2(rallyTime * 0.3, 0.0);
       float warp = rallyFbm(flow);
       float ripple = rallyFbm(flow * 2.2 + vec2(warp * 1.8, -rallyTime * 0.12));
       float bank = 1.0 - smoothstep(0.15, 0.75, vColor.a);
@@ -421,6 +484,13 @@ export function buildRallyWorld(
       diffuseColor.rgb *= 0.8 + ripple * 0.4;
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.85,0.72,0.57), fresnel * 0.25);
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8,0.87,0.83), foam * 0.45);
+      for (int i = 0; i < 8; i++) {
+        float age = rallyTime - rallyRipples[i].z;
+        float dist = length(rallyWorldPos.xz - rallyRipples[i].xy);
+        float ring = (1.0 - smoothstep(0.03, 0.11, abs(dist - age * 1.5))) *
+          max(0.0, 1.0 - age / 1.1) * step(0.0, age) * rallyRipples[i].w;
+        diffuseColor.rgb += ring * 0.22;
+      }
     `);
   };
   const applyWind = (material: THREE.Material, strength: number, height: number) => {
@@ -454,39 +524,57 @@ export function buildRallyWorld(
   waterMesh.receiveShadow = true;
   root.add(waterMesh);
 
-  // Skirted concrete causeway ford apron + curbs + culvert headwalls (no triangular gaps at banks)
+  // Profiled concrete foundation and roadside depth markers.
   const concreteMat = new THREE.MeshStandardMaterial({
     color: 0x8a8c86,
     roughness: 0.9,
     metalness: 0.04,
     flatShading: true,
   });
-  const fordSlabGeo = new THREE.BoxGeometry(12.8, 0.95, 24);
-  const curbGeo = new THREE.BoxGeometry(0.85, 0.98, 22);
+  // Foundation sits 3cm below the road wearing surface; it cannot create an invisible step.
+  const slabPositions: number[] = [];
+  const slabIndices: number[] = [];
+  const slabHalfLength = FORD.flatHalfLengthM + FORD.rampLengthM;
+  const slabSegments = Math.ceil(slabHalfLength * 2);
+  for (let i = 0; i <= slabSegments; i++) {
+    const s = track.getSampleAtDistance(FORD.distanceM - slabHalfLength + i * slabHalfLength * 2 / slabSegments);
+    for (const side of [-1, 1]) {
+      const p = s.position.clone().addScaledVector(s.right, side * s.width * 0.5);
+      slabPositions.push(p.x, p.y + FORD.roadOffsetM - 0.03, p.z,
+        p.x, p.y - 0.9, p.z);
+    }
+    if (i < slabSegments) {
+      const a = i * 4;
+      slabIndices.push(a, a + 2, a + 4, a + 2, a + 6, a + 4,
+        a, a + 4, a + 1, a + 1, a + 4, a + 5,
+        a + 2, a + 3, a + 6, a + 3, a + 7, a + 6);
+    }
+  }
+  const fordSlabGeo = new THREE.BufferGeometry();
+  fordSlabGeo.setAttribute('position', new THREE.Float32BufferAttribute(slabPositions, 3));
+  fordSlabGeo.setIndex(slabIndices);
+  fordSlabGeo.computeVertexNormals();
   const depthPostGeo = new THREE.BoxGeometry(0.16, 1.15, 0.16);
   const depthCapMat = new THREE.MeshStandardMaterial({ color: 0xd94826, roughness: 0.65 });
-  disposables.push(concreteMat, fordSlabGeo, curbGeo, depthPostGeo, depthCapMat);
+  disposables.push(concreteMat, fordSlabGeo, depthPostGeo, depthCapMat);
 
   // Concrete ford foundation slab extending -0.9m down into riverbed beneath road ribbon
   const fordSlab = new THREE.Mesh(fordSlabGeo, concreteMat);
-  fordSlab.position.set(0, -0.43, 0);
+  fordSlab.name = 'ford-foundation';
   fordSlab.receiveShadow = true;
-  driftGroup.add(fordSlab);
+  root.add(fordSlab);
 
   for (const side of [-1, 1]) {
-    const curb = new THREE.Mesh(curbGeo, concreteMat);
-    curb.position.set(side * 6.05, -0.26, 0);
-    curb.castShadow = true;
-    curb.receiveShadow = true;
-    driftGroup.add(curb);
-
     for (const endZ of [-9.5, 9.5]) {
       const post = new THREE.Mesh(depthPostGeo, concreteMat);
-      post.position.set(side * 6.05, 0.48, endZ);
+      post.position.set(side * 7.2, 0.48, endZ);
       const cap = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.28, 0.18), depthCapMat);
-      cap.position.set(side * 6.05, 0.92, endZ);
+      cap.position.set(side * 7.2, 0.92, endZ);
       disposables.push(cap.geometry);
       driftGroup.add(post, cap);
+      const marker = driftOrigin.clone().addScaledVector(track.driftRightXZ, side * 7.2)
+        .addScaledVector(track.driftTanXZ, -endZ);
+      solidColliders.push({ kind: 'circle', x: marker.x, z: marker.z, radius: 0.18 });
     }
   }
 
@@ -1605,10 +1693,10 @@ export function buildRallyWorld(
     windsockMesh.rotation.z = Math.sin(time * 3.8) * 0.08 - 0.14;
 
     // Gentle Tyhume water current scroll & subtle surface ripple
-    textures.waterSurface.offset.x = (time * 0.22) % 1;
-    textures.waterBump.offset.x = (time * 0.28) % 1;
+    textures.waterSurface.offset.x = (-time * 0.06) % 1;
+    textures.waterBump.offset.x = (-time * 0.08) % 1;
     textures.waterBump.offset.y = Math.sin(time * 0.65) * 0.05;
-    waterMesh.position.y = track.riverSpec.waterY + Math.sin(time * 2.1) * 0.008;
+    waterMesh.position.y = track.riverSpec.waterY;
 
     // Mist density scales smoothly as player ascends into Inkungu plateau
     mistMat.uniforms.uTime.value = time;
@@ -1632,6 +1720,7 @@ export function buildRallyWorld(
     mistMesh,
     sunbeamMeshes,
     waterMesh,
+    addWaterRipple,
     gymkhanaRingMat,
     updateAtmosphere,
     dispose,

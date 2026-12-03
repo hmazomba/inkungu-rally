@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { PaceNote, StageZone, SurfaceType } from './types';
+import { FORD, fordWeight, LocalWater } from './water';
 
 export interface TrackSample {
   t: number;
@@ -294,8 +295,7 @@ export class RallyTrack {
       let width = 10.2;
 
       if (zone === 'drift') {
-        if (distance > 156 && distance < 200) {
-          surface = 'water_drift';
+        if (fordWeight(distance) > 0) {
           width = 11.5;
         } else {
           surface = 'dry_clay';
@@ -330,12 +330,12 @@ export class RallyTrack {
       });
     }
 
-    const driftCenter = this.getSampleAtDistance(178);
+    const driftCenter = this.getSampleAtDistance(FORD.distanceM);
     this.driftOrigin = driftCenter.position.clone();
     this.driftTanXZ = new THREE.Vector3(driftCenter.tangent.x, 0, driftCenter.tangent.z).normalize();
     this.driftRightXZ = new THREE.Vector3(driftCenter.right.x, 0, driftCenter.right.z).normalize();
 
-    const waterY = this.driftOrigin.y + 0.145;
+    const waterY = this.driftOrigin.y + FORD.roadOffsetM + FORD.waterDepthM;
     this.riverSpec = {
       waterY,
       halfWidth: 6.2,
@@ -367,6 +367,53 @@ export class RallyTrack {
       const p = this.riverCurve.getPointAt(rt);
       this.riverSamplesXZ.push({ x: p.x, z: p.z, t: rt });
     }
+    for (const sample of this.samples) {
+      this.applyFordProfile(sample.position, sample.tangent, sample.distance);
+      if (sample.zone === 'drift') sample.surface = this.getLocalWater(sample.position.x, sample.position.z).depth > 0.01
+        ? 'water_drift' : 'dry_clay';
+    }
+  }
+
+  private applyFordProfile(position: THREE.Vector3, tangent: THREE.Vector3, distance: number) {
+    if (!this.driftOrigin || Math.abs(distance - FORD.distanceM) > 32) return;
+    const height = (d: number) => {
+      const base = this.curve.getPointAt(THREE.MathUtils.clamp(d / STAGE_TOTAL_METERS, 0, 1)).y;
+      return THREE.MathUtils.lerp(base, this.driftOrigin.y, fordWeight(d));
+    };
+    position.y = height(distance);
+    const slope = (height(distance + 0.1) - height(distance - 0.1)) /
+      (0.2 * this.totalWorldLength / STAGE_TOTAL_METERS);
+    tangent.set(tangent.x, 0, tangent.z).normalize();
+    tangent.y = slope;
+    tangent.normalize();
+  }
+
+  /** One physical water footprint, clipped to the actual road/river bed and faded banks. */
+  getLocalWater(x: number, z: number): LocalWater {
+    const surfaceY = this.riverSpec?.waterY ?? 0;
+    if (!this.riverSpec || Math.hypot(x - this.driftOrigin.x, z - this.driftOrigin.z) > 68) {
+      return { surfaceY, groundY: Infinity, depth: 0, coverage: 0 };
+    }
+    const river = this.getRiverDistance(x, z);
+    const extent = this.riverSpec.halfWidth + this.riverSpec.bankBlend;
+    const end = THREE.MathUtils.smoothstep(river.t, 0.02, 0.14) *
+      (1 - THREE.MathUtils.smoothstep(river.t, 0.86, 0.98));
+    const lateral = 1 - THREE.MathUtils.smoothstep(river.dist, this.riverSpec.halfWidth * 0.8, extent);
+    const projection = this.projectXZ(x, z);
+    const roadY = projection.sample.position.y + FORD.roadOffsetM;
+    const terrainY = this.getTerrainHeight(x, z, false).height;
+    const offRoad = THREE.MathUtils.smoothstep(Math.abs(projection.lateral),
+      projection.sample.width * 0.5, projection.sample.width * 0.5 + 1.4);
+    const groundY = THREE.MathUtils.lerp(roadY, terrainY + 0.08, offRoad);
+    const depth = Math.max(0, surfaceY - groundY);
+    const coverage = end * lateral * THREE.MathUtils.smoothstep(depth, 0, 0.06);
+    return { surfaceY, groundY, depth: coverage > 0.001 ? depth : 0, coverage };
+  }
+
+  isFordDeck(x: number, z: number): boolean {
+    if (Math.hypot(x - this.driftOrigin.x, z - this.driftOrigin.z) > 40) return false;
+    const p = this.projectXZ(x, z);
+    return fordWeight(p.sample.distance) > 0.01 && Math.abs(p.lateral) < p.sample.width * 0.54;
   }
 
   getRiverDistance(x: number, z: number): { dist: number; t: number } {
@@ -398,11 +445,14 @@ export class RallyTrack {
     const a = this.samples[i0];
     const b = this.samples[i0 + 1];
 
+    const position = new THREE.Vector3().lerpVectors(a.position, b.position, frac);
+    const tangent = new THREE.Vector3().lerpVectors(a.tangent, b.tangent, frac).normalize();
+    this.applyFordProfile(position, tangent, clamped);
     return {
       t: THREE.MathUtils.lerp(a.t, b.t, frac),
       distance: clamped,
-      position: new THREE.Vector3().lerpVectors(a.position, b.position, frac),
-      tangent: new THREE.Vector3().lerpVectors(a.tangent, b.tangent, frac).normalize(),
+      position,
+      tangent,
       right: new THREE.Vector3().lerpVectors(a.right, b.right, frac).normalize(),
       width: THREE.MathUtils.lerp(a.width, b.width, frac),
       elevationM: Math.round(THREE.MathUtils.lerp(a.elevationM, b.elevationM, frac)),
@@ -506,6 +556,7 @@ export class RallyTrack {
     const right = new THREE.Vector3(-tangent.z, 0, tangent.x).normalize();
 
     const distContinuous = tContinuous * STAGE_TOTAL_METERS;
+    this.applyFordProfile(pos, tangent, distContinuous);
     const sample: TrackSample = {
       t: tContinuous,
       distance: distContinuous,

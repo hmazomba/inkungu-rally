@@ -1,0 +1,276 @@
+{
+  "traversals": [
+    {
+      "car": "brz",
+      "speedMs": 6,
+      "hz": 30,
+      "airborne": 0,
+      "wetTicks": 430,
+      "maxStepM": 0.006462683512879153,
+      "distanceM": 215.06447329022294
+    },
+    {
+      "car": "brz",
+      "speedMs": 6,
+      "hz": 60,
+      "airborne": 0,
+      "wetTicks": 430,
+      "maxStepM": 0.006462683512879153,
+      "distanceM": 215.06447329022294
+    },
+    {
+      "car": "brz",
+      "speedMs": 6,
+      "hz": 120,
+      "airborne": 0,
+      "wetTicks": 430,
+      "maxStepM": 0.006462683512879153,
+      "distanceM": 215.01637036082568
+    },
+    {
+      "car": "brz",
+      "speedMs": 24,
+      "hz": 30,
+      "airborne": 0,
+      "wetTicks": 141,
+      "maxStepM": 0.017283983803516367,
+      "distanceM": 215.4311711517683
+    },
+    {
+      "car": "brz",
+      "speedMs": 24,
+      "hz": 60,
+      "airborne": 0,
+      "wetTicks": 141,
+      "maxStepM": 0.017283983803516367,
+      "distanceM": 215.17167944214322
+    },
+    {
+      "car": "brz",
+      "speedMs": 24,
+      "hz": 120,
+      "airborne": 0,
+      "wetTicks": 141,
+      "maxStepM": 0.017283983803516367,
+      "distanceM": 215.04194259142608
+    },
+    {
+      "car": "alfa155",
+      "speedMs": 6,
+      "hz": 30,
+      "airborne": 0,
+      "wetTicks": 430,
+      "maxStepM": 0.0064822284367060945,
+      "distanceM": 215.13418540380843
+    },
+    {
+      "car": "alfa155",
+      "speedMs": 6,
+      "hz": 60,
+      "airborne": 0,
+      "wetTicks": 430,
+      "maxStepM": 0.0064822284367060945,
+      "distanceM": 215.03773595332444
+    },
+    {
+      "car": "alfa155",
+      "speedMs": 6,
+      "hz": 120,
+      "airborne": 0,
+      "wetTicks": 430,
+      "maxStepM": 0.0064822284367060945,
+      "distanceM": 215.03773595332444
+    },
+    {
+      "car": "alfa155",
+      "speedMs": 24,
+      "hz": 30,
+      "airborne": 0,
+      "wetTicks": 135,
+      "maxStepM": 0.018513223003152834,
+      "distanceM": 215.27380829640396
+    },
+    {
+      "car": "alfa155",
+      "speedMs": 24,
+      "hz": 60,
+      "airborne": 0,
+      "wetTicks": 135,
+      "maxStepM": 0.018513223003152834,
+      "distanceM": 215.27380829640396
+    },
+    {
+      "car": "alfa155",
+      "speedMs": 24,
+      "hz": 120,
+      "airborne": 0,
+      "wetTicks": 135,
+      "maxStepM": 0.018513223003152834,
+      "distanceM": 215.13321635318678
+    },
+    {
+      "car": "hoonicorn",
+      "speedMs": 6,
+      "hz": 30,
+      "airborne": 0,
+      "wetTicks": 429,
+      "maxStepM": 0.006489416752748056,
+      "distanceM": 215.03665028506154
+    },
+    {
+      "car": "hoonicorn",
+      "speedMs": 6,
+      "hz": 60,
+      "airborne": 0,
+      "wetTicks": 429,
+      "maxStepM": 0.006489416752748056,
+      "distanceM": 215.03665028506154
+    },
+    {
+      "car": "hoonicorn",
+      "speedMs": 6,
+      "hz": 120,
+      "airborne": 0,
+      "wetTicks": 429,
+      "maxStepM": 0.006489416752748056,
+      "distanceM": 215.03665028506154
+    },
+    {
+      "car": "hoonicorn",
+      "speedMs": 24,
+      "hz": 30,
+      "airborne": 0,
+      "wetTicks": 127,
+      "maxStepM": 0.020262663534853953,
+      "distanceM": 215.35604099031048
+    },
+    {
+      "car": "hoonicorn",
+      "speedMs": 24,
+      "hz": 60,
+      "airborne": 0,
+      "wetTicks": 127,
+      "maxStepM": 0.020262663534853953,
+      "distanceM": 215.0441737878094
+    },
+    {
+      "car": "hoonicorn",
+      "speedMs": 24,
+      "hz": 120,
+      "airborne": 0,
+      "wetTicks": 127,
+      "maxStepM": 0.020262663534853953,
+      "distanceM": 215.0441737878094
+    }
+  ],
+  "emission": [
+    {
+      "hz": 30,
+      "speedMs": 6,
+      "seconds": 2,
+      "spray": 68,
+      "entries": 4,
+      "rings": 4
+    },
+    {
+      "hz": 60,
+      "speedMs": 6,
+      "seconds": 2,
+      "spray": 64,
+      "entries": 4,
+      "rings": 4
+    },
+    {
+      "hz": 120,
+      "speedMs": 6,
+      "seconds": 2,
+      "spray": 64,
+      "entries": 4,
+      "rings": 4
+    },
+    {
+      "hz": 30,
+      "speedMs": 24,
+      "seconds": 2,
+      "spray": 244,
+      "entries": 4,
+      "rings": 4
+    },
+    {
+      "hz": 60,
+      "speedMs": 24,
+      "seconds": 2,
+      "spray": 244,
+      "entries": 4,
+      "rings": 4
+    },
+    {
+      "hz": 120,
+      "speedMs": 24,
+      "seconds": 2,
+      "spray": 244,
+      "entries": 4,
+      "rings": 4
+    },
+    {
+      "kind": "moving-crossing",
+      "hz": 30,
+      "speedMs": 6,
+      "spray": 88,
+      "entries": 4
+    },
+    {
+      "kind": "moving-crossing",
+      "hz": 60,
+      "speedMs": 6,
+      "spray": 88,
+      "entries": 4
+    },
+    {
+      "kind": "moving-crossing",
+      "hz": 120,
+      "speedMs": 6,
+      "spray": 88,
+      "entries": 4
+    },
+    {
+      "kind": "moving-crossing",
+      "hz": 30,
+      "speedMs": 24,
+      "spray": 84,
+      "entries": 4
+    },
+    {
+      "kind": "moving-crossing",
+      "hz": 60,
+      "speedMs": 24,
+      "spray": 84,
+      "entries": 4
+    },
+    {
+      "kind": "moving-crossing",
+      "hz": 120,
+      "speedMs": 24,
+      "spray": 84,
+      "entries": 4
+    }
+  ],
+  "geometry": {
+    "vertices": 2145,
+    "triangles": 4096,
+    "visibleVertices": 1186,
+    "normalY": 1
+  },
+  "profile": {
+    "maxStepPer10cmM": 0.013352896790668645,
+    "centerDepthM": 0.1200000000000001
+  },
+  "rival": {
+    "wetTicks": 141,
+    "exitDistanceM": 210.02739674640463
+  },
+  "drag": {
+    "wetKmh": 33.36501299205513,
+    "dryKmh": 34.89387012186481
+  }
+}

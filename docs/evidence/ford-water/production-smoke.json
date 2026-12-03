@@ -1,0 +1,20 @@
+{
+  "title": "Alice to Hogsback — Inkungu Rally",
+  "probeAbsent": true,
+  "canvas": {
+    "width": 921,
+    "height": 968
+  },
+  "models": [
+    {
+      "url": "http://127.0.0.1:3000/models/vehicle_-_subaru_brz_rocket_bunny.glb",
+      "duration": 14.100000001490116,
+      "transferSize": 108404
+    },
+    {
+      "url": "http://127.0.0.1:3000/models/ac_-_alfa_romeo_155_v6_ti_free.glb",
+      "duration": 2958.89999999851,
+      "transferSize": 7260518
+    }
+  ]
+}

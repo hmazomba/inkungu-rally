@@ -1,7 +1,7 @@
 {
   "protocol": "inkungu-rally-audit-v1",
   "environment": {
-    "commit": "fe326619a917aaa4bab97ae68c6ff51467a318a6",
+    "commit": "88f93bbf3b660c242af497b776a40cea31bb5e58",
     "dirty": false,
     "node": "v26.13.1",
     "platform": "win32",
@@ -9,8 +9,9 @@
     "typescript": "5.9.3",
     "three": "187",
     "sourceSha256": {
-      "lib/rally/physics.ts": "d48a94ebbc7d5244bf68e902a6ad1a2e1311a168265ba5cce783f46430d6b58a",
-      "lib/rally/trackSpline.ts": "1675bb73931763929197edb44bfb52c626ef018d0f5e45953e3aed82b739ae11",
+      "lib/rally/physics.ts": "eb2a8a70cc4a05c992d78b27d3cc4d7cf13094929c696e3da25e40ec284cd490",
+      "lib/rally/trackSpline.ts": "17611af7bdbd6bac9fd55fcc010bcf4e399071784a08aef3030e10037f380fcd",
+      "lib/rally/water.ts": "991a2bcc61c12a60d6a248aeacb997c46215ca2bd3d9d10e8967d4794f463d6d",
       "lib/rally/types.ts": "76410281ed704d73b6a3bf4059d4e14622d2cf224b777e830e9961b924f82b8b",
       "lib/rally/offRoadRecovery.ts": "231c76195d7c58fae5b0bd1cbf31597e504de36acc3fdf7255067af00ea01151",
       "lib/rally/obstacles.ts": "67ed13f073398793dfed067906c697679c0f9f461a1d64b5ba2bf80229e7b66f",
@@ -28,12 +29,12 @@
       "description": "Spline driver from 12m for 60s",
       "status": "pass",
       "metrics": {
-        "progressM": 1096.1733852501131,
-        "maxKmh": 98.93024909641296,
-        "meanKmh": 67.93042383712648,
+        "progressM": 1103.515763878026,
+        "maxKmh": 99.06491769430528,
+        "meanKmh": 68.2593331413014,
         "offRoadFrames": 0,
         "airborneFrames": 0,
-        "maxLateralM": 1.5623102118780399
+        "maxLateralM": 2.1753410237398954
       },
       "evidence": {
         "startM": 12,
@@ -48,7 +49,7 @@
           "sawmill",
           "switchbacks"
         ],
-        "traceSha256": "06485cac2ae096dccebbe985971e998c740c0d1d3dce8e5c69f12a3be2bfc7b9",
+        "traceSha256": "9dca6b86ac248a2e3d31f5da282118e779da1c1054fe32bc4f296aeed101ff54",
         "resets": 0,
         "sceneryColliders": false
       }
@@ -209,7 +210,7 @@
       "status": "pass",
       "metrics": {
         "dry_clayEndKmh": 39.56210064865786,
-        "water_driftEndKmh": 33.935809784903086,
+        "water_driftEndKmh": 34.32751307356126,
         "pine_needlesEndKmh": 37.68086936362927,
         "mossy_stoneEndKmh": 38.152440618359904
       }
@@ -237,12 +238,12 @@
       "description": "Spline driver from 12m for 60s",
       "status": "pass",
       "metrics": {
-        "progressM": 1116.640892271046,
+        "progressM": 1120.210175286516,
         "maxKmh": 100.89962948128914,
-        "meanKmh": 69.09318435511489,
+        "meanKmh": 69.3155820111807,
         "offRoadFrames": 0,
         "airborneFrames": 0,
-        "maxLateralM": 2.194044361820885
+        "maxLateralM": 2.1947571494993916
       },
       "evidence": {
         "startM": 12,
@@ -257,7 +258,7 @@
           "sawmill",
           "switchbacks"
         ],
-        "traceSha256": "e7b27c3c1df52c6dfab514f02839ee817feb538df0680b995828aa5b8e96e64c",
+        "traceSha256": "a4d437e6e0ce4269fef3d338cc959cb7b2371cd1e630e9e269e809bdcfd9cb87",
         "resets": 0,
         "sceneryColliders": false
       }
@@ -419,7 +420,7 @@
       "status": "pass",
       "metrics": {
         "dry_clayEndKmh": 39.56210064865786,
-        "water_driftEndKmh": 33.935809784903086,
+        "water_driftEndKmh": 34.32751307356126,
         "pine_needlesEndKmh": 37.68086936362927,
         "mossy_stoneEndKmh": 38.152440618359904
       }
@@ -447,12 +448,12 @@
       "description": "Spline driver from 12m for 60s",
       "status": "pass",
       "metrics": {
-        "progressM": 1128.604517895213,
+        "progressM": 1131.4964547379934,
         "maxKmh": 101.02611913441915,
-        "meanKmh": 69.79453634218056,
+        "meanKmh": 69.90808777080139,
         "offRoadFrames": 0,
         "airborneFrames": 0,
-        "maxLateralM": 2.320498472854069
+        "maxLateralM": 2.3108708995954004
       },
       "evidence": {
         "startM": 12,
@@ -467,7 +468,7 @@
           "sawmill",
           "switchbacks"
         ],
-        "traceSha256": "8a7ba07b936044db00c436bd652f7e62fa09e73a01974617b46e0fc1613826c1",
+        "traceSha256": "9e715a49dfe84181c8b930ce89be38cdeaba428cb294291511c7a0f1c9e4d4b4",
         "resets": 0,
         "sceneryColliders": false
       }
@@ -630,7 +631,7 @@
       "status": "pass",
       "metrics": {
         "dry_clayEndKmh": 39.56210064865786,
-        "water_driftEndKmh": 33.935809784903086,
+        "water_driftEndKmh": 34.32751307356126,
         "pine_needlesEndKmh": 37.68086936362927,
         "mossy_stoneEndKmh": 38.152440618359904
       }
@@ -715,7 +716,7 @@
       "description": "Rival reaches the finish with bounded acceleration and no player-distance rubber band",
       "status": "pass",
       "metrics": {
-        "finishSeconds": 245.075,
+        "finishSeconds": 245.15833333333333,
         "maxSpeedMs": 28
       }
     }

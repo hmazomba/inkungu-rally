@@ -1,0 +1,6 @@
+Total messages: 165 (Errors: 0, Warnings: 3)
+Returning 3 messages for level "warning"
+
+[WARNING] THREE.BufferGeometry.toNonIndexed(): BufferGeometry is already non-indexed. @ webpack-internal:///(app-pages-browser)/./node_modules/three/build/three.core.js:1986
+[WARNING] THREE.BufferGeometry.toNonIndexed(): BufferGeometry is already non-indexed. @ webpack-internal:///(app-pages-browser)/./node_modules/three/build/three.core.js:1986
+[WARNING] THREE.WebGLShadowMap: PCFSoftShadowMap has been removed. Using PCFShadowMap instead. @ webpack-internal:///(app-pages-browser)/./node_modules/three/build/three.core.js:1986

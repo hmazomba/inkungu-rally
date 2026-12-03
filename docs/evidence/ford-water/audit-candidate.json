@@ -1,0 +1,735 @@
+{
+  "protocol": "inkungu-rally-audit-v1",
+  "environment": {
+    "commit": "88f93bbf3b660c242af497b776a40cea31bb5e58",
+    "dirty": false,
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64",
+    "typescript": "5.9.3",
+    "three": "187",
+    "sourceSha256": {
+      "lib/rally/physics.ts": "eb2a8a70cc4a05c992d78b27d3cc4d7cf13094929c696e3da25e40ec284cd490",
+      "lib/rally/trackSpline.ts": "17611af7bdbd6bac9fd55fcc010bcf4e399071784a08aef3030e10037f380fcd",
+      "lib/rally/water.ts": "991a2bcc61c12a60d6a248aeacb997c46215ca2bd3d9d10e8967d4794f463d6d",
+      "lib/rally/types.ts": "76410281ed704d73b6a3bf4059d4e14622d2cf224b777e830e9961b924f82b8b",
+      "lib/rally/offRoadRecovery.ts": "231c76195d7c58fae5b0bd1cbf31597e504de36acc3fdf7255067af00ea01151",
+      "lib/rally/obstacles.ts": "67ed13f073398793dfed067906c697679c0f9f461a1d64b5ba2bf80229e7b66f",
+      "scripts/audit/scenarios.mjs": "e5192f65b93b78cf602fa58371ca28d20c824db045e9fa9abee52563a1945908",
+      "bun.lock": "b64e71e4fed3747a86130caa96a3510cc8f42a2ef7d645adf08117cffb391ab2"
+    }
+  },
+  "repeats": 3,
+  "completedRepeats": 3,
+  "baselineMode": "capture",
+  "baselinePath": "docs/rally-audit-baseline.json",
+  "status": "pass",
+  "scenarios": [
+    {
+      "id": "brz/drive/opening",
+      "description": "Spline driver from 12m for 60s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 1103.515763878026,
+        "maxKmh": 99.06491769430528,
+        "meanKmh": 68.2593331413014,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 2.1753410237398954
+      },
+      "evidence": {
+        "startM": 12,
+        "seconds": 60,
+        "frames": 7200,
+        "surfaces": [
+          "dry_clay",
+          "water_drift"
+        ],
+        "zones": [
+          "drift",
+          "sawmill",
+          "switchbacks"
+        ],
+        "traceSha256": "9dca6b86ac248a2e3d31f5da282118e779da1c1054fe32bc4f296aeed101ff54",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "brz/drive/sawmill",
+      "description": "Spline driver from 1100m for 8s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 79.91798698606772,
+        "maxKmh": 47.577970750394556,
+        "meanKmh": 33.454199728288145,
+        "offRoadFrames": 0,
+        "airborneFrames": 10,
+        "maxLateralM": 2.3133934739139543
+      },
+      "evidence": {
+        "startM": 1100,
+        "seconds": 8,
+        "frames": 960,
+        "surfaces": [
+          "dry_clay"
+        ],
+        "zones": [
+          "sawmill"
+        ],
+        "traceSha256": "6d3000f4cb0d94d6da7e27c39350aea02ef520cd0506b1ee55a006948fe5d1d7",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "brz/drive/forest",
+      "description": "Spline driver from 1420m for 15s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 266.79507026774695,
+        "maxKmh": 86.94490209597637,
+        "meanKmh": 66.32385466500484,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 0.5333161866062
+      },
+      "evidence": {
+        "startM": 1420,
+        "seconds": 15,
+        "frames": 1800,
+        "surfaces": [
+          "pine_needles"
+        ],
+        "zones": [
+          "forest"
+        ],
+        "traceSha256": "9a9d79f305a441a90608f773e2af04a1a0bd5fca76479e870a88891dbad2e270",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "brz/drive/plateau",
+      "description": "Spline driver from 2350m for 15s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 308.48104877682863,
+        "maxKmh": 91.4406692444527,
+        "meanKmh": 76.95293598651149,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 0.46521219197120106
+      },
+      "evidence": {
+        "startM": 2350,
+        "seconds": 15,
+        "frames": 1800,
+        "surfaces": [
+          "pine_needles"
+        ],
+        "zones": [
+          "plateau"
+        ],
+        "traceSha256": "8def44f4d409638a2f1ab362e56645b72db047e9780f6643eed63002e4c45657",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "brz/drive/upper-stone",
+      "description": "Spline driver from 4490m for 10s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 206.5223939612515,
+        "maxKmh": 97.01549554031881,
+        "meanKmh": 77.19445158014048,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 0.2933267364121968
+      },
+      "evidence": {
+        "startM": 4490,
+        "seconds": 10,
+        "frames": 1200,
+        "surfaces": [
+          "mossy_stone"
+        ],
+        "zones": [
+          "plateau"
+        ],
+        "traceSha256": "4452ac50b925e102c45b543aeae6a904b82c73760921f4f05af13e472bae8f06",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "brz/drive/summit",
+      "description": "Spline driver from 4860m for 10s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 187.26307120986257,
+        "maxKmh": 91.0328973201809,
+        "meanKmh": 70.04566081487484,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 0.4719818839960559
+      },
+      "evidence": {
+        "startM": 4860,
+        "seconds": 10,
+        "frames": 1200,
+        "surfaces": [
+          "pine_needles"
+        ],
+        "zones": [
+          "plateau"
+        ],
+        "traceSha256": "1a1475e5cfd39829e7584ccb6f2492b8789277d239af8195fe3a2c6c5cd01fe0",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "brz/controls",
+      "description": "Throttle, brake, reverse, steering and handbrake responses",
+      "status": "pass",
+      "metrics": {
+        "accelerateKmh": 63.81432734627891,
+        "coastKmh": 60.9956937936477,
+        "brakeKmh": 3.614003419621709,
+        "reverseKmh": 27.78859518907304,
+        "leftYawRad": 0.9023403431634858,
+        "rightYawRad": -0.9023427539218281,
+        "handbrakeKmh": 10.239641697819488,
+        "handbrakePeakSlip": 1
+      }
+    },
+    {
+      "id": "brz/surfaces",
+      "description": "Real surface coasting fixtures at 75, 175, 1450 and 1810m",
+      "status": "pass",
+      "metrics": {
+        "dry_clayEndKmh": 39.56210064865786,
+        "water_driftEndKmh": 34.32751307356126,
+        "pine_needlesEndKmh": 37.68086936362927,
+        "mossy_stoneEndKmh": 38.152440618359904
+      }
+    },
+    {
+      "id": "brz/offroad-drag",
+      "description": "Compare clay road and 8m shoulder coasting for 0.5s",
+      "status": "pass",
+      "metrics": {
+        "roadKmh": 39.56210064865786,
+        "shoulderKmh": 23.82444286141505
+      }
+    },
+    {
+      "id": "brz/landing",
+      "description": "Drop the physics root 2m above the road and let suspension settle",
+      "status": "pass",
+      "metrics": {
+        "airborneFrames": 56,
+        "settledBounceM": -5.0559666868865245e-05
+      }
+    },
+    {
+      "id": "alfa155/drive/opening",
+      "description": "Spline driver from 12m for 60s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 1120.210175286516,
+        "maxKmh": 100.89962948128914,
+        "meanKmh": 69.3155820111807,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 2.1947571494993916
+      },
+      "evidence": {
+        "startM": 12,
+        "seconds": 60,
+        "frames": 7200,
+        "surfaces": [
+          "dry_clay",
+          "water_drift"
+        ],
+        "zones": [
+          "drift",
+          "sawmill",
+          "switchbacks"
+        ],
+        "traceSha256": "a4d437e6e0ce4269fef3d338cc959cb7b2371cd1e630e9e269e809bdcfd9cb87",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "alfa155/drive/sawmill",
+      "description": "Spline driver from 1100m for 8s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 81.35536411783232,
+        "maxKmh": 49.401360184093846,
+        "meanKmh": 33.902449624299656,
+        "offRoadFrames": 0,
+        "airborneFrames": 10,
+        "maxLateralM": 2.293424590933091
+      },
+      "evidence": {
+        "startM": 1100,
+        "seconds": 8,
+        "frames": 960,
+        "surfaces": [
+          "dry_clay"
+        ],
+        "zones": [
+          "sawmill"
+        ],
+        "traceSha256": "d739999ce64f14b950cd86c3f1147e877ded255821d9396d37d01468000bff86",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "alfa155/drive/forest",
+      "description": "Spline driver from 1420m for 15s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 287.8194044353097,
+        "maxKmh": 95.22584694322394,
+        "meanKmh": 71.55694936850568,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 0.5543898158462998
+      },
+      "evidence": {
+        "startM": 1420,
+        "seconds": 15,
+        "frames": 1800,
+        "surfaces": [
+          "mossy_stone",
+          "pine_needles"
+        ],
+        "zones": [
+          "forest"
+        ],
+        "traceSha256": "7ada9334c1a09decc05f822e933328e360029c26c6611d96fba50072b4c3bd84",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "alfa155/drive/plateau",
+      "description": "Spline driver from 2350m for 15s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 327.73855279445615,
+        "maxKmh": 100.03756708027102,
+        "meanKmh": 81.77124831741395,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 0.5117117314867746
+      },
+      "evidence": {
+        "startM": 2350,
+        "seconds": 15,
+        "frames": 1800,
+        "surfaces": [
+          "pine_needles"
+        ],
+        "zones": [
+          "plateau"
+        ],
+        "traceSha256": "245ed65a1277de9848b4c9127b2d4982fb8fb4e1d53ac72d9465033c37b685ca",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "alfa155/drive/upper-stone",
+      "description": "Spline driver from 4490m for 10s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 221.1255091601097,
+        "maxKmh": 100.85687107620961,
+        "meanKmh": 82.664258012317,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 0.3598530779592479
+      },
+      "evidence": {
+        "startM": 4490,
+        "seconds": 10,
+        "frames": 1200,
+        "surfaces": [
+          "mossy_stone"
+        ],
+        "zones": [
+          "plateau"
+        ],
+        "traceSha256": "bb3cc7588ae1c8a6e01ac3fee96a59c971e3809aec89d791c622bbe2463e8f6b",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "alfa155/drive/summit",
+      "description": "Spline driver from 4860m for 10s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 194.10469870084307,
+        "maxKmh": 98.5226994446752,
+        "meanKmh": 72.6221910532473,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 0.546691534106674
+      },
+      "evidence": {
+        "startM": 4860,
+        "seconds": 10,
+        "frames": 1200,
+        "surfaces": [
+          "pine_needles"
+        ],
+        "zones": [
+          "plateau"
+        ],
+        "traceSha256": "848735d5a8f58534e84ec9b6be52f5a1d27deff37fb0fdd6492a85fd8e53bc17",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "alfa155/controls",
+      "description": "Throttle, brake, reverse, steering and handbrake responses",
+      "status": "pass",
+      "metrics": {
+        "accelerateKmh": 71.66596127823506,
+        "coastKmh": 60.9956937936477,
+        "brakeKmh": 0.918479476779125,
+        "reverseKmh": 29.427732541070732,
+        "leftYawRad": 0.8078861943759768,
+        "rightYawRad": -0.8078870294202389,
+        "handbrakeKmh": 10.428605632963594,
+        "handbrakePeakSlip": 1
+      }
+    },
+    {
+      "id": "alfa155/surfaces",
+      "description": "Real surface coasting fixtures at 75, 175, 1450 and 1810m",
+      "status": "pass",
+      "metrics": {
+        "dry_clayEndKmh": 39.56210064865786,
+        "water_driftEndKmh": 34.32751307356126,
+        "pine_needlesEndKmh": 37.68086936362927,
+        "mossy_stoneEndKmh": 38.152440618359904
+      }
+    },
+    {
+      "id": "alfa155/offroad-drag",
+      "description": "Compare clay road and 8m shoulder coasting for 0.5s",
+      "status": "pass",
+      "metrics": {
+        "roadKmh": 39.56210064865786,
+        "shoulderKmh": 23.82425584887273
+      }
+    },
+    {
+      "id": "alfa155/landing",
+      "description": "Drop the physics root 2m above the road and let suspension settle",
+      "status": "pass",
+      "metrics": {
+        "airborneFrames": 56,
+        "settledBounceM": -5.0559666868865245e-05
+      }
+    },
+    {
+      "id": "hoonicorn/drive/opening",
+      "description": "Spline driver from 12m for 60s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 1131.4964547379934,
+        "maxKmh": 101.02611913441915,
+        "meanKmh": 69.90808777080139,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 2.3108708995954004
+      },
+      "evidence": {
+        "startM": 12,
+        "seconds": 60,
+        "frames": 7200,
+        "surfaces": [
+          "dry_clay",
+          "water_drift"
+        ],
+        "zones": [
+          "drift",
+          "sawmill",
+          "switchbacks"
+        ],
+        "traceSha256": "9e715a49dfe84181c8b930ce89be38cdeaba428cb294291511c7a0f1c9e4d4b4",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "hoonicorn/drive/sawmill",
+      "description": "Spline driver from 1100m for 8s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 82.69815897150056,
+        "maxKmh": 50.76497535595238,
+        "meanKmh": 34.27563569529376,
+        "offRoadFrames": 0,
+        "airborneFrames": 10,
+        "maxLateralM": 2.3804084644981836
+      },
+      "evidence": {
+        "startM": 1100,
+        "seconds": 8,
+        "frames": 960,
+        "surfaces": [
+          "dry_clay"
+        ],
+        "zones": [
+          "sawmill"
+        ],
+        "traceSha256": "2a95720150fc494afb194109d419c133931fdc6b8e338e007d6768456a980860",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "hoonicorn/drive/forest",
+      "description": "Spline driver from 1420m for 15s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 312.93205200080274,
+        "maxKmh": 100.95734822770206,
+        "meanKmh": 77.7750934050488,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 0.5626686340265515
+      },
+      "evidence": {
+        "startM": 1420,
+        "seconds": 15,
+        "frames": 1800,
+        "surfaces": [
+          "mossy_stone",
+          "pine_needles"
+        ],
+        "zones": [
+          "forest"
+        ],
+        "traceSha256": "7860e753531df65f284764e6dcf25f91c063e69e7538c750d55c887dacdac326",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "hoonicorn/drive/plateau",
+      "description": "Spline driver from 2350m for 15s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 343.71359382247147,
+        "maxKmh": 100.92602561071382,
+        "meanKmh": 85.73995625183461,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 0.4816524594688403
+      },
+      "evidence": {
+        "startM": 2350,
+        "seconds": 15,
+        "frames": 1800,
+        "surfaces": [
+          "pine_needles"
+        ],
+        "zones": [
+          "plateau"
+        ],
+        "traceSha256": "b31f06d9bc81c1ab41806f77948b5d4ae980174d949841d8c88a1c591e366d50",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "hoonicorn/drive/upper-stone",
+      "description": "Spline driver from 4490m for 10s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 233.17847411114963,
+        "maxKmh": 100.99030639585557,
+        "meanKmh": 87.15553534696359,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 0.3048401624838722
+      },
+      "evidence": {
+        "startM": 4490,
+        "seconds": 10,
+        "frames": 1200,
+        "surfaces": [
+          "mossy_stone",
+          "pine_needles"
+        ],
+        "zones": [
+          "plateau"
+        ],
+        "traceSha256": "ffee1e1e70b8945aa0f51740a9ab46045421a589382111ead52ac72cca1ed377",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "hoonicorn/drive/summit",
+      "description": "Spline driver from 4860m for 10s",
+      "status": "pass",
+      "metrics": {
+        "progressM": 199.4883257577867,
+        "maxKmh": 100.92671466803465,
+        "meanKmh": 74.62439144979076,
+        "offRoadFrames": 0,
+        "airborneFrames": 0,
+        "maxLateralM": 0.5158341099295589
+      },
+      "evidence": {
+        "startM": 4860,
+        "seconds": 10,
+        "frames": 1200,
+        "surfaces": [
+          "pine_needles"
+        ],
+        "zones": [
+          "plateau"
+        ],
+        "traceSha256": "9a80da1ac185fbdd3d2c977660df9a0d7ab5c5dea9a184a0f36c19d02939d0e7",
+        "resets": 0,
+        "sceneryColliders": false
+      }
+    },
+    {
+      "id": "hoonicorn/controls",
+      "description": "Throttle, brake, reverse, steering and handbrake responses",
+      "status": "pass",
+      "metrics": {
+        "accelerateKmh": 83.29991721942436,
+        "coastKmh": 60.9956937936477,
+        "brakeKmh": 1.0751619222671431,
+        "reverseKmh": 32.701254869219156,
+        "leftYawRad": 0.9686639127790109,
+        "rightYawRad": -0.9686676432881349,
+        "handbrakeKmh": 10.41052308254655,
+        "handbrakePeakSlip": 1
+      }
+    },
+    {
+      "id": "hoonicorn/surfaces",
+      "description": "Real surface coasting fixtures at 75, 175, 1450 and 1810m",
+      "status": "pass",
+      "metrics": {
+        "dry_clayEndKmh": 39.56210064865786,
+        "water_driftEndKmh": 34.32751307356126,
+        "pine_needlesEndKmh": 37.68086936362927,
+        "mossy_stoneEndKmh": 38.152440618359904
+      }
+    },
+    {
+      "id": "hoonicorn/offroad-drag",
+      "description": "Compare clay road and 8m shoulder coasting for 0.5s",
+      "status": "pass",
+      "metrics": {
+        "roadKmh": 39.56210064865786,
+        "shoulderKmh": 23.82454117709917
+      }
+    },
+    {
+      "id": "hoonicorn/landing",
+      "description": "Drop the physics root 2m above the road and let suspension settle",
+      "status": "pass",
+      "metrics": {
+        "airborneFrames": 56,
+        "settledBounceM": -5.0559666868865245e-05
+      }
+    },
+    {
+      "id": "recovery/30hz",
+      "description": "Countdown, re-entry, manual reset, cliff drop and prolonged airtime",
+      "status": "pass",
+      "metrics": {
+        "countdownSeconds": 4.033333333333333,
+        "airborneSeconds": 1.8
+      }
+    },
+    {
+      "id": "recovery/60hz",
+      "description": "Countdown, re-entry, manual reset, cliff drop and prolonged airtime",
+      "status": "pass",
+      "metrics": {
+        "countdownSeconds": 4.016666666666667,
+        "airborneSeconds": 1.8166666666666667
+      }
+    },
+    {
+      "id": "recovery/120hz",
+      "description": "Countdown, re-entry, manual reset, cliff drop and prolonged airtime",
+      "status": "pass",
+      "metrics": {
+        "countdownSeconds": 4.008333333333334,
+        "airborneSeconds": 1.8083333333333333
+      }
+    },
+    {
+      "id": "collision/circle",
+      "description": "Synthetic broad-phase contact removes inward velocity without adding energy",
+      "status": "pass",
+      "metrics": {
+        "impactMs": 8.649996778822274,
+        "endSpeedMs": 0.25999989695896747,
+        "correctionM": 0.16702352396220427
+      }
+    },
+    {
+      "id": "collision/obb",
+      "description": "Synthetic broad-phase contact removes inward velocity without adding energy",
+      "status": "pass",
+      "metrics": {
+        "impactMs": 8.485281374238571,
+        "endSpeedMs": 4.884981308350689e-16,
+        "correctionM": 1.1229764971677987
+      }
+    },
+    {
+      "id": "collision/physics-integration",
+      "description": "Real physics step reports contact with a synthetic obstacle",
+      "status": "pass",
+      "metrics": {
+        "impacts": 1,
+        "maxImpactMs": 11.982337938572016,
+        "endSpeedMs": 5.6968182032422645e-15
+      }
+    },
+    {
+      "id": "rival/stage",
+      "description": "Rival reaches the finish with bounded acceleration and no player-distance rubber band",
+      "status": "pass",
+      "metrics": {
+        "finishSeconds": 245.15833333333333,
+        "maxSpeedMs": 28
+      }
+    }
+  ],
+  "determinism": [],
+  "changes": [],
+  "errors": [],
+  "limits": [
+    "Headless simulation only; no browser input, rendering, camera, audio, HUD, or frame-time certification.",
+    "Opening replay and independent sector fixtures, not a continuous full-stage completion or route-order check.",
+    "Driving fixtures omit scenery; collision probes use synthetic circle and rotated-box colliders only.",
+    "Recovery probes call the real recovery system at fixed cadences, not the viewport reset integration.",
+    "No physical telemetry or reference rally car data; baseline agreement does not establish rally authenticity."
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "distanceM": 158,
+  "speedMs": 6,
+  "water": {
+    "surfaceY": 1.9525611531029443,
+    "groundY": 1.3385758350488053,
+    "depth": 0,
+    "coverage": 0
+  },
+  "wheels": [
+    {
+      "position": [
+        29.151939006335926,
+        1.2258001411166775,
+        -159.0413205965067
+      ],
+      "surfaceY": 1.9525611531029443,
+      "groundY": 1.2310290049002595,
+      "depth": 0,
+      "coverage": 0
+    },
+    {
+      "position": [
+        30.631767775773586,
+        1.2258001411166775,
+        -158.44583330165693
+      ],
+      "surfaceY": 1.9525611531029443,
+      "groundY": 1.2297282673919492,
+      "depth": 0,
+      "coverage": 0
+    },
+    {
+      "position": [
+        30.062582480510244,
+        1.445596421609693,
+        -161.30440746679548
+      ],
+      "surfaceY": 1.9525611531029443,
+      "groundY": 1.4455854772161465,
+      "depth": 0,
+      "coverage": 0
+    },
+    {
+      "position": [
+        31.542411249947904,
+        1.445596421609693,
+        -160.70892017194572
+      ],
+      "surfaceY": 1.9525611531029443,
+      "groundY": 1.4480554304527835,
+      "depth": 0,
+      "coverage": 0
+    }
+  ],
+  "render": {
+    "calls": 757,
+    "triangles": 920135
+  },
+  "renderer": "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "renderSynchronizedMs": 5552.20000000298,
+  "software": false,
+  "carLoaded": true
+}
