@@ -755,7 +755,8 @@ export function buildRallyWorld(
     });
   };
 
-  buildCorrugatedShed(SAWMILL_CENTER.x + 21, SAWMILL_CENTER.y, SAWMILL_CENTER.z - 16, -0.65, 1.0);
+  // Keep the eastern shed clear of the northbound exit while retaining the yard landmark.
+  buildCorrugatedShed(SAWMILL_CENTER.x + 38, SAWMILL_CENTER.y, SAWMILL_CENTER.z - 16, -0.65, 1.0);
   buildCorrugatedShed(SAWMILL_CENTER.x - 27, SAWMILL_CENTER.y, SAWMILL_CENTER.z - 15, -1.35, 0.88);
 
   // Orange Windsock on mast (Screenshot 1 right side)
