@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { PaceNote, StageZone, SurfaceType } from './types';
-import { FORD, fordWeight, LocalWater } from './water';
+import { FORD, fordDampWeight, fordWeight, LocalWater, waterFoamMask } from './water';
 
 export interface TrackSample {
   t: number;
@@ -340,7 +340,7 @@ export class RallyTrack {
       waterY,
       halfWidth: 6.2,
       bankBlend: 5.2,
-      depth: 0.9,
+      depth: FORD.riverDepthM,
     };
 
     // Build gently meandering river centerline perpendicular to the concrete ford
@@ -388,11 +388,17 @@ export class RallyTrack {
     tangent.normalize();
   }
 
-  /** One physical water footprint, clipped to the actual road/river bed and faded banks. */
+  /**
+   * One physical water footprint, clipped to the actual road/river bed and faded banks.
+   * Depth, coverage, foam and damp are reported as separate masks: `depth` keeps its
+   * historical coverage-gated meaning for physics/spray, while `rawDepth`, `foam` and
+   * `damp` let rendering place foam at the real shoreline and keep the approaches damp
+   * without deriving either from the surface alpha.
+   */
   getLocalWater(x: number, z: number): LocalWater {
     const surfaceY = this.riverSpec?.waterY ?? 0;
     if (!this.riverSpec || Math.hypot(x - this.driftOrigin.x, z - this.driftOrigin.z) > 68) {
-      return { surfaceY, groundY: Infinity, depth: 0, coverage: 0 };
+      return { surfaceY, groundY: Infinity, depth: 0, rawDepth: 0, coverage: 0, foam: 0, damp: 0 };
     }
     const river = this.getRiverDistance(x, z);
     const extent = this.riverSpec.halfWidth + this.riverSpec.bankBlend;
@@ -405,9 +411,40 @@ export class RallyTrack {
     const offRoad = THREE.MathUtils.smoothstep(Math.abs(projection.lateral),
       projection.sample.width * 0.5, projection.sample.width * 0.5 + 1.4);
     const groundY = THREE.MathUtils.lerp(roadY, terrainY + 0.08, offRoad);
-    const depth = Math.max(0, surfaceY - groundY);
-    const coverage = end * lateral * THREE.MathUtils.smoothstep(depth, 0, 0.06);
-    return { surfaceY, groundY, depth: coverage > 0.001 ? depth : 0, coverage };
+    const rawDepth = Math.max(0, surfaceY - groundY);
+    const coverage = end * lateral * THREE.MathUtils.smoothstep(rawDepth, 0, 0.06);
+    const roadDamp = fordDampWeight(projection.sample.distance) *
+      (1 - THREE.MathUtils.smoothstep(Math.abs(projection.lateral),
+        projection.sample.width * 0.5 + 0.8, projection.sample.width * 0.5 + 3.2));
+    const bankDamp = end *
+      (1 - THREE.MathUtils.smoothstep(river.dist, this.riverSpec.halfWidth * 0.8, extent + 3.2)) *
+      (1 - THREE.MathUtils.smoothstep(groundY - surfaceY, 0, 0.48));
+    const damp = THREE.MathUtils.clamp(Math.max(coverage, roadDamp, bankDamp), 0, 1);
+    return {
+      surfaceY, groundY,
+      depth: coverage > 0.001 ? rawDepth : 0,
+      rawDepth, coverage,
+      foam: waterFoamMask(rawDepth, coverage),
+      damp,
+    };
+  }
+
+  /** Physics-consistent ground height at any XZ (road ribbon, sawmill pad or terrain). */
+  getGroundYAt(x: number, z: number): number {
+    const projection = this.projectXZ(x, z);
+    const curveGroundY = projection.sample.position.y + FORD.roadOffsetM;
+    const distToSawmill = Math.hypot(x - SAWMILL_CENTER.x, z - SAWMILL_CENTER.z);
+    const sawmillWeight = 1 - THREE.MathUtils.smoothstep(distToSawmill, SAWMILL_RADIUS - 8, SAWMILL_RADIUS);
+    let groundY = THREE.MathUtils.lerp(curveGroundY, SAWMILL_CENTER.y + 0.048, sawmillWeight);
+    const halfRoad = projection.sample.width * 0.5;
+    const offRoadBlend = projection.inSawmillArena
+      ? 0
+      : THREE.MathUtils.smoothstep(Math.abs(projection.lateral), halfRoad, halfRoad + 1.4);
+    if (offRoadBlend > 0.001) {
+      const terrainY = this.getTerrainHeight(x, z, false, projection.index).height + 0.08;
+      groundY = THREE.MathUtils.lerp(groundY, terrainY, offRoadBlend);
+    }
+    return groundY;
   }
 
   isFordDeck(x: number, z: number): boolean {
