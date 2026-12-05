@@ -248,8 +248,9 @@ function createWaterTextures(maxAniso: number): {
   const [cSurf, ctxSurf] = makeCanvas(S, S);
   const [cBmp, ctxBmp] = makeCanvas(S, S);
 
-  // Deep river teal-brown base so directional sun glare does not blow out into white
-  ctxSurf.fillStyle = '#26423d';
+  // Deep river teal base bright enough to read as water over the pale ford bed
+  // without blowing out into white under the directional sun.
+  ctxSurf.fillStyle = '#3d6f66';
   ctxSurf.fillRect(0, 0, S, S);
   ctxBmp.fillStyle = '#808080';
   ctxBmp.fillRect(0, 0, S, S);
@@ -261,7 +262,7 @@ function createWaterTextures(maxAniso: number): {
     const w = 24 + Math.random() * 68;
     const h = 1.2 + Math.random() * 2.2;
     const bright = Math.random() > 0.42;
-    ctxSurf.fillStyle = bright ? 'rgba(135, 175, 165, 0.20)' : 'rgba(18, 36, 33, 0.30)';
+    ctxSurf.fillStyle = bright ? 'rgba(165, 208, 198, 0.28)' : 'rgba(24, 52, 48, 0.26)';
     ctxSurf.fillRect(x, y, w, h);
     if (x + w > S) {
       ctxSurf.fillRect(x - S, y, w, h);
