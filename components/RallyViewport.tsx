@@ -428,6 +428,29 @@ export default function RallyViewport({
       return a + diff * t;
     };
 
+    const alignVehicleToGround = (rig: RiggedRallyVehicle, grounded: boolean) => {
+      if (grounded) {
+        const ground = world.visualGround.heightAt(rig.root.position.x, rig.root.position.z, rig.root.position.y + 0.4);
+        rig.visualGroundOffset = ground === undefined ? 0 : THREE.MathUtils.clamp(ground - rig.root.position.y, -0.75, 0.4);
+      }
+      rig.root.position.y += rig.visualGroundOffset;
+    };
+
+    // Suspension is visual: keep tire contact on the rendered mesh without moving the physics root.
+    const settleWheels = (rig: RiggedRallyVehicle, grounded: boolean) => {
+      const yaw = rig.root.rotation.y;
+      const sin = Math.sin(yaw), cos = Math.cos(yaw);
+      for (const rest of rig.wheelRest) {
+        const x = rig.root.position.x + rest.wheel.position.x * cos + rest.wheel.position.z * sin;
+        const z = rig.root.position.z - rest.wheel.position.x * sin + rest.wheel.position.z * cos;
+        const ground = grounded ? world.visualGround.heightAt(x, z, rig.root.position.y + 0.4) : undefined;
+        const desired = ground === undefined ? 0 : ground - (rig.root.position.y + rest.bottom);
+        rest.wheel.position.y = rest.y + THREE.MathUtils.clamp(desired, -0.18, 0.18);
+        rest.shadow.visible = ground !== undefined && Math.abs(desired) <= 0.18;
+        if (ground !== undefined) rest.shadow.position.y = ground - rig.root.position.y + 0.012;
+      }
+    };
+
     const syncCarMeshes = (alpha = 1) => {
       const a = THREE.MathUtils.clamp(alpha, 0, 1);
       _renderPos.lerpVectors(carState.prevPos, carState.pos, a);
@@ -441,6 +464,8 @@ export default function RallyViewport({
       if (activePlayerRig) {
         activePlayerRig.root.position.copy(_renderPos);
         activePlayerRig.root.rotation.set(0, renderYawNow, 0);
+        alignVehicleToGround(activePlayerRig, carState.isGrounded);
+        settleWheels(activePlayerRig, carState.isGrounded);
         activePlayerRig.bodyPivot.position.y = renderBounce;
         activePlayerRig.bodyPivot.rotation.set(renderPitch, 0, renderRoll);
         activePlayerRig.wheels.fl.rotation.y = renderSteer;
@@ -451,7 +476,7 @@ export default function RallyViewport({
       }
 
       playerHeadlights.group.position.copy(_renderPos);
-      playerHeadlights.group.position.y += renderBounce;
+      playerHeadlights.group.position.y += renderBounce + (activePlayerRig?.visualGroundOffset ?? 0);
       playerHeadlights.group.rotation.set(0, renderYawNow, 0);
 
       _rivalRenderPos.lerpVectors(rivalState.prevPos, rivalState.pos, a);
@@ -464,6 +489,8 @@ export default function RallyViewport({
       if (activeRivalRig) {
         activeRivalRig.root.position.copy(_rivalRenderPos);
         activeRivalRig.root.rotation.set(0, rivalYaw, 0);
+        alignVehicleToGround(activeRivalRig, true);
+        settleWheels(activeRivalRig, true);
         activeRivalRig.bodyPivot.rotation.set(rivalPitch, 0, rivalRoll);
         activeRivalRig.wheels.fl.rotation.y = rivalSteer;
         activeRivalRig.wheels.fr.rotation.y = rivalSteer;
