@@ -13,6 +13,7 @@ import {
 import { DestructibleBarrierSystem } from './barriers';
 import { StaticObstacleGrid } from './obstacles';
 import { FORD, fordWeight, waterAlphaFor, waterDepthNorm } from './water';
+import { VisualGround } from './visualGround';
 
 export type SolidCollider =
   | { kind: 'circle'; x: number; z: number; radius: number }
@@ -20,6 +21,7 @@ export type SolidCollider =
 
 export interface WorldHandles {
   root: THREE.Group;
+  visualGround: VisualGround;
   occluders: THREE.Object3D[];
   barriers: DestructibleBarrierSystem;
   solidColliders: StaticObstacleGrid;
@@ -1777,6 +1779,7 @@ varying vec3 vWaterData;
 
   return {
     root,
+    visualGround: new VisualGround([terrainMesh, roadMesh, padMesh]),
     occluders,
     barriers,
     solidColliders: new StaticObstacleGrid(solidColliders),

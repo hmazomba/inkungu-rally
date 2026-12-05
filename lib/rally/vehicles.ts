@@ -7,6 +7,7 @@ export interface RiggedRallyVehicle {
   id: string;
   root: THREE.Group;
   bodyPivot: THREE.Group;
+  visualGroundOffset: number;
   wheels: {
     fl: THREE.Group;
     fr: THREE.Group;
@@ -14,6 +15,7 @@ export interface RiggedRallyVehicle {
     rr: THREE.Group;
   };
   wheelSpinMeshes: THREE.Object3D[];
+  wheelRest: { wheel: THREE.Group; y: number; bottom: number; shadow: THREE.Mesh }[];
   wheelRadius: number;
   wheelAxleOffsets: {
     frontZ: number;
@@ -270,10 +272,28 @@ export async function loadGlbRallyVehicle(
       Math.abs(wRR.steer.position.x)) *
     0.25;
 
+  // Each tire has its own small contact patch; the broad body shadow fades at the edges.
+  const wheelRest = [wFL, wFR, wRL, wRR].map(({ steer }) => {
+    const bounds = new THREE.Box3().setFromObject(steer);
+    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(0.55, 0.72), new THREE.MeshBasicMaterial({
+      map: contactShadowTex, transparent: true, opacity: 0.9, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+    }));
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.set(steer.position.x, 0.015, steer.position.z);
+    shadow.renderOrder = 3;
+    root.add(shadow);
+    return { wheel: steer, y: steer.position.y, bottom: bounds.min.y, shadow };
+  });
+
   const tailMat = cars.taillight.clone();
 
   const dispose = () => {
     tailMat.dispose();
+    for (const rest of wheelRest) {
+      rest.shadow.geometry.dispose();
+      (rest.shadow.material as THREE.Material).dispose();
+    }
     model.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
@@ -288,6 +308,7 @@ export async function loadGlbRallyVehicle(
     id: vehicleId,
     root,
     bodyPivot,
+    visualGroundOffset: 0,
     wheels: {
       fl: wFL.steer,
       fr: wFR.steer,
@@ -295,6 +316,7 @@ export async function loadGlbRallyVehicle(
       rr: wRR.steer,
     },
     wheelSpinMeshes: [wFL.spin, wFR.spin, wRL.spin, wRR.spin],
+    wheelRest,
     wheelRadius: measuredRadius,
     wheelAxleOffsets: {
       frontZ,
