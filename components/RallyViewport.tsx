@@ -17,6 +17,7 @@ import { buildRallyWorld } from '@/lib/rally/worldBuilder';
 import { SkidAndParticleSystem } from '@/lib/rally/skidAndParticles';
 import { createRadialBlurPass, SpeedRibbonTrail } from '@/lib/rally/speedFx';
 import { getSpeedFeedbackIntensity, SPEED_FEEDBACK } from '@/lib/rally/speedFeedback';
+import { getCameraViewTarget } from '@/lib/rally/cameraModes';
 import { NearestTrackPoint, OffRoadHudState, OffRoadRecoverySystem } from '@/lib/rally/offRoadRecovery';
 import {
   createInitialCarState,
@@ -867,14 +868,7 @@ export default function RallyViewport({
         (playerHeadlights.headlightConeR.material as THREE.MeshBasicMaterial).opacity = beamAlpha * 0.14;
 
         const desiredMode = cameraModeRef.current;
-        const targetView =
-          desiredMode === 'chase'
-            ? 1
-            : desiredMode === 'elevated'
-              ? 0
-              : mistFactor > 0.45
-                ? 1
-                : 0;
+        const targetView = getCameraViewTarget(desiredMode, mistFactor);
         cameraViewBlend = THREE.MathUtils.damp(cameraViewBlend, targetView, 2.2, dt);
 
         const curSample = track.samples[Math.min(track.samples.length - 1, Math.max(0, carState.trackHintIdx))];
