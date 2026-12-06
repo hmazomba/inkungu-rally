@@ -212,9 +212,9 @@ export const PACE_NOTES: PaceNote[] = [
   },
   {
     id: 'pn_plateau_hairpin',
-    direction: 'hairpin-left',
+    direction: 'hairpin-right',
     severity: 2,
-    callText: 'Hairpin Left Across the Ridge',
+    callText: 'Hairpin Right Across the Ridge',
     subText: 'Misty plateau shelf · stay wide on loose stone',
     triggerDist: 2500,
   },
@@ -228,9 +228,9 @@ export const PACE_NOTES: PaceNote[] = [
   },
   {
     id: 'pn_plateau_saddle',
-    direction: 'right',
+    direction: 'left',
     severity: 3,
-    callText: '3 Right Into the Saddle',
+    callText: '3 Left Into the Saddle',
     subText: 'Exposed ridge line · loose stone outside',
     triggerDist: 3850,
   },

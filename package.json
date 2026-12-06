@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "test:gameplay": "node --test tests/gameplay.test.mjs tests/objective-defects.test.mjs tests/ford-water.test.mjs tests/wheel-grounding.test.mjs",
+    "test:gameplay": "node --test tests/gameplay.test.mjs tests/objective-defects.test.mjs tests/ford-water.test.mjs tests/wheel-grounding.test.mjs tests/plateau-route-cues.test.mjs",
     "test:audit": "node --test tests/rally-audit.test.mjs",
     "audit:rally": "node scripts/rally-audit.mjs",
     "clean": "next clean"

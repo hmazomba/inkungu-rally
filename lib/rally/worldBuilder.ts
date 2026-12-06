@@ -35,6 +35,64 @@ export interface WorldHandles {
   dispose: () => void;
 }
 
+export interface PlateauRouteCue {
+  distanceM: number;
+  x: number;
+  z: number;
+  groundY: number;
+  outsideSign: -1 | 1;
+  turnSign: -1 | 1;
+}
+
+const PLATEAU_CUE_BANDS: readonly (readonly [number, number])[] = [
+  [2200, 2950],
+  [2950, 3700],
+  [3700, 4450],
+  [4450, STAGE_TOTAL_METERS],
+];
+
+const PLATEAU_CUE_OFFSET_M = 3.2;
+export const PLATEAU_ROUTE_CUE_CLEARANCE_RADIUS_M = 0.72;
+
+/** One geometry-selected, outside-bend cue in each quarter of the upper plateau. */
+export function buildPlateauRouteCues(track: RallyTrack): PlateauRouteCue[] {
+  const cues: PlateauRouteCue[] = [];
+  for (const [startM, endM] of PLATEAU_CUE_BANDS) {
+    let best: { distanceM: number; curvature: number; turn: number } | undefined;
+    for (let distanceM = startM + 8; distanceM < endM - 8; distanceM += 4) {
+      const sample = track.getSampleAtDistance(distanceM);
+      if (sample.zone !== 'plateau') continue;
+
+      const before = track.getSampleAtDistance(distanceM - 12).tangent;
+      const after = track.getSampleAtDistance(distanceM + 12).tangent;
+      const turn = before.x * after.z - before.z * after.x;
+      if (Math.abs(turn) < 0.08) continue;
+      if (!best || sample.curvature > best.curvature) {
+        best = { distanceM, curvature: sample.curvature, turn };
+      }
+    }
+    if (!best) continue;
+
+    const sample = track.getSampleAtDistance(best.distanceM);
+    const turnSign: -1 | 1 = best.turn > 0 ? 1 : -1;
+    const outsideSign: -1 | 1 = turnSign > 0 ? -1 : 1;
+    const offset = sample.width * 0.5 + PLATEAU_CUE_OFFSET_M;
+    const x = sample.position.x + sample.right.x * outsideSign * offset;
+    const z = sample.position.z + sample.right.z * outsideSign * offset;
+    if (!track.isRoadsidePositionClear(x, z, PLATEAU_ROUTE_CUE_CLEARANCE_RADIUS_M, 0.75)) continue;
+
+    cues.push({
+      distanceM: best.distanceM,
+      x,
+      z,
+      groundY: track.getTerrainHeight(x, z).height,
+      outsideSign,
+      turnSign,
+    });
+  }
+  return cues;
+}
+
 // World-space variation keeps the long road and repeated rock meshes from tiling visibly.
 function applySurfaceDetail(material: THREE.MeshStandardMaterial, scale: number, strength: number) {
   material.onBeforeCompile = (shader) => {
@@ -1566,6 +1624,32 @@ export function buildRallyWorld(
     root.add(signGroup);
     barriers.register(dist, signGroup.position, s.right.clone().negate(), signGroup, 1.2);
   }
+
+  // Fixed track geometry selects one outside-turn chevron in each plateau band.
+  // These are visual-only route cues: they are deliberately absent from the
+  // destructible barrier system and solid scenery colliders.
+  const plateauRouteCueGroup = new THREE.Group();
+  plateauRouteCueGroup.name = 'PlateauRouteCues';
+  const plateauRouteCues = buildPlateauRouteCues(track);
+  for (const cue of plateauRouteCues) {
+    const sample = track.getSampleAtDistance(cue.distanceM);
+    const signGroup = new THREE.Group();
+    signGroup.name = `PlateauRouteCue-${Math.round(cue.distanceM)}`;
+    signGroup.userData.plateauRouteCue = { ...cue };
+    signGroup.position.set(cue.x, cue.groundY, cue.z);
+    signGroup.rotation.y = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+
+    const post = new THREE.Mesh(railPostGeo, nature.deadWood);
+    post.scale.set(0.9, 1.8, 0.9);
+    signGroup.add(post);
+
+    const board = new THREE.Mesh(chevronGeo, chevronMat);
+    board.position.y = 1.45;
+    board.scale.set(cue.turnSign, 0.82, 1);
+    signGroup.add(board);
+    plateauRouteCueGroup.add(signGroup);
+  }
+  root.add(plateauRouteCueGroup);
 
   // 7. VOLUMETRIC INKUNGU MIST BANKS & GOLDEN SUNBEAM SHAFTS
   const mistCenters: number[] = [];
