@@ -17,7 +17,7 @@ import { buildRallyWorld } from '@/lib/rally/worldBuilder';
 import { SkidAndParticleSystem } from '@/lib/rally/skidAndParticles';
 import { createRadialBlurPass, SpeedRibbonTrail } from '@/lib/rally/speedFx';
 import { getSpeedFeedbackIntensity, SPEED_FEEDBACK } from '@/lib/rally/speedFeedback';
-import { getCameraViewTarget } from '@/lib/rally/cameraModes';
+import { getCameraViewTarget, isHoodCameraMode } from '@/lib/rally/cameraModes';
 import { NearestTrackPoint, OffRoadHudState, OffRoadRecoverySystem } from '@/lib/rally/offRoadRecovery';
 import {
   createInitialCarState,
@@ -868,6 +868,7 @@ export default function RallyViewport({
         (playerHeadlights.headlightConeR.material as THREE.MeshBasicMaterial).opacity = beamAlpha * 0.14;
 
         const desiredMode = cameraModeRef.current;
+        const hoodMode = isHoodCameraMode(desiredMode);
         const targetView = getCameraViewTarget(desiredMode, mistFactor);
         cameraViewBlend = THREE.MathUtils.damp(cameraViewBlend, targetView, 2.2, dt);
 
@@ -927,12 +928,23 @@ export default function RallyViewport({
         _camCurrentLook.z = THREE.MathUtils.damp(_camCurrentLook.z, _camLookGoal.z, camLookDamp, dt);
 
         const shakeAmt = carState.impactShake * 0.22;
-        camera.position.set(
-          _camCurrentPos.x + (Math.random() - 0.5) * shakeAmt,
-          _camCurrentPos.y + (Math.random() - 0.5) * shakeAmt,
-          _camCurrentPos.z + (Math.random() - 0.5) * shakeAmt
-        );
-        camera.lookAt(_camCurrentLook);
+        if (hoodMode && activePlayerRig) {
+          // The anchor is parented under bodyPivot and root, inheriting steering
+          // orientation, suspension pitch/roll, and recovery transforms.
+          activePlayerRig.root.updateMatrixWorld(true);
+          activePlayerRig.hoodAnchor.getWorldPosition(camera.position);
+          activePlayerRig.hoodAnchor.getWorldDirection(_fwdDir).negate();
+          const hoodLookTarget = camera.position.clone().addScaledVector(_fwdDir, 16);
+          hoodLookTarget.y -= 1.6;
+          camera.lookAt(hoodLookTarget);
+        } else {
+          camera.position.set(
+            _camCurrentPos.x + (Math.random() - 0.5) * shakeAmt,
+            _camCurrentPos.y + (Math.random() - 0.5) * shakeAmt,
+            _camCurrentPos.z + (Math.random() - 0.5) * shakeAmt
+          );
+          camera.lookAt(_camCurrentLook);
+        }
 
         const targetFov = THREE.MathUtils.lerp(SPEED_FEEDBACK.baseFov, SPEED_FEEDBACK.maxFov, speedIntensity);
         if (Math.abs(camera.fov - targetFov) > 0.02) {
@@ -999,7 +1011,7 @@ export default function RallyViewport({
             gymkhanaComplete: gymProgress >= 1,
             fogDensity: fog.density,
             cameraMode: desiredMode,
-            activeCameraView: cameraViewBlend > 0.5 ? 'chase' : 'elevated',
+            activeCameraView: hoodMode ? 'hood' : cameraViewBlend > 0.5 ? 'chase' : 'elevated',
             paceNote: activeNote,
             rivalGapM: Math.round(carState.distanceM - rivalState.distanceM),
             offTrackWarning: offRoadHudState.isOffRoad,

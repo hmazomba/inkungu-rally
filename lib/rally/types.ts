@@ -4,7 +4,7 @@ export type StageZone = 'drift' | 'switchbacks' | 'sawmill' | 'forest' | 'platea
 
 export type SurfaceType = 'dry_clay' | 'water_drift' | 'pine_needles' | 'mossy_stone';
 
-export type CameraMode = 'auto' | 'elevated' | 'chase';
+export type CameraMode = 'auto' | 'elevated' | 'chase' | 'hood';
 
 export type VehicleId = 'brz' | 'alfa155' | 'hoonicorn';
 
@@ -138,7 +138,7 @@ export interface TelemetrySnapshot {
   gymkhanaComplete: boolean;
   fogDensity: number;
   cameraMode: CameraMode;
-  activeCameraView: 'elevated' | 'chase';
+  activeCameraView: 'elevated' | 'chase' | 'hood';
   paceNote: PaceNote;
   rivalGapM: number;
   offTrackWarning: boolean;

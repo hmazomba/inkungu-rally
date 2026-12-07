@@ -17,12 +17,12 @@ const compile = spawnSync(process.execPath, [
   '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--strict',
 ], { cwd: root, encoding: 'utf8' });
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);
-const { CAMERA_MODE_ORDER, getCameraModeLabel, getCameraViewTarget, getNextCameraMode } =
+const { CAMERA_MODE_ORDER, getCameraModeLabel, getCameraViewTarget, getHoodAnchorOffset, getNextCameraMode } =
   require(path.join(buildDir, 'cameraModes.js'));
 after(() => rmSync(buildDir, { recursive: true, force: true }));
 
 test('camera modes cycle once in order and wrap to auto', () => {
-  assert.deepEqual(CAMERA_MODE_ORDER, ['auto', 'elevated', 'chase']);
+  assert.deepEqual(CAMERA_MODE_ORDER, ['auto', 'elevated', 'chase', 'hood']);
   assert.equal(new Set(CAMERA_MODE_ORDER).size, CAMERA_MODE_ORDER.length);
 
   const visited = [CAMERA_MODE_ORDER[0]];
@@ -32,11 +32,11 @@ test('camera modes cycle once in order and wrap to auto', () => {
     visited.push(mode);
   }
 
-  assert.deepEqual(visited, ['auto', 'elevated', 'chase', 'auto']);
+  assert.deepEqual(visited, ['auto', 'elevated', 'chase', 'hood', 'auto']);
 });
 
 test('mode label tracks the selected mode, including Auto', () => {
-  assert.deepEqual(CAMERA_MODE_ORDER.map(getCameraModeLabel), ['Auto', 'Elevated', 'Chase']);
+  assert.deepEqual(CAMERA_MODE_ORDER.map(getCameraModeLabel), ['Auto', 'Elevated', 'Chase', 'Hood']);
 });
 
 test('camera framing targets preserve Auto, Elevated and Chase behavior', () => {
@@ -46,6 +46,21 @@ test('camera framing targets preserve Auto, Elevated and Chase behavior', () => 
   assert.equal(getCameraViewTarget('elevated', 1), 0);
   assert.equal(getCameraViewTarget('chase', 0), 1);
   assert.equal(getCameraViewTarget('chase', 1), 1);
+});
+
+test('hood camera anchor clears the body and advances toward the road for each car scale', () => {
+  const cars = [
+    { length: 4.25, height: 1.45 }, // BRZ
+    { length: 4.45, height: 1.55 }, // Alfa 155
+    { length: 4.55, height: 1.8 }, // Hoonicorn
+  ];
+
+  for (const { length, height } of cars) {
+    const bounds = { minY: 0, maxY: height, minZ: -length / 2, maxZ: length / 2 };
+    const offset = getHoodAnchorOffset(bounds, 1);
+    assert.ok(offset.y > height * 0.75, `camera should clear the body at height ${height}`);
+    assert.ok(offset.z < -length * 0.3, `camera should sit over the front third at length ${length}`);
+  }
 });
 
 test('C and the on-screen control both invoke the shared camera cycle and display its selection', () => {
@@ -59,4 +74,16 @@ test('C and the on-screen control both invoke the shared camera cycle and displa
   assert.match(hud, /onClick=\{onCycleCamera\}/);
   assert.match(hud, /getCameraModeLabel\(telemetry\.cameraMode\)/);
   assert.doesNotMatch(hud, /telemetry\.activeCameraView/);
+  assert.match(viewport, /activeCameraView: hoodMode \? 'hood'/);
+});
+
+test('selected vehicle hood anchor is model-specific and follows the bodyshell attitude', () => {
+  const vehicles = readFileSync(path.join(root, 'lib', 'rally', 'vehicles.ts'), 'utf8');
+  const viewport = readFileSync(path.join(root, 'components', 'RallyViewport.tsx'), 'utf8');
+
+  assert.match(vehicles, /getHoodAnchorOffset\(\{[\s\S]*?minY: box\.min\.y[\s\S]*?maxY: box\.max\.y[\s\S]*?minZ: box\.min\.z[\s\S]*?maxZ: box\.max\.z[\s\S]*?\}, scaleFactor\)/);
+  assert.match(vehicles, /hoodAnchor: THREE\.Object3D/);
+  assert.match(viewport, /activePlayerRig\.hoodAnchor\.getWorldPosition\(camera\.position\)/);
+  assert.match(viewport, /activePlayerRig\.root\.updateMatrixWorld\(true\)/);
+  assert.match(viewport, /isHoodCameraMode\(desiredMode\)/);
 });
