@@ -17,7 +17,7 @@ const compile = spawnSync(process.execPath, [
   '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--strict',
 ], { cwd: root, encoding: 'utf8' });
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);
-const { CAMERA_MODE_ORDER, getCameraModeLabel, getCameraViewTarget, getNextCameraMode } =
+const { CAMERA_MODE_ORDER, getCameraModeLabel, getCameraViewTarget, getHoodAnchorOffset, getNextCameraMode } =
   require(path.join(buildDir, 'cameraModes.js'));
 after(() => rmSync(buildDir, { recursive: true, force: true }));
 
@@ -48,6 +48,21 @@ test('camera framing targets preserve Auto, Elevated and Chase behavior', () => 
   assert.equal(getCameraViewTarget('chase', 1), 1);
 });
 
+test('hood camera anchor clears the body and advances toward the road for each car scale', () => {
+  const cars = [
+    { length: 4.25, height: 1.45 }, // BRZ
+    { length: 4.45, height: 1.55 }, // Alfa 155
+    { length: 4.55, height: 1.8 }, // Hoonicorn
+  ];
+
+  for (const { length, height } of cars) {
+    const bounds = { minY: 0, maxY: height, minZ: -length / 2, maxZ: length / 2 };
+    const offset = getHoodAnchorOffset(bounds, 1);
+    assert.ok(offset.y > height * 0.75, `camera should clear the body at height ${height}`);
+    assert.ok(offset.z < -length * 0.3, `camera should sit over the front third at length ${length}`);
+  }
+});
+
 test('C and the on-screen control both invoke the shared camera cycle and display its selection', () => {
   const gameShell = readFileSync(path.join(root, 'components', 'GameShell.tsx'), 'utf8');
   const viewport = readFileSync(path.join(root, 'components', 'RallyViewport.tsx'), 'utf8');
@@ -66,7 +81,7 @@ test('selected vehicle hood anchor is model-specific and follows the bodyshell a
   const vehicles = readFileSync(path.join(root, 'lib', 'rally', 'vehicles.ts'), 'utf8');
   const viewport = readFileSync(path.join(root, 'components', 'RallyViewport.tsx'), 'utf8');
 
-  assert.match(vehicles, /hoodAnchor\.position\.set\([\s\S]*?box\.max\.y \* 0\.52 - box\.min\.y\) \* scaleFactor[\s\S]*?box\.min\.z \+ size\.z \* 0\.24 - center\.z\) \* scaleFactor/);
+  assert.match(vehicles, /getHoodAnchorOffset\(\{[\s\S]*?minY: box\.min\.y[\s\S]*?maxY: box\.max\.y[\s\S]*?minZ: box\.min\.z[\s\S]*?maxZ: box\.max\.z[\s\S]*?\}, scaleFactor\)/);
   assert.match(vehicles, /hoodAnchor: THREE\.Object3D/);
   assert.match(viewport, /activePlayerRig\.hoodAnchor\.getWorldPosition\(camera\.position\)/);
   assert.match(viewport, /activePlayerRig\.root\.updateMatrixWorld\(true\)/);

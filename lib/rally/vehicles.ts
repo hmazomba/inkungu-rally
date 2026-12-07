@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { SharedCarMaterials } from './materials';
 import { CAR_SPECS, VEHICLE_CATALOG, VehicleId } from './types';
+import { getHoodAnchorOffset } from './cameraModes';
 
 export interface RiggedRallyVehicle {
   id: string;
@@ -229,11 +230,13 @@ export async function loadGlbRallyVehicle(
   const hoodAnchor = new THREE.Object3D();
   // The imported, uniformly scaled bounds are per-car, so this point stays just
   // above the hood on each model instead of assuming one shared vehicle size.
-  hoodAnchor.position.set(
-    0,
-    Math.max(0.48, (box.max.y * 0.52 - box.min.y) * scaleFactor),
-    (box.min.z + size.z * 0.24 - center.z) * scaleFactor
-  );
+  const hoodOffset = getHoodAnchorOffset({
+    minY: box.min.y,
+    maxY: box.max.y,
+    minZ: box.min.z,
+    maxZ: box.max.z,
+  }, scaleFactor);
+  hoodAnchor.position.set(0, hoodOffset.y, hoodOffset.z);
   bodyPivot.add(hoodAnchor);
   root.updateMatrixWorld(true);
 

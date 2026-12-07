@@ -934,7 +934,9 @@ export default function RallyViewport({
           activePlayerRig.root.updateMatrixWorld(true);
           activePlayerRig.hoodAnchor.getWorldPosition(camera.position);
           activePlayerRig.hoodAnchor.getWorldDirection(_fwdDir).negate();
-          camera.lookAt(camera.position.clone().addScaledVector(_fwdDir, 12));
+          const hoodLookTarget = camera.position.clone().addScaledVector(_fwdDir, 16);
+          hoodLookTarget.y -= 1.6;
+          camera.lookAt(hoodLookTarget);
         } else {
           camera.position.set(
             _camCurrentPos.x + (Math.random() - 0.5) * shakeAmt,
