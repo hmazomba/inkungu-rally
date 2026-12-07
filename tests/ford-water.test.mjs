@@ -18,10 +18,12 @@ const compile = spawnSync(process.execPath, [require.resolve('typescript/bin/tsc
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);
 const THREE = require('three');
 const { RallyTrack } = require(path.join(build, 'trackSpline.js'));
-const { FORD, WheelWaterEmitter } = require(path.join(build, 'water.js'));
+const { FORD, WheelWaterEmitter, fordDampWeight, waterAlphaFor, waterDepthNorm, waterFoamMask } =
+  require(path.join(build, 'water.js'));
 const { CAR_SPECS } = require(path.join(build, 'types.js'));
 const { buildRallyWorld } = require(path.join(build, 'worldBuilder.js'));
-const { SkidAndParticleSystem } = require(path.join(build, 'skidAndParticles.js'));
+const { SkidAndParticleSystem, DryWheelDustEmitter, dryDustPuffShape, DRY_WHEEL_GROUND_TOLERANCE_M } =
+  require(path.join(build, 'skidAndParticles.js'));
 const { createInitialCarState, createInitialRivalState, stepCarPhysics120Hz, stepRivalAI, FIXED_DT } =
   require(path.join(build, 'physics.js'));
 const metrics = { traversals: [], emission: [] };
@@ -55,6 +57,8 @@ test('river triangles face up, remain FrontSide, and match the local depth footp
     const p = water.geometry.getAttribute('position');
     const n = water.geometry.getAttribute('normal');
     const c = water.geometry.getAttribute('color');
+    const masks = water.geometry.getAttribute('aWaterData');
+    assert.ok(masks, 'depth/coverage/foam masks are shipped as independent channels');
     const indices = water.geometry.index;
     for (let i = 0; i < indices.count; i += 3) {
       const a = new THREE.Vector3().fromBufferAttribute(p, indices.getX(i));
@@ -63,13 +67,34 @@ test('river triangles face up, remain FrontSide, and match the local depth footp
       assert.ok(b.sub(a).cross(d.sub(a)).y > 0);
     }
     let visible = 0;
+    let shallowCentre = false, deepOpenWater = false, shorelineFoam = false, deepBeyondCoverage = false;
     for (let i = 0; i < p.count; i++) {
       assert.ok(n.getY(i) > 0.999);
       const local = track.getLocalWater(p.getX(i), p.getZ(i));
-      const expected = local.coverage * THREE.MathUtils.lerp(0.36, 0.76, Math.min(local.depth, 1));
-      assert.ok(Math.abs(c.getW(i) - expected) < 0.00003);
+      const expected = waterAlphaFor(local.rawDepth, local.coverage);
+      assert.ok(Math.abs(c.getW(i) - expected) < 0.00003,
+        `alpha from depth+coverage at vertex ${i}: ${c.getW(i)} vs ${expected}`);
+      // Mask channels are float32 vertex data resampled at rounded positions, so
+      // steep coverage/foam edges allow float-storage tolerance beyond alpha's.
+      assert.ok(Math.abs(masks.getX(i) - waterDepthNorm(local.rawDepth)) < 0.0002);
+      assert.ok(Math.abs(masks.getY(i) - local.coverage) < 0.0002);
+      assert.ok(Math.abs(masks.getZ(i) - waterFoamMask(local.rawDepth, local.coverage)) < 0.0002,
+        `foam mask independent of alpha at vertex ${i}`);
       if (c.getW(i) > 0.01) visible++;
+      if (local.coverage > 0.95 && local.rawDepth > 0.1 && local.rawDepth < 0.25 && masks.getZ(i) < 0.1) shallowCentre = true;
+      if (masks.getX(i) > 0.7 && masks.getZ(i) < 0.1) deepOpenWater = true;
+      if (masks.getZ(i) > 0.35 && local.rawDepth < 0.1) shorelineFoam = true;
+      if (masks.getX(i) > 0.4 && masks.getY(i) < 0.2) deepBeyondCoverage = true;
     }
+    assert.ok(shallowCentre, 'shallow ford centre: full coverage, low foam');
+    assert.ok(deepOpenWater, 'deep channel: high depth norm without foam');
+    assert.ok(shorelineFoam, 'shoreline: foam where the bed meets the surface');
+    assert.ok(deepBeyondCoverage, 'depth mask is not gated by coverage');
+    // The bed must stay readable in the shallows: opacity there is far below deep water.
+    assert.ok(waterAlphaFor(FORD.waterDepthM, 1) < 0.45, 'shallow ford alpha leaves the bed visible');
+    assert.ok(waterAlphaFor(FORD.riverDepthM, 1) > 0.55, 'deep channel alpha reads as open water');
+    assert.equal(waterAlphaFor(FORD.riverDepthM, 0), 0, 'no coverage, no surface, at any depth');
+    assert.equal(waterFoamMask(FORD.riverDepthM, 1), 0, 'no foam in open channel');
     assert.ok(visible > 200);
     const center = track.getSampleAtDistance(FORD.distanceM).position;
     const hits = new THREE.Raycaster(center.clone().setY(5), new THREE.Vector3(0, -1, 0)).intersectObject(water);
@@ -101,7 +126,36 @@ test('shallow profile has no slab step, dry approaches or exits do not get water
     assert.ok(Math.abs(waterAt(178).depth - FORD.waterDepthM) < 1e-5);
     for (const d of [140, 156, 160, 196, 200, 215]) assert.equal(waterAt(d).coverage, 0, `dry road at ${d}`);
     assert.equal(track.getLocalWater(10000, 10000).coverage, 0);
-    metrics.profile = { maxStepPer10cmM: maxStep, centerDepthM: waterAt(178).depth };
+    // Damp approaches: wet-looking road beyond the coverage edge, aligned with
+    // the shoreline, and a superset of coverage everywhere along the centreline.
+    assert.equal(waterAt(178).damp, 1);
+    assert.ok(waterAt(158).damp > 0.3 && waterAt(158).coverage === 0, `damp approach at 158 (damp ${waterAt(158).damp})`);
+    assert.ok(waterAt(198).damp > 0.3 && waterAt(198).coverage === 0, `damp exit at 198 (damp ${waterAt(198).damp})`);
+    assert.equal(waterAt(140).damp, 0);
+    assert.equal(waterAt(216).damp, 0);
+    assert.ok(Math.abs(fordDampWeight(178) - 1) < 1e-9);
+    assert.ok(fordDampWeight(158) > fordDampWeight(150) && fordDampWeight(150) === 0, 'damp fades outward');
+    assert.ok(fordDampWeight(198) > fordDampWeight(206) && fordDampWeight(206) === 0, 'damp fades outward');
+    for (let d = 140; d <= 216; d += 1) {
+      const w = waterAt(d);
+      assert.ok(w.damp + 1e-9 >= w.coverage, `damp is a coverage superset at ${d}`);
+      if (w.coverage > 0.03) assert.ok(w.damp > 0.95, `aligned shoreline damp at ${d} (damp ${w.damp}, cov ${w.coverage})`);
+    }
+    // Concrete bed structure: panel seams sit on the wearing surface, facing up.
+    const seams = scene.world.root.getObjectByName('ford-panel-seams');
+    assert.ok(seams, 'panel seams exist on the ford bed');
+    const sp = seams.geometry.getAttribute('position');
+    const sn = seams.geometry.getAttribute('normal');
+    const si = seams.geometry.index;
+    assert.ok(sp.count > 100);
+    for (let i = 0; i < si.count; i += 3) {
+      const a = new THREE.Vector3().fromBufferAttribute(sp, si.getX(i));
+      const b = new THREE.Vector3().fromBufferAttribute(sp, si.getX(i + 1));
+      const d = new THREE.Vector3().fromBufferAttribute(sp, si.getX(i + 2));
+      assert.ok(b.sub(a).cross(d.sub(a)).y > 0, 'seam triangles face up');
+    }
+    for (let i = 0; i < sp.count; i++) assert.ok(sn.getY(i) > 0.9);
+    metrics.profile = { maxStepPer10cmM: maxStep, centerDepthM: waterAt(178).depth, dampAt158: waterAt(158).damp, dampAt198: waterAt(198).damp };
   } finally { scene.dispose(); }
 });
 
@@ -259,4 +313,134 @@ test('dry concrete ramps do not throw clay puffs or gravel', () => {
     const timing = fx.group.children.find((node) => node.isPoints).geometry.getAttribute('aTiming');
     assert.ok(Array.from(timing.array).every((v) => v === 0));
   } finally { fx.dispose(); texture.dispose(); }
+});
+
+test('dry dust budgets stay balanced between rear wheels at sparse rates and every cadence', () => {
+  const run = (hz, seconds, rate, center) => {
+    const emitter = new DryWheelDustEmitter();
+    const counts = [0, 0, 0];
+    for (let i = 0; i < Math.round(hz * seconds); i++) {
+      for (const source of emitter.update(1 / hz, true, true, rate, center)) counts[source]++;
+    }
+    return counts;
+  };
+  for (const center of [false, true]) {
+    for (const rate of [6, 30, 90]) {
+      const [left, right, wake] = run(60, 5, rate, center);
+      assert.ok(Math.abs(left - right) <= 1, `sparse balance rate=${rate} center=${center}: L=${left} R=${right}`);
+      assert.ok(left > 0 && right > 0, `both rear wheels emit at rate=${rate}`);
+      if (center) assert.ok(wake > 0 && wake <= left, `centre wake is a minority share: ${wake} vs L=${left}`);
+      else assert.equal(wake, 0);
+    }
+  }
+  // Elapsed-time budgets: the same emission total at 30/60/120Hz render cadences.
+  for (const rate of [10, 45]) {
+    const perWheel = [30, 60, 120].map((hz) => run(hz, 4, rate, false).slice(0, 2));
+    for (const wheel of [0, 1]) {
+      const counts = perWheel.map((c) => c[wheel]);
+      assert.ok(Math.max(...counts) - Math.min(...counts) <= 1, `cadence-independent wheel ${wheel} at rate ${rate}: ${counts}`);
+    }
+  }
+  // An invalid wheel cannot bank emission: nothing bursts on the first valid frame.
+  const emitter = new DryWheelDustEmitter();
+  for (let i = 0; i < 120; i++) {
+    assert.deepEqual(emitter.update(1 / 60, false, false, 90, true), []);
+  }
+  assert.deepEqual(emitter.update(1 / 60, true, true, 90, true), [], 'no banked burst when contact becomes valid');
+  let later = 0;
+  for (let i = 0; i < 120; i++) later += emitter.update(1 / 60, true, true, 90, true).length;
+  assert.ok(later > 0, 'emission resumes once contact is valid');
+  // One valid wheel emits alone at its own rate; the other stays silent.
+  const single = new DryWheelDustEmitter();
+  const singleCounts = [0, 0, 0];
+  for (let i = 0; i < 300; i++) for (const s of single.update(1 / 60, true, false, 30, true)) singleCounts[s]++;
+  assert.ok(singleCounts[0] > 20 && singleCounts[1] === 0 && singleCounts[2] === 0,
+    `single-wheel emission: ${singleCounts}`);
+  // Reset clears any partial budget.
+  const resettable = new DryWheelDustEmitter();
+  resettable.update(1 / 60, true, true, 30, false);
+  resettable.reset();
+  assert.deepEqual(resettable.update(1 / 60, true, true, 30, false), [], 'reset rearms without banking');
+});
+
+test('dry dust requires valid grounded dry-wheel contact and stays tuned down', () => {
+  const track = new RallyTrack();
+  const texture = new THREE.Texture();
+  const drySample = track.getSampleAtDistance(70);
+  const rearL = drySample.position.clone().addScaledVector(drySample.right, -0.78); rearL.y += FORD.roadOffsetM;
+  const rearR = drySample.position.clone().addScaledVector(drySample.right, 0.78); rearR.y += FORD.roadOffsetM;
+  // The parked audit pose at 70m differs from physics ground by slope only.
+  assert.ok(Math.abs(rearL.y - track.getGroundYAt(rearL.x, rearL.z)) < DRY_WHEEL_GROUND_TOLERANCE_M);
+  assert.ok(Math.abs(rearR.y - track.getGroundYAt(rearR.x, rearR.z)) < DRY_WHEEL_GROUND_TOLERANCE_M);
+  const clay = new THREE.Color(0xf5cba3);
+  const puffSlots = (fx) => {
+    const points = fx.group.children.find((node) => node.isPoints);
+    const geo = points.geometry;
+    const timing = geo.getAttribute('aTiming');
+    const position = geo.getAttribute('position');
+    const color = geo.getAttribute('aColor');
+    const shape = geo.getAttribute('aShape');
+    const slots = [];
+    for (let i = 0; i < timing.count; i++) {
+      if (timing.getY(i) > 0) slots.push({
+        x: position.getX(i), z: position.getZ(i),
+        dry: Math.abs(color.getX(i) - clay.r) < 0.02 && Math.abs(color.getY(i) - clay.g) < 0.02 && Math.abs(color.getZ(i) - clay.b) < 0.02,
+        endSize: shape.getY(i), peakAlpha: shape.getZ(i),
+      });
+    }
+    return slots;
+  };
+  const runFx = (left, right, grounded, speed, seconds = 2) => {
+    const fx = new SkidAndParticleSystem(texture);
+    try {
+      const frames = Math.round(seconds * 60);
+      for (let i = 0; i < frames; i++) fx.emitWheelEffects(left, right, drySample.right, speed, 0,
+        'dry_clay', false, left, right, 1 / 60, { track, grounded, ripple() {} });
+      fx.update(1 / 60);
+      return puffSlots(fx);
+    } finally { fx.dispose(); }
+  };
+  // Both wheels valid on dry clay: dry puffs from both sides, tuned below the old wall.
+  const both = runFx(rearL, rearR, true, 24);
+  const dryBoth = both.filter((s) => s.dry);
+  assert.ok(dryBoth.length > 40, `dry dust emits on valid contact (${dryBoth.length})`);
+  const near = (slots, wheel) => slots.filter((s) => Math.hypot(s.x - wheel.x, s.z - wheel.z) < 0.75).length;
+  assert.ok(near(dryBoth, rearL) > 10, `left rear wheel throws dust (${near(dryBoth, rearL)})`);
+  assert.ok(near(dryBoth, rearR) > 10, `right rear wheel throws dust (${near(dryBoth, rearR)})`);
+  for (const s of dryBoth) {
+    assert.ok(s.endSize <= dryDustPuffShape(1.65, false).endSize * 1.15 + 0.05, `puff end size tuned: ${s.endSize}`);
+    assert.ok(s.peakAlpha <= 0.4, `puff opacity tuned: ${s.peakAlpha}`);
+  }
+  // One lifted wheel: only the grounded wheel throws dry dust.
+  const lifted = rearL.clone(); lifted.y += 0.6;
+  const oneSide = runFx(lifted, rearR, true, 24).filter((s) => s.dry);
+  assert.ok(oneSide.length > 10, 'grounded wheel still emits');
+  assert.ok(oneSide.every((s) => Math.hypot(s.x - rearR.x, s.z - rearR.z) < 1.1),
+    'no dry dust from the lifted wheel');
+  // Both lifted, whole car airborne and stationary cases: no dry dust at all.
+  const liftedR = rearR.clone(); liftedR.y += 0.6;
+  assert.equal(runFx(lifted, liftedR, true, 24).filter((s) => s.dry).length, 0, 'lifted wheels emit nothing');
+  assert.equal(runFx(rearL, rearR, false, 24).filter((s) => s.dry).length, 0, 'airborne car emit nothing');
+  assert.equal(runFx(rearL, rearR, true, 0).filter((s) => s.dry).length, 0, 'stationary car emit nothing');
+  // Wet ford centre: no dry dust, but the water-contact spray is preserved.
+  const wetSample = track.getSampleAtDistance(178);
+  const wetL = wetSample.position.clone().addScaledVector(wetSample.right, -0.78); wetL.y += FORD.roadOffsetM;
+  const wetR = wetSample.position.clone().addScaledVector(wetSample.right, 0.78); wetR.y += FORD.roadOffsetM;
+  const fx = new SkidAndParticleSystem(texture);
+  try {
+    for (let i = 0; i < 120; i++) fx.emitWheelEffects(wetL, wetR, wetSample.right, 24, 0,
+      'water_drift', false, wetL, wetR, 1 / 60, { track, grounded: true, ripple() {} });
+    const wetSlots = puffSlots(fx);
+    assert.equal(wetSlots.filter((s) => s.dry).length, 0, 'wet wheels throw no dry dust');
+    assert.ok(wetSlots.length > 20, `water spray preserved in the ford (${wetSlots.length} puffs)`);
+    // Reset clears dry budgets: the first frame after reset emits nothing at this rate.
+    fx.reset();
+    fx.emitWheelEffects(rearL, rearR, drySample.right, 24, 0, 'dry_clay', false, rearL, rearR, 1 / 60,
+      { track, grounded: true, ripple() {} });
+    assert.equal(puffSlots(fx).filter((s) => s.dry).length, 0, 'no banked dry puff survives reset');
+  } finally { fx.dispose(); texture.dispose(); }
+  const tuned = dryDustPuffShape(1.65, false);
+  assert.ok(tuned.endSize <= 2.2 && tuned.startSize <= 0.8 && tuned.peakAlpha <= 0.4 && tuned.life <= 0.8,
+    `max-intensity puff stays compact: ${JSON.stringify(tuned)}`);
+  metrics.dust = { dryPuffsAt70m: dryBoth.length, maxTunedEndSize: tuned.endSize, maxTunedAlpha: tuned.peakAlpha };
 });

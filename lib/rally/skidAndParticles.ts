@@ -8,6 +8,64 @@ const MAX_PARTICLES = 480;
 const MAX_GRAVEL_CHIPS = 240;
 const SKID_FADE_SECONDS = 14;
 
+/** A rear wheel only counts as touching dry ground within this distance of it. */
+export const DRY_WHEEL_GROUND_TOLERANCE_M = 0.25;
+
+/**
+ * Tuned dry-dust puff size/opacity. The previous wake grew to roughly four
+ * metres at high opacity and hid the car; these bounds keep a visible trail
+ * behind the tyres without covering the driving feedback around them.
+ */
+export function dryDustPuffShape(intensity: number, useSmoke: boolean) {
+  if (useSmoke) {
+    return { startSize: 0.55 + intensity * 0.15, endSize: 1.7, peakAlpha: 0.34, life: 0.9 };
+  }
+  return {
+    startSize: 0.42 + intensity * 0.18,
+    endSize: 1.35 + intensity * 0.45,
+    peakAlpha: THREE.MathUtils.clamp(0.26 + intensity * 0.1, 0.26, 0.38),
+    life: 0.62 + intensity * 0.08,
+  };
+}
+
+export type DustSource = 0 | 1 | 2;
+
+/**
+ * Independent elapsed-time budgets for the left rear wheel, right rear wheel
+ * and the shared centre wake. Each source accumulates only while its own
+ * contact is valid, so sparse emission stays balanced between the rear
+ * wheels at any frame rate and an invalid wheel cannot bank puffs. (The old
+ * shared counter restarted every frame, so at one puff per frame the roll
+ * always landed on the left wheel.)
+ */
+export class DryWheelDustEmitter {
+  private budgets = [0, 0, 0];
+
+  reset() {
+    this.budgets.fill(0);
+  }
+
+  update(dt: number, leftValid: boolean, rightValid: boolean,
+    totalRatePerSecond: number, includeCenter: boolean): DustSource[] {
+    const step = THREE.MathUtils.clamp(dt, 0, 0.05);
+    const centerValid = includeCenter && leftValid && rightValid;
+    const valid = [leftValid, rightValid, centerValid];
+    const wheelsShare = centerValid ? 0.4 : 0.5;
+    const rates = [totalRatePerSecond * wheelsShare, totalRatePerSecond * wheelsShare,
+      centerValid ? totalRatePerSecond * 0.2 : 0];
+    const emitted: DustSource[] = [];
+    for (let i = 0; i < 3; i++) {
+      if (!valid[i]) { this.budgets[i] = 0; continue; }
+      this.budgets[i] += step * rates[i];
+      while (this.budgets[i] >= 1) {
+        this.budgets[i] -= 1;
+        emitted.push(i as DustSource);
+      }
+    }
+    return emitted;
+  }
+}
+
 interface GravelSlot {
   active: boolean;
   age: number;
@@ -52,7 +110,8 @@ export class SkidAndParticleSystem {
   private puffTime = 0;
   private puffDirty = false;
   private particleHead = 0;
-  private spawnAccum = 0;
+  private dustEmitter = new DryWheelDustEmitter();
+  private skidWheelValidPrev = [false, false];
   private waterEmitter = new WheelWaterEmitter();
 
   // Flying gravel / water droplet chips
@@ -248,7 +307,8 @@ export class SkidAndParticleSystem {
 
     this.puffTiming.fill(0);
     this.puffGeo.attributes.aTiming.needsUpdate = true;
-    this.spawnAccum = 0;
+    this.dustEmitter.reset();
+    this.skidWheelValidPrev = [false, false];
     this.waterEmitter.reset();
     this.particleHead = 0;
     this.puffDirty = false;
@@ -368,10 +428,16 @@ export class SkidAndParticleSystem {
     dt = 1 / 60,
     contact?: { track: RallyTrack; grounded: boolean; ripple: (x: number, z: number, strength: number) => void }
   ) {
-    if (!contact?.grounded) { this.hasPrevSkid = false; this.waterEmitter.reset(); return; }
+    if (!contact?.grounded) {
+      this.hasPrevSkid = false;
+      this.skidWheelValidPrev = [false, false];
+      this.waterEmitter.reset();
+      this.dustEmitter.reset();
+      return;
+    }
     const backX = -right.z;
     const backZ = right.x;
-    const wet = this.waterEmitter.update(contact.track, [rearL, rearR, frontL ?? rearL, frontR ?? rearR],
+    this.waterEmitter.update(contact.track, [rearL, rearR, frontL ?? rearL, frontR ?? rearR],
       contact.grounded, speedMs, dt, (wheel, sideSign, waterY, entry) => {
         const speedFrac = THREE.MathUtils.clamp(speedMs / 25, 0.12, 1);
         const outSpeed = (1.4 + Math.random()) * speedFrac;
@@ -387,33 +453,54 @@ export class SkidAndParticleSystem {
           right.z * sideSign * outSpeed + backZ * backSpeed,
           this.cWaterDroplet, 0.35 + speedFrac * 0.35, 0.3 + speedFrac * 0.2);
       }, contact.ripple);
-    if (wet || surface === 'water_drift') { this.hasPrevSkid = false; return; }
+
+    // Per-wheel contact validity for dry effects. A wheel is dry-valid only when
+    // it is actually touching its own ground, is not in local water, and is not
+    // on the dry concrete ford deck (which can take skid marks but throws no
+    // clay). Wet wheels keep their spray above; mixed contacts stay mixed.
+    const track = contact.track;
+    const wheelContact = (wheel: THREE.Vector3) => {
+      const local = track.getLocalWater(wheel.x, wheel.z);
+      const wetWheel = local.coverage > 0.03 && local.depth > 0.01;
+      const groundY = track.getGroundYAt(wheel.x, wheel.z);
+      return {
+        wetWheel,
+        touching: Math.abs(wheel.y - groundY) <= DRY_WHEEL_GROUND_TOLERANCE_M,
+        onFordDeck: track.isFordDeck(wheel.x, wheel.z),
+      };
+    };
+    const leftContact = wheelContact(rearL);
+    const rightContact = wheelContact(rearR);
+    const skidValid = [!leftContact.wetWheel && leftContact.touching,
+      !rightContact.wetWheel && rightContact.touching];
+    const dustValid = [skidValid[0] && !leftContact.onFordDeck,
+      skidValid[1] && !rightContact.onFordDeck];
 
     const moving = speedMs > 3.5;
     const speedKmh = speedMs * 3.6;
+    const rearWheels = [rearL, rearR];
+    const prevRearWheels = [this.prevRearL, this.prevRearR];
     if (moving && slipFactor > 0.22) {
-      if (this.hasPrevSkid) {
-        const dSq = this.prevRearL.distanceToSquared(rearL);
-        if (dSq > 0.16 && dSq < 16) {
-          const alpha = THREE.MathUtils.clamp(slipFactor * 0.78, 0.22, 0.8);
-          this.emitSkidQuad(this.prevRearL, rearL, right, alpha, surface);
-          this.emitSkidQuad(this.prevRearR, rearR, right, alpha, surface);
-          this.prevRearL.copy(rearL);
-          this.prevRearR.copy(rearR);
+      const alpha = THREE.MathUtils.clamp(slipFactor * 0.78, 0.22, 0.8);
+      for (let i = 0; i < 2; i++) {
+        if (skidValid[i] && this.hasPrevSkid && this.skidWheelValidPrev[i]) {
+          const dSq = prevRearWheels[i].distanceToSquared(rearWheels[i]);
+          if (dSq > 0.16 && dSq < 16) {
+            this.emitSkidQuad(prevRearWheels[i], rearWheels[i], right, alpha, surface);
+          }
         }
-      } else {
-        this.prevRearL.copy(rearL);
-        this.prevRearR.copy(rearR);
-        this.hasPrevSkid = true;
+        prevRearWheels[i].copy(rearWheels[i]);
       }
+      this.skidWheelValidPrev = skidValid;
+      this.hasPrevSkid = true;
     } else {
       this.hasPrevSkid = false;
+      this.skidWheelValidPrev = [false, false];
     }
 
-    // The dry concrete ramps can leave tire marks, but cannot throw clay dust or gravel.
-    if (contact.track.isFordDeck(rearL.x, rearL.z) && contact.track.isFordDeck(rearR.x, rearR.z)) return;
-
-    // High-visibility volumetric sun-lit dust wake (continuous rooster-tail > 32 km/h, doubled in drifts)
+    // Sun-lit dust wake behind valid dry rear wheels (continuous > 32 km/h, doubled in drifts).
+    // Each wheel has its own time budget above, so sparse emission stays balanced at any
+    // frame rate instead of favouring whichever wheel a per-frame counter landed on.
     if (speedKmh > 32 || (moving && slipFactor > 0.16)) {
       const speedNorm = THREE.MathUtils.clamp((speedKmh - 32) / 140, 0, 1.25);
       const intensity = THREE.MathUtils.clamp(speedNorm * 0.78 + slipFactor * 1.18, 0.18, 1.65);
@@ -426,80 +513,70 @@ export class SkidAndParticleSystem {
           : surface === 'mossy_stone'
             ? this.cGravelDust
             : this.cClayDust;
+      const shape = dryDustPuffShape(intensity, useSmoke);
+      const backDrift = 1.6 + speedMs * 0.08;
+      const chipChance = THREE.MathUtils.clamp(slipFactor * 0.9 + (speedKmh - 38) * 0.012, 0.25, 0.96);
+      const chipsAllowed = speedKmh > 38 || slipFactor > 0.2;
 
-      this.spawnAccum += Math.min(dt, 0.05) * (24 + intensity * 48);
-      let emittedThisFrame = 0;
-      while (this.spawnAccum >= 1 && emittedThisFrame < 6) {
-        this.spawnAccum -= 1;
-        emittedThisFrame++;
-
-        const startSize = (0.85 + intensity * 0.42) * (0.9 + Math.random() * 0.24);
-        const endSize = (useSmoke ? 3.45 : 2.95 + intensity * 1.1) * (0.9 + Math.random() * 0.28);
-        const peakAlpha = useSmoke ? 0.68 : THREE.MathUtils.clamp(0.58 + intensity * 0.22, 0.58, 0.84);
-        const life = useSmoke ? 1.15 : 0.78 + Math.random() * 0.32;
-        const backDrift = 2.4 + speedMs * 0.12;
-
-        // Alternate rear tires and include center underbody rooster-tail wake at high speed
-        const roll = emittedThisFrame % 3;
-        if (roll === 2 && speedKmh > 65) {
+      const emissions = this.dustEmitter.update(dt, dustValid[0], dustValid[1],
+        20 + intensity * 40, speedKmh > 65);
+      for (const source of emissions) {
+        const startSize = shape.startSize * (0.9 + Math.random() * 0.24);
+        const endSize = shape.endSize * (0.9 + Math.random() * 0.28);
+        const life = shape.life * (0.9 + Math.random() * 0.24);
+        if (source === 2) {
           this._wakeCenter.lerpVectors(rearL, rearR, 0.5);
           this.spawnPuff(
             this._wakeCenter.x + (Math.random() - 0.5) * 0.55,
-            this._wakeCenter.y + 0.32,
+            this._wakeCenter.y + 0.24,
             this._wakeCenter.z + (Math.random() - 0.5) * 0.55,
             backX * (backDrift * 1.18) + (Math.random() - 0.5) * 1.6,
-            0.85 + Math.random() * 1.1 + intensity * 0.45,
+            0.55 + Math.random() * 0.7 + intensity * 0.25,
             backZ * (backDrift * 1.18) + (Math.random() - 0.5) * 1.6,
             puffColor,
             startSize * 1.12,
             endSize * 1.15,
             life * 1.05,
             0,
-            peakAlpha
+            shape.peakAlpha
           );
         } else {
-          const side = roll === 0 ? rearL : rearR;
-          const outSign = roll === 0 ? -1 : 1;
+          const side = source === 0 ? rearL : rearR;
+          const outSign = source === 0 ? -1 : 1;
           this.spawnPuff(
             side.x + (Math.random() - 0.5) * 0.38,
-            side.y + 0.36,
+            side.y + 0.22,
             side.z + (Math.random() - 0.5) * 0.38,
             backX * backDrift + right.x * outSign * (0.65 + Math.random() * 0.85) + (Math.random() - 0.5) * 1.4,
-            0.95 + Math.random() * 1.25 + intensity * 0.45,
+            0.55 + Math.random() * 0.7 + intensity * 0.25,
             backZ * backDrift + right.z * outSign * (0.65 + Math.random() * 0.85) + (Math.random() - 0.5) * 1.4,
             puffColor,
             startSize,
             endSize,
             life,
             0,
-            peakAlpha
+            shape.peakAlpha
           );
-        }
-      }
-
-      // Kicked-up dark dirt clods & gravel chips arcing behind rear tires
-      if (speedKmh > 38 || slipFactor > 0.2) {
-        const chipCount = speedKmh > 125 || slipFactor > 0.55 ? 2 : 1;
-        const chipChance = THREE.MathUtils.clamp(slipFactor * 0.9 + (speedKmh - 38) * 0.012, 0.25, 0.96);
-        for (let c = 0; c < chipCount; c++) {
-          if (Math.random() < chipChance) {
-            const side = Math.random() > 0.5 ? rearL : rearR;
+          // Kicked-up clods come from the same valid wheel that threw the puff.
+          if (chipsAllowed && Math.random() < chipChance) {
             const chipColor = surface === 'dry_clay' ? this.cClayChip : this.cGravelChip;
-            const ejectSpeed = 4.2 + speedMs * 0.26 + Math.random() * 3.4;
+            const ejectSpeed = 4.2 + speedMs * 0.22 + Math.random() * 3.0;
             this.spawnChip(
               side.x + (Math.random() - 0.5) * 0.28,
               side.y + 0.16,
               side.z + (Math.random() - 0.5) * 0.28,
               backX * ejectSpeed + (Math.random() - 0.5) * 3.6,
-              2.4 + Math.random() * 3.4,
+              2.2 + Math.random() * 2.8,
               backZ * ejectSpeed + (Math.random() - 0.5) * 3.6,
               chipColor,
-              0.8 + Math.random() * 0.85,
-              0.52 + Math.random() * 0.25
+              0.55 + Math.random() * 0.55,
+              0.45 + Math.random() * 0.22
             );
           }
         }
       }
+    } else {
+      this.dustEmitter.reset();
     }
   }
 

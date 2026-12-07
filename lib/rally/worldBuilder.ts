@@ -12,7 +12,7 @@ import {
 } from './trackSpline';
 import { DestructibleBarrierSystem } from './barriers';
 import { StaticObstacleGrid } from './obstacles';
-import { FORD, fordWeight } from './water';
+import { FORD, fordWeight, waterAlphaFor, waterDepthNorm } from './water';
 import { VisualGround } from './visualGround';
 
 export type SolidCollider =
@@ -220,7 +220,7 @@ export function buildRallyWorld(
   const cRedClay = new THREE.Color(0xa0522d); // Locked sienna #A0522D cutting
   const cRock = new THREE.Color(0x6c635c);
   const cWetMud = new THREE.Color(0x3a2317); // Dark wet clay shoreline near Tyhume drift
-  const cRiverBed = new THREE.Color(0x49423b); // Submerged cobble/silt tone
+  const cRiverBed = new THREE.Color(0x776c5e); // Submerged cobble/silt tone, readable through shallow water
   const cForestFloor = new THREE.Color(0x3a3228);
   const cMoss = new THREE.Color(0x4b5c34);
   const tmpColor = new THREE.Color();
@@ -266,7 +266,7 @@ export function buildRallyWorld(
         const wetness = 1 - THREE.MathUtils.smoothstep(info.height - track.riverSpec.waterY, -0.1, 0.48);
         tmpColor.lerp(cWetMud, wetness * riverMask * 0.88);
         const submerged = 1 - THREE.MathUtils.smoothstep(info.height - track.riverSpec.waterY, -0.55, -0.12);
-        tmpColor.lerp(cRiverBed, submerged * riverMask * 0.65);
+        tmpColor.lerp(cRiverBed, submerged * riverMask * 0.78);
       }
     }
 
@@ -324,7 +324,8 @@ export function buildRallyWorld(
   const cRoadGravel = new THREE.Color(0x9a948c);
   const cRoadWetApproach = new THREE.Color(0x3b261c);
   const cRoadWetMud = new THREE.Color(0x4c3a2e);
-  const cRoadConcrete = new THREE.Color(0xa5a197);
+  const cRoadConcrete = new THREE.Color(0x8d968e);
+  const cRoadSubmergedConcrete = new THREE.Color(0x35423c);
   const cRoadNeedles = new THREE.Color(0x744c30);
 
   // Build extended sample sequence: 28m behind start line + all track samples (prevents abrupt start cutoff)
@@ -359,8 +360,12 @@ export function buildRallyWorld(
     const vCoord = distVal * 0.14;
     roadUvs.push(0, vCoord, 0.05, vCoord, 0.5, vCoord, 0.95, vCoord, 1, vCoord);
 
-    // Smooth vertex-color transitions: Red Clay <-> Dark Wet Ford Approach (#3b261c) <-> Gravel <-> Forest Mud
-    const wetFordBlend = track.getLocalWater(basePos.x, basePos.z).coverage;
+    // Smooth vertex-color transitions: Red Clay <-> Damp Ford Approach <-> Submerged
+    // Concrete <-> Gravel <-> Forest Mud. Damp uses the independent damp mask, so the
+    // approaches darken before the coverage edge while the bed darkens only underwater.
+    const localWater = track.getLocalWater(basePos.x, basePos.z);
+    const wetFordBlend = localWater.coverage;
+    const dampBlend = localWater.damp;
     const gravelBand =
       THREE.MathUtils.smoothstep(distVal, 250, 310) *
       (1 - THREE.MathUtils.smoothstep(distVal, 380, 440));
@@ -370,7 +375,8 @@ export function buildRallyWorld(
     tmpColor.copy(cRoadClay);
     tmpColor.lerp(cRoadGravel, Math.max(gravelBand * 0.72, stoneGravelBlend * 0.8));
     tmpColor.lerp(cRoadConcrete, fordWeight(distVal));
-    tmpColor.lerp(cRoadWetApproach, wetFordBlend * 0.48);
+    tmpColor.lerp(cRoadWetApproach, dampBlend * 0.55);
+    tmpColor.lerp(cRoadSubmergedConcrete, wetFordBlend * 0.42);
     tmpColor.lerp(cRoadWetMud, wetMudBlend * (1 - stoneGravelBlend * 0.65));
     if ((s.zone === 'forest' || s.zone === 'plateau') && wetMudBlend < 0.7) {
       tmpColor.lerp(cRoadNeedles, 0.25);
@@ -424,9 +430,9 @@ export function buildRallyWorld(
   applySurfaceDetail(roadMat, 0.52, 0.28);
   disposables.push(roadMat);
 
-  const fordRoadMat = new THREE.MeshStandardMaterial({ color: 0xa0a69b, vertexColors: true, roughness: 0.9,
+  const fordRoadMat = new THREE.MeshStandardMaterial({ color: 0x8f9790, vertexColors: true, roughness: 0.82,
     bumpMap: textures.roadBump, bumpScale: 0.012 });
-  applySurfaceDetail(fordRoadMat, 2, 0.14);
+  applySurfaceDetail(fordRoadMat, 2, 0.2);
   disposables.push(fordRoadMat);
   const roadMesh = new THREE.Mesh(roadGeo, [roadMat, fordRoadMat]);
   roadMesh.receiveShadow = true;
@@ -446,11 +452,12 @@ export function buildRallyWorld(
   const riverWidth = 2 * (track.riverSpec.halfWidth + track.riverSpec.bankBlend);
   const rPositions: number[] = [];
   const rColors: number[] = [];
+  const rMasks: number[] = [];
   const rUvs: number[] = [];
   const rIndices: number[] = [];
 
-  const deepWaterColor = new THREE.Color(0x779d91);
-  const shallowWaterColor = new THREE.Color(0xc0c9ac);
+  const deepWaterColor = new THREE.Color(0x35705f);
+  const shallowWaterColor = new THREE.Color(0x6db8a0);
   const rPt = new THREE.Vector3();
   const rTan = new THREE.Vector3();
   const rSide = new THREE.Vector3();
@@ -471,9 +478,14 @@ export function buildRallyWorld(
       rPositions.push(px, 0, pz);
       rUvs.push(v * 8, u * 2);
 
-      const alpha = water.coverage * THREE.MathUtils.lerp(0.36, 0.76, Math.min(water.depth, 1));
-      tmpColor.copy(shallowWaterColor).lerp(deepWaterColor, THREE.MathUtils.smoothstep(water.depth, 0.12, 0.85));
+      // Independent masks: alpha comes from depth+coverage, colour from depth,
+      // and the foam attribute is shipped separately so the shader never has
+      // to recover the shoreline from the final alpha.
+      const alpha = waterAlphaFor(water.rawDepth, water.coverage);
+      const depthNorm = waterDepthNorm(water.rawDepth);
+      tmpColor.copy(shallowWaterColor).lerp(deepWaterColor, THREE.MathUtils.smoothstep(depthNorm, 0.05, 0.75));
       rColors.push(tmpColor.r, tmpColor.g, tmpColor.b, alpha);
+      rMasks.push(depthNorm, water.coverage, water.foam);
     }
   }
 
@@ -491,6 +503,7 @@ export function buildRallyWorld(
   const waterGeo = new THREE.BufferGeometry();
   waterGeo.setAttribute('position', new THREE.Float32BufferAttribute(rPositions, 3));
   waterGeo.setAttribute('color', new THREE.Float32BufferAttribute(rColors, 4));
+  waterGeo.setAttribute('aWaterData', new THREE.Float32BufferAttribute(rMasks, 3));
   waterGeo.setAttribute('uv', new THREE.Float32BufferAttribute(rUvs, 2));
   waterGeo.setIndex(rIndices);
   waterGeo.computeVertexNormals();
@@ -506,10 +519,10 @@ export function buildRallyWorld(
     vertexColors: true,
     map: textures.waterSurface,
     bumpMap: textures.waterBump,
-    bumpScale: 0.035,
-    roughness: 0.38,
+    bumpScale: 0.03,
+    roughness: 0.26,
     metalness: 0.08,
-    envMapIntensity: 0.42,
+    envMapIntensity: 0.8,
     transparent: true,
     depthWrite: false,
     polygonOffset: true,
@@ -519,14 +532,18 @@ export function buildRallyWorld(
   waterMat.onBeforeCompile = (shader) => {
     shader.uniforms.rallyTime = shaderTime;
     shader.uniforms.rallyRipples = rippleUniform;
-    shader.vertexShader = `varying vec3 rallyWorldPos;
+    shader.vertexShader = `attribute vec3 aWaterData;
+varying vec3 rallyWorldPos;
+varying vec3 vWaterData;
 ` + shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
- rallyWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
+ rallyWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+ vWaterData = aWaterData;`);
     shader.fragmentShader = `
       uniform float rallyTime;
       uniform vec4 rallyRipples[8];
       varying vec3 rallyWorldPos;
+      varying vec3 vWaterData;
       float rallyHash(vec2 p) { return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
       float rallyNoise(vec2 p) {
         vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
@@ -535,15 +552,16 @@ export function buildRallyWorld(
       float rallyFbm(vec2 p) { float v=0.0, a=0.5; for(int i=0;i<4;i++){v+=a*rallyNoise(p);p=p*2.03;a*=0.5;} return v; }
     ` + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
-      vec2 flow = vMapUv * vec2(1.0, 3.0) - vec2(rallyTime * 0.3, 0.0);
-      float warp = rallyFbm(flow);
-      float ripple = rallyFbm(flow * 2.2 + vec2(warp * 1.8, -rallyTime * 0.12));
-      float bank = 1.0 - smoothstep(0.15, 0.75, vColor.a);
-      float foam = smoothstep(0.62, 0.82, ripple + bank * 0.4) * bank;
-      float fresnel = pow(1.0 - abs(dot(normalize(cameraPosition - rallyWorldPos), vec3(0.0,1.0,0.0))), 3.2);
-      diffuseColor.rgb *= 0.8 + ripple * 0.4;
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.85,0.72,0.57), fresnel * 0.25);
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8,0.87,0.83), foam * 0.45);
+      float foamMask = vWaterData.z;
+      vec2 flow = vMapUv * vec2(1.0, 2.0) - vec2(rallyTime * 0.1, rallyTime * 0.015);
+      float warp = rallyFbm(flow * 0.9);
+      float ripple = rallyFbm(flow * 1.7 + vec2(warp * 0.9, -rallyTime * 0.03));
+      float foamPattern = smoothstep(0.48, 0.8, ripple + foamMask * 0.25);
+      float foam = foamMask * (0.35 + 0.65 * foamPattern);
+      float fresnel = pow(1.0 - abs(dot(normalize(cameraPosition - rallyWorldPos), vec3(0.0,1.0,0.0))), 2.6);
+      diffuseColor.rgb *= 0.88 + ripple * 0.24;
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.75,0.68,0.55), fresnel * 0.18);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.85,0.9,0.86), foam * 0.65);
       for (int i = 0; i < 8; i++) {
         float age = rallyTime - rallyRipples[i].z;
         float dist = length(rallyWorldPos.xz - rallyRipples[i].xy);
@@ -623,6 +641,51 @@ export function buildRallyWorld(
   fordSlab.name = 'ford-foundation';
   fordSlab.receiveShadow = true;
   root.add(fordSlab);
+
+  // Panel seams and worn edge lines on the concrete bed. They follow the same
+  // road cross-section as the wearing surface (centre offset easing to the
+  // edge offset on the ramps) and stay readable through the shallow water.
+  const seamPositions: number[] = [];
+  const seamIndices: number[] = [];
+  const seamVertex = (distanceM: number, lateralM: number) => {
+    const s = track.getSampleAtDistance(distanceM);
+    const halfW = s.width * 0.5;
+    const edgeOffset = THREE.MathUtils.lerp(0.08, FORD.roadOffsetM, fordWeight(distanceM));
+    const offset = FORD.roadOffsetM + (edgeOffset - FORD.roadOffsetM) * Math.min(1, Math.abs(lateralM) / halfW);
+    const p = s.position.clone().addScaledVector(s.right, lateralM);
+    seamPositions.push(p.x, s.position.y + offset + 0.006, p.z);
+    return seamPositions.length / 3 - 1;
+  };
+  const seamQuad = (d0: number, d1: number, lat0: number, lat1: number) => {
+    const a = seamVertex(d0, lat0), b = seamVertex(d0, lat1);
+    const c = seamVertex(d1, lat0), d = seamVertex(d1, lat1);
+    if (lat1 >= lat0) seamIndices.push(a, b, c, b, d, c);
+    else seamIndices.push(a, c, b, b, c, d);
+  };
+  for (let d = FORD.distanceM - 20; d < FORD.distanceM + 20; d += 4) {
+    const s = track.getSampleAtDistance(d + 2);
+    seamQuad(d + 1.82, d + 2.18, -s.width * 0.5, s.width * 0.5);
+  }
+  for (const side of [-1, 1]) {
+    for (let d = FORD.distanceM - 24; d < FORD.distanceM + 24; d += 2) {
+      const s = track.getSampleAtDistance(d + 1);
+      const edgeLat = side * (s.width * 0.5 - 0.45);
+      seamQuad(d, d + 2, edgeLat - side * 0.09, edgeLat + side * 0.09);
+    }
+  }
+  const seamGeo = new THREE.BufferGeometry();
+  seamGeo.setAttribute('position', new THREE.Float32BufferAttribute(seamPositions, 3));
+  seamGeo.setIndex(seamIndices);
+  seamGeo.computeVertexNormals();
+  const seamMat = new THREE.MeshStandardMaterial({
+    color: 0x3f4440, roughness: 0.95, metalness: 0.02, polygonOffset: true,
+    polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  });
+  disposables.push(seamGeo, seamMat);
+  const fordSeams = new THREE.Mesh(seamGeo, seamMat);
+  fordSeams.name = 'ford-panel-seams';
+  fordSeams.receiveShadow = true;
+  root.add(fordSeams);
 
   for (const side of [-1, 1]) {
     for (const endZ of [-9.5, 9.5]) {
@@ -1779,10 +1842,10 @@ export function buildRallyWorld(
     windsockMesh.rotation.y = Math.sin(time * 2.4) * 0.22 + 0.4;
     windsockMesh.rotation.z = Math.sin(time * 3.8) * 0.08 - 0.14;
 
-    // Gentle Tyhume water current scroll & subtle surface ripple
-    textures.waterSurface.offset.x = (-time * 0.06) % 1;
-    textures.waterBump.offset.x = (-time * 0.08) % 1;
-    textures.waterBump.offset.y = Math.sin(time * 0.65) * 0.05;
+    // Restrained Tyhume water current scroll & subtle surface ripple
+    textures.waterSurface.offset.x = (-time * 0.025) % 1;
+    textures.waterBump.offset.x = (-time * 0.035) % 1;
+    textures.waterBump.offset.y = Math.sin(time * 0.65) * 0.02;
     waterMesh.position.y = track.riverSpec.waterY;
 
     // Mist density scales smoothly as player ascends into Inkungu plateau

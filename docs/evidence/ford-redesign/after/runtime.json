@@ -1,0 +1,565 @@
+{
+  "results": [
+    {
+      "name": "approach",
+      "distanceM": 158,
+      "speedMs": 6,
+      "water": {
+        "surfaceY": 1.9525611531029443,
+        "groundY": 1.3385758350488053,
+        "depth": 0,
+        "rawDepth": 0.613985318054139,
+        "coverage": 0,
+        "foam": 0,
+        "damp": 0.40673828125
+      },
+      "wheels": [
+        {
+          "position": [
+            29.151939006335926,
+            1.2258001411166775,
+            -159.0413205965067
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.2310290049002595,
+          "depth": 0,
+          "rawDepth": 0.7215321482026849,
+          "coverage": 0,
+          "foam": 0,
+          "damp": 0.29908446676891387
+        },
+        {
+          "position": [
+            30.631767775773586,
+            1.2258001411166775,
+            -158.44583330165693
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.2297282673919492,
+          "depth": 0,
+          "rawDepth": 0.7228328857109951,
+          "coverage": 0,
+          "foam": 0,
+          "damp": 0.29774732398165704
+        },
+        {
+          "position": [
+            30.062582480510244,
+            1.445596421609693,
+            -161.30440746679548
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.4455854772161465,
+          "depth": 0,
+          "rawDepth": 0.5069756758867978,
+          "coverage": 0,
+          "foam": 0,
+          "damp": 0.5123558510107324
+        },
+        {
+          "position": [
+            31.542411249947904,
+            1.445596421609693,
+            -160.70892017194572
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.4480554304527835,
+          "depth": 0,
+          "rawDepth": 0.5045057226501608,
+          "coverage": 0,
+          "foam": 0,
+          "damp": 0.5148106912253522
+        }
+      ],
+      "render": {
+        "calls": 754,
+        "triangles": 714287
+      },
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "renderSynchronizedMs": 11.5,
+      "software": true,
+      "carLoaded": true
+    },
+    {
+      "name": "entry",
+      "distanceM": 169,
+      "speedMs": 6,
+      "water": {
+        "surfaceY": 1.9525611531029443,
+        "groundY": 1.8325611531029442,
+        "depth": 0.1200000000000001,
+        "rawDepth": 0.1200000000000001,
+        "coverage": 0.24290486253404553,
+        "foam": 0.4045845986409964,
+        "damp": 1
+      },
+      "wheels": [
+        {
+          "position": [
+            33.60838322413694,
+            1.8325611531029442,
+            -169.5759202136542
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 0.04325771823441216,
+          "foam": 0.0910502737046416,
+          "damp": 1
+        },
+        {
+          "position": [
+            35.06152072336784,
+            1.8325611531029442,
+            -168.91797666477495
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 0.04348241458813995,
+          "foam": 0.09150172726139515,
+          "damp": 1
+        },
+        {
+          "position": [
+            34.61864099075223,
+            1.8325611531029442,
+            -171.80718070258007
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 0.5086492425372919,
+          "foam": 0.5498354193277685,
+          "damp": 1
+        },
+        {
+          "position": [
+            36.07177848998314,
+            1.8325611531029442,
+            -171.14923715370082
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 0.5091627269774288,
+          "foam": 0.5498152977555416,
+          "damp": 1
+        }
+      ],
+      "render": {
+        "calls": 752,
+        "triangles": 714283
+      },
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "renderSynchronizedMs": 8.600000000093132,
+      "software": true,
+      "carLoaded": true
+    },
+    {
+      "name": "center",
+      "distanceM": 178,
+      "speedMs": 24,
+      "water": {
+        "surfaceY": 1.9525611531029443,
+        "groundY": 1.8325611531029442,
+        "depth": 0.1200000000000001,
+        "rawDepth": 0.1200000000000001,
+        "coverage": 1,
+        "foam": 0,
+        "damp": 1
+      },
+      "wheels": [
+        {
+          "position": [
+            37.580868178141976,
+            1.8325611531029442,
+            -178.05419796444346
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 1,
+          "foam": 0,
+          "damp": 1
+        },
+        {
+          "position": [
+            39.00932074701185,
+            1.8325611531029442,
+            -177.34425320344303
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 1,
+          "foam": 0,
+          "damp": 1
+        },
+        {
+          "position": [
+            38.67097265578331,
+            1.8325611531029442,
+            -180.24755528879228
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 1,
+          "foam": 0,
+          "damp": 1
+        },
+        {
+          "position": [
+            40.09942522465318,
+            1.8325611531029442,
+            -179.53761052779186
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 1,
+          "foam": 0,
+          "damp": 1
+        }
+      ],
+      "render": {
+        "calls": 726,
+        "triangles": 712767
+      },
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "renderSynchronizedMs": 8.5,
+      "software": true,
+      "carLoaded": true
+    },
+    {
+      "name": "exit",
+      "distanceM": 198,
+      "speedMs": 24,
+      "water": {
+        "surfaceY": 1.9525611531029443,
+        "groundY": 2.491047099408511,
+        "depth": 0,
+        "rawDepth": 0,
+        "coverage": 0,
+        "foam": 0,
+        "damp": 0.40673828125
+      },
+      "wheels": [
+        {
+          "position": [
+            47.18505213074579,
+            2.3308570543721503,
+            -196.4686828274878
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 2.33164998688979,
+          "depth": 0,
+          "rawDepth": 0,
+          "coverage": 0,
+          "foam": 0,
+          "damp": 0.5189181474725342
+        },
+        {
+          "position": [
+            48.59300358781914,
+            2.3308570543721503,
+            -195.71890219309674
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 2.3316687682632047,
+          "depth": 0,
+          "rawDepth": 0,
+          "coverage": 0,
+          "foam": 0,
+          "damp": 0.5189046450264609
+        },
+        {
+          "position": [
+            48.32693849934104,
+            2.6430624139081402,
+            -198.61292335950412
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 2.6398919984693237,
+          "depth": 0,
+          "rawDepth": 0,
+          "coverage": 0,
+          "foam": 0,
+          "damp": 0.3041285978402566
+        },
+        {
+          "position": [
+            49.73488995641439,
+            2.6430624139081402,
+            -197.86314272511305
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 2.6399100852704938,
+          "depth": 0,
+          "rawDepth": 0,
+          "coverage": 0,
+          "foam": 0,
+          "damp": 0.304116053993995
+        }
+      ],
+      "render": {
+        "calls": 676,
+        "triangles": 711579
+      },
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "renderSynchronizedMs": 8.899999999906868,
+      "software": true,
+      "carLoaded": true
+    },
+    {
+      "name": "stationary",
+      "distanceM": 178,
+      "speedMs": 0,
+      "water": {
+        "surfaceY": 1.9525611531029443,
+        "groundY": 1.8325611531029442,
+        "depth": 0.1200000000000001,
+        "rawDepth": 0.1200000000000001,
+        "coverage": 1,
+        "foam": 0,
+        "damp": 1
+      },
+      "wheels": [
+        {
+          "position": [
+            37.580868178141976,
+            1.8325611531029442,
+            -178.05419796444346
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 1,
+          "foam": 0,
+          "damp": 1
+        },
+        {
+          "position": [
+            39.00932074701185,
+            1.8325611531029442,
+            -177.34425320344303
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 1,
+          "foam": 0,
+          "damp": 1
+        },
+        {
+          "position": [
+            38.67097265578331,
+            1.8325611531029442,
+            -180.24755528879228
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 1,
+          "foam": 0,
+          "damp": 1
+        },
+        {
+          "position": [
+            40.09942522465318,
+            1.8325611531029442,
+            -179.53761052779186
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 1,
+          "foam": 0,
+          "damp": 1
+        }
+      ],
+      "render": {
+        "calls": 726,
+        "triangles": 712767
+      },
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "renderSynchronizedMs": 7.800000000046566,
+      "software": true,
+      "carLoaded": true
+    },
+    {
+      "name": "reverse",
+      "distanceM": 178,
+      "speedMs": -6,
+      "water": {
+        "surfaceY": 1.9525611531029443,
+        "groundY": 1.8325611531029442,
+        "depth": 0.1200000000000001,
+        "rawDepth": 0.1200000000000001,
+        "coverage": 1,
+        "foam": 0,
+        "damp": 1
+      },
+      "wheels": [
+        {
+          "position": [
+            37.580868178141976,
+            1.8325611531029442,
+            -178.05419796444346
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 1,
+          "foam": 0,
+          "damp": 1
+        },
+        {
+          "position": [
+            39.00932074701185,
+            1.8325611531029442,
+            -177.34425320344303
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 1,
+          "foam": 0,
+          "damp": 1
+        },
+        {
+          "position": [
+            38.67097265578331,
+            1.8325611531029442,
+            -180.24755528879228
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 1,
+          "foam": 0,
+          "damp": 1
+        },
+        {
+          "position": [
+            40.09942522465318,
+            1.8325611531029442,
+            -179.53761052779186
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": 1.8325611531029442,
+          "depth": 0.1200000000000001,
+          "rawDepth": 0.1200000000000001,
+          "coverage": 1,
+          "foam": 0,
+          "damp": 1
+        }
+      ],
+      "render": {
+        "calls": 726,
+        "triangles": 712767
+      },
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "renderSynchronizedMs": 8.099999999860302,
+      "software": true,
+      "carLoaded": true
+    },
+    {
+      "name": "dust",
+      "distanceM": 70,
+      "speedMs": 24,
+      "water": {
+        "surfaceY": 1.9525611531029443,
+        "groundY": null,
+        "depth": 0,
+        "rawDepth": 0,
+        "coverage": 0,
+        "foam": 0,
+        "damp": 0
+      },
+      "wheels": [
+        {
+          "position": [
+            3.845744087430904,
+            0.9673534966984817,
+            -71.29738775356435
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": null,
+          "depth": 0,
+          "rawDepth": 0,
+          "coverage": 0,
+          "foam": 0,
+          "damp": 0
+        },
+        {
+          "position": [
+            5.415073557706928,
+            0.9673534966984817,
+            -71.01154982937294
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": null,
+          "depth": 0,
+          "rawDepth": 0,
+          "coverage": 0,
+          "foam": 0,
+          "damp": 0
+        },
+        {
+          "position": [
+            4.284377782543509,
+            0.8824811044008158,
+            -73.7056114315033
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": null,
+          "depth": 0,
+          "rawDepth": 0,
+          "coverage": 0,
+          "foam": 0,
+          "damp": 0
+        },
+        {
+          "position": [
+            5.853707252819533,
+            0.8824811044008158,
+            -73.41977350731189
+          ],
+          "surfaceY": 1.9525611531029443,
+          "groundY": null,
+          "depth": 0,
+          "rawDepth": 0,
+          "coverage": 0,
+          "foam": 0,
+          "damp": 0
+        }
+      ],
+      "render": {
+        "calls": 754,
+        "triangles": 714287
+      },
+      "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      "renderSynchronizedMs": 374.39999999990687,
+      "software": true,
+      "carLoaded": true
+    }
+  ],
+  "errors": []
+}
