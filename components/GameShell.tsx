@@ -6,6 +6,7 @@ import RallyViewport from './RallyViewport';
 import RallyHud from './RallyHud';
 import UnitySpecModal from './UnitySpecModal';
 import { PACE_NOTES, STAGE_TOTAL_METERS } from '@/lib/rally/trackSpline';
+import { getNextCameraMode } from '@/lib/rally/cameraModes';
 import { CameraMode, ControlInputs, GamePhase, TelemetrySnapshot, VEHICLE_CATALOG, VehicleId } from '@/lib/rally/types';
 
 const INITIAL_TELEMETRY: TelemetrySnapshot = {
@@ -73,7 +74,7 @@ export default function GameShell() {
   }, []);
 
   const handleCycleCamera = useCallback(() => {
-    setCameraMode((prev) => (prev === 'auto' ? 'elevated' : prev === 'elevated' ? 'chase' : 'auto'));
+    setCameraMode(getNextCameraMode);
   }, []);
 
   const handleFinishStage = useCallback((finalTimeSec: number, gymkhanaScore: number) => {

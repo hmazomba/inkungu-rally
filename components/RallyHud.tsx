@@ -14,6 +14,7 @@ import {
   VolumeX,
   Waves,
 } from 'lucide-react';
+import { getCameraModeLabel } from '@/lib/rally/cameraModes';
 import { ControlInputs, TelemetrySnapshot } from '@/lib/rally/types';
 
 interface RallyHudProps {
@@ -68,6 +69,7 @@ export default function RallyHud({
 }: RallyHudProps) {
   const rpmPct = Math.min(100, Math.max(8, (telemetry.rpm / 7600) * 100));
   const gymAngleDeg = Math.round(telemetry.gymkhanaProgress * 360);
+  const cameraModeLabel = getCameraModeLabel(telemetry.cameraMode);
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4 sm:p-6">
@@ -141,11 +143,12 @@ export default function RallyHud({
           <button
             type="button"
             onClick={onCycleCamera}
-            title="Cycle Camera (C)"
+            aria-label={`Camera mode: ${cameraModeLabel}. Cycle camera (C)`}
+            title={`Camera mode: ${cameraModeLabel} (Cycle with C)`}
             className="h-9 px-2.5 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/14 text-xs font-medium text-[#F5EFEA] flex items-center gap-1.5 transition-colors"
           >
             <Camera className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline capitalize">{telemetry.activeCameraView}</span>
+            <span className="hidden sm:inline">{cameraModeLabel}</span>
           </button>
           <button
             type="button"
