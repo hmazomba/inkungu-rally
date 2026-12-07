@@ -7,6 +7,7 @@ export interface RiggedRallyVehicle {
   id: string;
   root: THREE.Group;
   bodyPivot: THREE.Group;
+  hoodAnchor: THREE.Object3D;
   visualGroundOffset: number;
   wheels: {
     fl: THREE.Group;
@@ -225,6 +226,15 @@ export async function loadGlbRallyVehicle(
   root.add(bodyPivot);
   root.add(createContactShadow(contactShadowTex));
   bodyPivot.add(orientWrap);
+  const hoodAnchor = new THREE.Object3D();
+  // The imported, uniformly scaled bounds are per-car, so this point stays just
+  // above the hood on each model instead of assuming one shared vehicle size.
+  hoodAnchor.position.set(
+    0,
+    Math.max(0.48, (box.max.y * 0.52 - box.min.y) * scaleFactor),
+    (box.min.z + size.z * 0.24 - center.z) * scaleFactor
+  );
+  bodyPivot.add(hoodAnchor);
   root.updateMatrixWorld(true);
 
   // 3. Rig each wheel into clean world-aligned steerPivot -> spinPivot
@@ -308,6 +318,7 @@ export async function loadGlbRallyVehicle(
     id: vehicleId,
     root,
     bodyPivot,
+    hoodAnchor,
     visualGroundOffset: 0,
     wheels: {
       fl: wFL.steer,

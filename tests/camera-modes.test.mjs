@@ -22,7 +22,7 @@ const { CAMERA_MODE_ORDER, getCameraModeLabel, getCameraViewTarget, getNextCamer
 after(() => rmSync(buildDir, { recursive: true, force: true }));
 
 test('camera modes cycle once in order and wrap to auto', () => {
-  assert.deepEqual(CAMERA_MODE_ORDER, ['auto', 'elevated', 'chase']);
+  assert.deepEqual(CAMERA_MODE_ORDER, ['auto', 'elevated', 'chase', 'hood']);
   assert.equal(new Set(CAMERA_MODE_ORDER).size, CAMERA_MODE_ORDER.length);
 
   const visited = [CAMERA_MODE_ORDER[0]];
@@ -32,11 +32,11 @@ test('camera modes cycle once in order and wrap to auto', () => {
     visited.push(mode);
   }
 
-  assert.deepEqual(visited, ['auto', 'elevated', 'chase', 'auto']);
+  assert.deepEqual(visited, ['auto', 'elevated', 'chase', 'hood', 'auto']);
 });
 
 test('mode label tracks the selected mode, including Auto', () => {
-  assert.deepEqual(CAMERA_MODE_ORDER.map(getCameraModeLabel), ['Auto', 'Elevated', 'Chase']);
+  assert.deepEqual(CAMERA_MODE_ORDER.map(getCameraModeLabel), ['Auto', 'Elevated', 'Chase', 'Hood']);
 });
 
 test('camera framing targets preserve Auto, Elevated and Chase behavior', () => {
@@ -59,4 +59,16 @@ test('C and the on-screen control both invoke the shared camera cycle and displa
   assert.match(hud, /onClick=\{onCycleCamera\}/);
   assert.match(hud, /getCameraModeLabel\(telemetry\.cameraMode\)/);
   assert.doesNotMatch(hud, /telemetry\.activeCameraView/);
+  assert.match(viewport, /activeCameraView: hoodMode \? 'hood'/);
+});
+
+test('selected vehicle hood anchor is model-specific and follows the bodyshell attitude', () => {
+  const vehicles = readFileSync(path.join(root, 'lib', 'rally', 'vehicles.ts'), 'utf8');
+  const viewport = readFileSync(path.join(root, 'components', 'RallyViewport.tsx'), 'utf8');
+
+  assert.match(vehicles, /hoodAnchor\.position\.set\([\s\S]*?box\.max\.y \* 0\.52 - box\.min\.y\) \* scaleFactor[\s\S]*?box\.min\.z \+ size\.z \* 0\.24 - center\.z\) \* scaleFactor/);
+  assert.match(vehicles, /hoodAnchor: THREE\.Object3D/);
+  assert.match(viewport, /activePlayerRig\.hoodAnchor\.getWorldPosition\(camera\.position\)/);
+  assert.match(viewport, /activePlayerRig\.root\.updateMatrixWorld\(true\)/);
+  assert.match(viewport, /isHoodCameraMode\(desiredMode\)/);
 });
