@@ -12,10 +12,11 @@ import {
   loadGlbRallyVehicle,
   RiggedRallyVehicle,
 } from '@/lib/rally/vehicles';
-import { RallyTrack, STAGE_TOTAL_METERS } from '@/lib/rally/trackSpline';
+import { RallyTrack, STAGE_SECTORS, STAGE_TOTAL_METERS } from '@/lib/rally/trackSpline';
 import { buildRallyWorld } from '@/lib/rally/worldBuilder';
 import { SkidAndParticleSystem } from '@/lib/rally/skidAndParticles';
 import { createRadialBlurPass, SpeedRibbonTrail } from '@/lib/rally/speedFx';
+import { RACE_COUNTDOWN_SEC, saveBestTime } from '@/lib/rally/raceLifecycle';
 import { getSpeedFeedbackIntensity, SPEED_FEEDBACK } from '@/lib/rally/speedFeedback';
 import { getCameraViewTarget, isHoodCameraMode } from '@/lib/rally/cameraModes';
 import { NearestTrackPoint, OffRoadHudState, OffRoadRecoverySystem } from '@/lib/rally/offRoadRecovery';
@@ -406,6 +407,7 @@ export default function RallyViewport({
     let carState = createInitialCarState(track);
     let rivalState = createInitialRivalState(track);
     let elapsedSec = 0;
+    let countdownSec = RACE_COUNTDOWN_SEC;
     let bestTimeSec: number | null = null;
     try {
       const saved = localStorage.getItem('a2h_best_time');
@@ -413,6 +415,27 @@ export default function RallyViewport({
     } catch {
       // ignore
     }
+
+    // Keep sector records independent from the overall stage record.
+    const sectorRecordKey = 'inkungu_best_sectors_v1';
+    let bestSectors: Record<string, number> = {};
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(sectorRecordKey) ?? '{}');
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        for (const sector of STAGE_SECTORS) {
+          const value = (saved as Record<string, unknown>)[sector.id];
+          if (typeof value === 'number' && Number.isFinite(value) && value > 0) bestSectors[sector.id] = value;
+        }
+      }
+    } catch {
+      // Storage may be unavailable or contain invalid data.
+    }
+    const sectorGates = STAGE_SECTORS.map((sector, index) => track.getSampleAtDistance(
+      index === STAGE_SECTORS.length - 1 ? STAGE_TOTAL_METERS - 2 : sector.endM
+    ));
+    let nextSector = 0;
+    let sectorStartSec = 0;
+    let sectorSplit: TelemetrySnapshot['sectorSplit'] = null;
 
     let accumulator = 0;
     let totalTime = 0;
@@ -505,6 +528,10 @@ export default function RallyViewport({
       carState = createInitialCarState(track);
       rivalState = createInitialRivalState(track);
       elapsedSec = 0;
+      countdownSec = RACE_COUNTDOWN_SEC;
+      nextSector = 0;
+      sectorStartSec = 0;
+      sectorSplit = null;
       accumulator = 0;
       stageFinishedFlag = false;
       fx.reset();
@@ -685,7 +712,10 @@ export default function RallyViewport({
       radialBlurPass.uniforms.uShockTime.value += dt;
 
       const curPhase = phaseRef.current;
-      const inputs = readInputs();
+      const rawInputs = readInputs();
+      const inputs = curPhase === 'playing' && countdownSec > 0
+        ? { throttle: 0, brake: 0, steer: 0, handbrake: false }
+        : rawInputs;
 
       if (curPhase === 'title') {
         // Showcase the active player vehicle up close in a golden-hour 3D turntable orbit at the Alice start line
@@ -713,7 +743,8 @@ export default function RallyViewport({
         syncCarMeshes();
         audio.update(1200, 0, 0, 0, 'dry_clay', false);
       } else if (curPhase === 'playing') {
-        elapsedSec += dt;
+        if (countdownSec > 0) countdownSec = Math.max(0, countdownSec - dt);
+        else if (!stageFinishedFlag) elapsedSec += dt;
         accumulator += dt;
         const prevShake = carState.impactShake;
 
@@ -730,7 +761,48 @@ export default function RallyViewport({
             world.solidColliders,
             () => { radialBlurPass.uniforms.uShockTime.value = 0; }
           );
-          stepRivalAI(rivalState, carState.distanceM, track, FIXED_DT);
+          // Only a forward physical crossing of the next gate advances the route.
+          // Recovery teleports happen outside this loop and cannot award a gate.
+          const boundary = STAGE_SECTORS[nextSector];
+          if (boundary) {
+            const gate = sectorGates[nextSector];
+            const beforeX = carState.prevPos.x - gate.position.x;
+            const beforeZ = carState.prevPos.z - gate.position.z;
+            const afterX = carState.pos.x - gate.position.x;
+            const afterZ = carState.pos.z - gate.position.z;
+            const before = beforeX * gate.tangent.x + beforeZ * gate.tangent.z;
+            const after = afterX * gate.tangent.x + afterZ * gate.tangent.z;
+            const routeBefore = track.projectXZ(carState.prevPos.x, carState.prevPos.z, carState.trackHintIdx).sample.distance;
+            const routeAfter = track.projectXZ(carState.pos.x, carState.pos.z, carState.trackHintIdx).sample.distance;
+            const routeProgressIsContinuous = routeAfter >= routeBefore
+              && routeBefore <= boundary.endM
+              && routeAfter >= boundary.endM
+              && routeAfter - routeBefore <= 12;
+            if (routeProgressIsContinuous && before < 0 && after >= 0) {
+              const fraction = -before / (after - before);
+              const x = THREE.MathUtils.lerp(carState.prevPos.x, carState.pos.x, fraction) - gate.position.x;
+              const z = THREE.MathUtils.lerp(carState.prevPos.z, carState.pos.z, fraction) - gate.position.z;
+              const y = THREE.MathUtils.lerp(carState.prevPos.y, carState.pos.y, fraction);
+              const lateral = x * gate.right.x + z * gate.right.z;
+              if (Math.abs(lateral) <= gate.width * 0.5 + 2 && Math.abs(y - gate.position.y) <= 5) {
+                const duration = elapsedSec - sectorStartSec;
+                const previousBest = bestSectors[boundary.id];
+                sectorSplit = { sector: nextSector + 1, elapsedSec: duration, deltaSec: previousBest === undefined ? null : duration - previousBest };
+                if (previousBest === undefined || duration < previousBest) {
+                  bestSectors[boundary.id] = duration;
+                  try {
+                    localStorage.setItem(sectorRecordKey, JSON.stringify(bestSectors));
+                  } catch {
+                    // Continue the run if storage is unavailable.
+                  }
+                }
+                sectorStartSec = elapsedSec;
+                nextSector++;
+                lastHudEmit = -Infinity;
+              }
+            }
+          }
+          if (countdownSec <= 0) stepRivalAI(rivalState, carState.distanceM, track, FIXED_DT);
           accumulator -= FIXED_DT;
         }
 
@@ -974,16 +1046,9 @@ export default function RallyViewport({
           true
         );
 
-        if (!stageFinishedFlag && carState.distanceM >= STAGE_TOTAL_METERS - 15) {
+        if (!stageFinishedFlag && nextSector === STAGE_SECTORS.length) {
           stageFinishedFlag = true;
-          if (bestTimeSec === null || elapsedSec < bestTimeSec) {
-            bestTimeSec = elapsedSec;
-            try {
-              localStorage.setItem('a2h_best_time', bestTimeSec.toFixed(2));
-            } catch {
-              // ignore
-            }
-          }
+          bestTimeSec = saveBestTime(localStorage, 'a2h_best_time', elapsedSec) ?? bestTimeSec;
           audio.update(1100, 0, 0, 0, carState.surface, false);
           callbacksRef.current.onFinishStage(elapsedSec, Math.round(carState.gymkhanaScore));
         }
@@ -1005,7 +1070,9 @@ export default function RallyViewport({
             elevationM: carState.elevationM,
             progress: THREE.MathUtils.clamp(carState.distanceM / STAGE_TOTAL_METERS, 0, 1),
             elapsedSec,
+            countdownSec,
             bestTimeSec,
+            sectorSplit,
             gymkhanaScore: Math.round(carState.gymkhanaScore),
             gymkhanaProgress: gymProgress,
             gymkhanaComplete: gymProgress >= 1,

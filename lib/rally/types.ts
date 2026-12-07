@@ -132,7 +132,9 @@ export interface TelemetrySnapshot {
   elevationM: number;
   progress: number;
   elapsedSec: number;
+  countdownSec: number;
   bestTimeSec: number | null;
+  sectorSplit: { sector: number; elapsedSec: number; deltaSec: number | null } | null;
   gymkhanaScore: number;
   gymkhanaProgress: number;
   gymkhanaComplete: boolean;

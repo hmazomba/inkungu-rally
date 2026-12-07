@@ -78,8 +78,13 @@ export default function RallyHud({
         {/* Top-Left: Stage Clock & Rival Gap */}
         <div className="bg-[#181412]/80 border border-white/12 rounded-lg px-3.5 py-2 text-[#F5EFEA]">
           <div className="font-mono-tabular text-lg font-bold leading-none tracking-tight">
-            {formatTime(telemetry.elapsedSec)}
+            {telemetry.countdownSec > 0 ? `GO IN ${Math.ceil(telemetry.countdownSec)}` : formatTime(telemetry.elapsedSec)}
           </div>
+          {telemetry.sectorSplit && (
+            <div className="mt-1 text-xs text-[#F5EFEA]" aria-live="polite">
+              Sector {telemetry.sectorSplit.sector}: {formatTime(telemetry.sectorSplit.elapsedSec)} ? {telemetry.sectorSplit.deltaSec === null ? 'No previous record' : `${telemetry.sectorSplit.deltaSec >= 0 ? '+' : '?'}${Math.abs(telemetry.sectorSplit.deltaSec).toFixed(2)}s vs sector best`}
+            </div>
+          )}
           <div className="mt-1 flex items-center gap-2 text-[11px] text-[#C8BEB5]">
             <span className="font-mono-tabular">{telemetry.distanceM}m / {telemetry.totalDistanceM}m</span>
             <span aria-hidden="true">·</span>

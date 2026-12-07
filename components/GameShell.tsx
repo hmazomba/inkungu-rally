@@ -23,7 +23,9 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   elevationM: 520,
   progress: 0,
   elapsedSec: 0,
+  countdownSec: 0,
   bestTimeSec: null,
+  sectorSplit: null,
   gymkhanaScore: 0,
   gymkhanaProgress: 0,
   gymkhanaComplete: false,
@@ -331,6 +333,12 @@ export default function GameShell() {
                 </div>
               </div>
             </div>
+
+            {telemetry.sectorSplit && (
+              <div className="mt-3 text-sm text-[#C8BEB5]">
+                Sector {telemetry.sectorSplit.sector}: {formatTime(telemetry.sectorSplit.elapsedSec)} ? {telemetry.sectorSplit.deltaSec === null ? 'No previous record' : `${telemetry.sectorSplit.deltaSec >= 0 ? '+' : '?'}${Math.abs(telemetry.sectorSplit.deltaSec).toFixed(2)}s vs sector best`}
+              </div>
+            )}
 
             {telemetry.bestTimeSec !== null && (
               <div className="mt-3 text-xs text-[#C8BEB5] font-mono-tabular">
