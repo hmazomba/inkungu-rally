@@ -71,24 +71,39 @@ const WHEEL_NODE_CANDIDATES: Record<
 export function createPlayerHeadlightRig(): PlayerHeadlightRig {
   const group = new THREE.Group();
 
-  const beamGeo = new THREE.ConeGeometry(2.6, 15, 16, 1, true);
-  beamGeo.translate(0, -7.5, 0);
-  beamGeo.rotateX(-Math.PI / 2);
+  // Frustum tapering from lamp lens (r=0.11) out to 14m ahead (-Z), fading smoothly to black at far end.
+  const beamGeo = new THREE.CylinderGeometry(0.11, 2.25, 14, 20, 1, true);
+  beamGeo.translate(0, -7, 0);
+  beamGeo.rotateX(Math.PI / 2 - 0.045);
+  const posAttr = beamGeo.getAttribute('position');
+  const beamColors = new Float32Array(posAttr.count * 3);
+  for (let i = 0; i < posAttr.count; i++) {
+    const z = posAttr.getZ(i);
+    // z goes from 0 (lamp) to ~ -14 (far end); quadratic fade keeps beam soft with zero hard cutoff
+    const t = THREE.MathUtils.clamp(-z / 14, 0, 1);
+    const fade = (1 - t) * (1 - t);
+    beamColors[i * 3 + 0] = fade;
+    beamColors[i * 3 + 1] = fade;
+    beamColors[i * 3 + 2] = fade;
+  }
+  beamGeo.setAttribute('color', new THREE.BufferAttribute(beamColors, 3));
+
   const beamMat = new THREE.MeshBasicMaterial({
     color: 0xffe4a0,
+    vertexColors: true,
     transparent: true,
     opacity: 0.0,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
   });
 
   const headlightConeL = new THREE.Mesh(beamGeo, beamMat);
-  headlightConeL.position.set(-0.62, 0.62, -2.16);
+  headlightConeL.position.set(-0.62, 0.62, -2.02);
   group.add(headlightConeL);
 
   const headlightConeR = new THREE.Mesh(beamGeo, beamMat);
-  headlightConeR.position.set(0.62, 0.62, -2.16);
+  headlightConeR.position.set(0.62, 0.62, -2.02);
   group.add(headlightConeR);
 
   const headlightLeft = new THREE.SpotLight(0xffe09a, 0, 42, Math.PI / 4.8, 0.65, 1.3);

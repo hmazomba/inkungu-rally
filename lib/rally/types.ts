@@ -140,7 +140,6 @@ export interface TelemetrySnapshot {
   cameraMode: CameraMode;
   activeCameraView: 'elevated' | 'chase' | 'hood';
   paceNote: PaceNote;
-  rivalGapM: number;
   offTrackWarning: boolean;
   offRoadSecondsRemaining: number;
   recoveryNotice: 'none' | 'off_track' | 'cliff_drop';

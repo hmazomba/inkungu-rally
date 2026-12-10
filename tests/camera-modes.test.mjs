@@ -17,8 +17,17 @@ const compile = spawnSync(process.execPath, [
   '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--strict',
 ], { cwd: root, encoding: 'utf8' });
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);
-const { CAMERA_MODE_ORDER, getCameraModeLabel, getCameraViewTarget, getHoodAnchorOffset, getNextCameraMode } =
-  require(path.join(buildDir, 'cameraModes.js'));
+const {
+  CAMERA_MODE_ORDER,
+  HOOD_TRANSITION_DURATION_SEC,
+  easeCameraBlend,
+  getCameraModeLabel,
+  getCameraTransitionLift,
+  getCameraViewTarget,
+  getHoodAnchorOffset,
+  getNextCameraMode,
+  stepHoodBlend,
+} = require(path.join(buildDir, 'cameraModes.js'));
 after(() => rmSync(buildDir, { recursive: true, force: true }));
 
 test('camera modes cycle once in order and wrap to auto', () => {
@@ -39,13 +48,15 @@ test('mode label tracks the selected mode, including Auto', () => {
   assert.deepEqual(CAMERA_MODE_ORDER.map(getCameraModeLabel), ['Auto', 'Elevated', 'Chase', 'Hood']);
 });
 
-test('camera framing targets preserve Auto, Elevated and Chase behavior', () => {
+test('camera framing targets preserve Auto, Elevated and Chase behavior and anchor Hood to Chase', () => {
   assert.equal(getCameraViewTarget('auto', 0.45), 0);
   assert.equal(getCameraViewTarget('auto', 0.4501), 1);
   assert.equal(getCameraViewTarget('elevated', 0), 0);
   assert.equal(getCameraViewTarget('elevated', 1), 0);
   assert.equal(getCameraViewTarget('chase', 0), 1);
   assert.equal(getCameraViewTarget('chase', 1), 1);
+  assert.equal(getCameraViewTarget('hood', 0), 1);
+  assert.equal(getCameraViewTarget('hood', 1), 1);
 });
 
 test('hood camera anchor clears the body and advances toward the road for each car scale', () => {
@@ -86,4 +97,53 @@ test('selected vehicle hood anchor is model-specific and follows the bodyshell a
   assert.match(viewport, /activePlayerRig\.hoodAnchor\.getWorldPosition\(camera\.position\)/);
   assert.match(viewport, /activePlayerRig\.root\.updateMatrixWorld\(true\)/);
   assert.match(viewport, /isHoodCameraMode\(desiredMode\)/);
+  assert.match(viewport, /stepHoodBlend\(hoodBlend/);
+  assert.match(viewport, /easeCameraBlend\(hoodBlend\)/);
+  assert.match(viewport, /_camBlendPos\.lerpVectors\(_camCurrentPos, _hoodPos, hoodEased\)/);
+  assert.match(viewport, /_camBlendLook\.lerpVectors\(_camCurrentLook, _hoodLook, hoodEased\)/);
+  assert.doesNotMatch(viewport, /camera\.position\.clone\(\)/);
+});
+
+test('hood camera blend smoothly interpolates between chase and onboard across frame rates', () => {
+  for (const fps of [30, 60, 120]) {
+    const dt = 1 / fps;
+    let blend = 0;
+    let prevEased = 0;
+    const stepsHalf = Math.floor((HOOD_TRANSITION_DURATION_SEC * 0.5) * fps);
+
+    for (let i = 0; i < stepsHalf; i++) {
+      blend = stepHoodBlend(blend, true, dt);
+      const eased = easeCameraBlend(blend);
+      assert.ok(eased > prevEased, `blend must advance monotonically at ${fps}Hz`);
+      assert.ok(eased < 1, `blend must not overshoot before completion at ${fps}Hz`);
+      prevEased = eased;
+    }
+
+    const midEased = easeCameraBlend(blend);
+    assert.ok(midEased > 0.35 && midEased < 0.65, `midpoint eased=${midEased} at ${fps}Hz`);
+
+    for (let i = 0; i < fps; i++) {
+      blend = stepHoodBlend(blend, true, dt);
+    }
+    assert.equal(blend, 1);
+    assert.equal(easeCameraBlend(blend), 1);
+
+    let exitPrev = 1;
+    for (let i = 0; i < stepsHalf; i++) {
+      blend = stepHoodBlend(blend, false, dt);
+      const eased = easeCameraBlend(blend);
+      assert.ok(eased < exitPrev, `exit blend must decrease monotonically at ${fps}Hz`);
+      exitPrev = eased;
+    }
+
+    for (let i = 0; i < fps; i++) {
+      blend = stepHoodBlend(blend, false, dt);
+    }
+    assert.equal(blend, 0);
+    assert.equal(easeCameraBlend(blend), 0);
+  }
+
+  assert.equal(getCameraTransitionLift(0), 0);
+  assert.ok(getCameraTransitionLift(0.5) > 0.5);
+  assert.ok(Math.abs(getCameraTransitionLift(1)) < 1e-12);
 });

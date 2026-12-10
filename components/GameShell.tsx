@@ -17,7 +17,7 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   zone: 'drift',
   zoneLabel: 'ALICE · TYHUME DRIFT',
   surface: 'dry_clay',
-  surfaceLabel: 'Red Clay',
+  surfaceLabel: 'Gravel Pass',
   distanceM: 0,
   totalDistanceM: STAGE_TOTAL_METERS,
   elevationM: 520,
@@ -27,11 +27,10 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   gymkhanaScore: 0,
   gymkhanaProgress: 0,
   gymkhanaComplete: false,
-  fogDensity: 0.0042,
+  fogDensity: 0.0014,
   cameraMode: 'auto',
   activeCameraView: 'elevated',
   paceNote: PACE_NOTES[0],
-  rivalGapM: -16,
   offTrackWarning: false,
   offRoadSecondsRemaining: 0,
   recoveryNotice: 'none',
@@ -173,7 +172,7 @@ export default function GameShell() {
             </svg>
 
             <p className="text-sm sm:text-base text-[#E5DDD5] max-w-md leading-relaxed mb-5">
-              Launch across the Tyhume river drift, battle Slate up the R345 switchbacks, thread the Sawmill figure-eight, and race the misty Hogsback plateau ridge.
+              Launch across the Tyhume river drift, attack the R345 switchbacks, thread the Sawmill figure-eight, and race the misty Hogsback plateau ridge.
             </p>
 
             {/* Vehicle Selector Strip */}

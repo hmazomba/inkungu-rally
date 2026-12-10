@@ -15,6 +15,37 @@ export interface TrackSample {
   curvature: number;
 }
 
+function hash2D(ix: number, iz: number): number {
+  const s = Math.sin(ix * 127.1 + iz * 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+function valueNoise2D(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = hash2D(ix, iz);
+  const b = hash2D(ix + 1, iz);
+  const c = hash2D(ix, iz + 1);
+  const d = hash2D(ix + 1, iz + 1);
+  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+}
+
+export function fbm2D(x: number, z: number, octaves = 4): number {
+  let value = 0;
+  let amp = 0.5;
+  let freq = 1;
+  for (let i = 0; i < octaves; i++) {
+    value += amp * valueNoise2D(x * freq, z * freq);
+    freq *= 2.03;
+    amp *= 0.5;
+  }
+  return value;
+}
+
 export interface RiverCrossSection {
   waterY: number;
   halfWidth: number;
@@ -175,7 +206,7 @@ export const PACE_NOTES: PaceNote[] = [
     direction: 'right',
     severity: 3,
     callText: '3 Right Long · Opens',
-    subText: 'R345 Pass · Rival Slate alongside',
+    subText: 'R345 Pass · Open sweeping gravel camber',
     triggerDist: 700,
   },
   {
@@ -664,7 +695,13 @@ export class RallyTrack {
       Math.sin(x * 0.075 + z * 0.06) * 1.2;
 
     let height = s.position.y;
-    const trenchWidth = halfW + 2.6;
+    const visualHalfW =
+      s.zone === 'sawmill'
+        ? halfW
+        : fordWeight(s.distance) > 0.01
+          ? THREE.MathUtils.lerp(3.6, halfW, fordWeight(s.distance))
+          : 3.6;
+    const trenchWidth = visualHalfW + 1.15;
     const alongStart =
       bestIdx === 0
         ? (x - s.position.x) * s.tangent.x + (z - s.position.z) * s.tangent.z
@@ -675,7 +712,7 @@ export class RallyTrack {
       // Deep enough below road ribbon (+0.08..0.11m) that coarse terrain triangles never poke through
       height = s.position.y - 0.95;
     } else {
-      const refEdge = includeRoadTrench ? trenchWidth : halfW;
+      const refEdge = includeRoadTrench ? trenchWidth : visualHalfW;
       const outside =
         bestIdx === 0 && alongStart < -28
           ? Math.max(absLat - refEdge, -28 - alongStart)
@@ -683,7 +720,9 @@ export class RallyTrack {
       const blend = THREE.MathUtils.smoothstep(outside, 0, 14);
       const sideBlend = THREE.MathUtils.smoothstep(lateral, -6, 6);
       const shoulderDrop = includeRoadTrench ? 1 : THREE.MathUtils.smoothstep(outside, 0, 3.6);
-      const baseY = s.position.y - 0.65 * shoulderDrop;
+      const baseY = s.position.y - 0.06 * shoulderDrop;
+      const gullyNoise = fbm2D(x * 0.014, z * 0.014, 3);
+      const gullyCrease = 1 - THREE.MathUtils.smoothstep(Math.abs(gullyNoise - 0.5), 0.02, 0.14);
 
       if (s.zone === 'drift') {
         const upH = Math.min(18, outside * 0.38);
@@ -709,13 +748,21 @@ export class RallyTrack {
           }
         }
       } else if (s.zone === 'switchbacks' || s.zone === 'sawmill') {
-        const upH = Math.min(34, Math.pow(outside, 1.1) * 0.58);
+        const upH = Math.min(36, Math.pow(outside, 1.1) * 0.58);
         const downH = -Math.min(s.position.y - 1.5, Math.pow(outside, 1.05) * 0.44);
-        height = baseY + THREE.MathUtils.lerp(downH, upH, sideBlend) * blend + ridgeNoise * 0.52 * blend;
+        height =
+          baseY +
+          THREE.MathUtils.lerp(downH, upH, sideBlend) * blend +
+          ridgeNoise * 0.52 * blend -
+          gullyCrease * 2.4 * THREE.MathUtils.smoothstep(outside, 3, 22);
       } else {
-        const upH = Math.min(24, outside * 0.42);
+        const upH = Math.min(26, outside * 0.44);
         const downH = Math.min(14, outside * 0.24) * (Math.sin(z * 0.015) > -0.2 ? 1 : -0.6);
-        height = baseY + THREE.MathUtils.lerp(downH, upH, sideBlend) * blend + ridgeNoise * 0.65 * blend;
+        height =
+          baseY +
+          THREE.MathUtils.lerp(downH, upH, sideBlend) * blend +
+          ridgeNoise * 0.65 * blend -
+          gullyCrease * 2.1 * THREE.MathUtils.smoothstep(outside, 3, 22);
       }
     }
 

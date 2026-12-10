@@ -17,15 +17,19 @@ import { buildRallyWorld } from '@/lib/rally/worldBuilder';
 import { SkidAndParticleSystem } from '@/lib/rally/skidAndParticles';
 import { createRadialBlurPass, SpeedRibbonTrail } from '@/lib/rally/speedFx';
 import { getSpeedFeedbackIntensity, SPEED_FEEDBACK } from '@/lib/rally/speedFeedback';
-import { getCameraViewTarget, isHoodCameraMode } from '@/lib/rally/cameraModes';
+import {
+  easeCameraBlend,
+  getCameraTransitionLift,
+  getCameraViewTarget,
+  isHoodCameraMode,
+  stepHoodBlend,
+} from '@/lib/rally/cameraModes';
 import { NearestTrackPoint, OffRoadHudState, OffRoadRecoverySystem } from '@/lib/rally/offRoadRecovery';
 import {
   createInitialCarState,
-  createInitialRivalState,
   FIXED_DT,
   getActivePaceNote,
   stepCarPhysics120Hz,
-  stepRivalAI,
 } from '@/lib/rally/physics';
 import { RallyAudioEngine } from '@/lib/rally/audio';
 import {
@@ -33,7 +37,6 @@ import {
   CameraMode,
   ControlInputs,
   GamePhase,
-  pickOpponentCarSpec,
   TelemetrySnapshot,
   VehicleId,
 } from '@/lib/rally/types';
@@ -55,14 +58,14 @@ interface RallyViewportProps {
 
 const ZONE_LABELS = {
   drift: 'ALICE · TYHUME DRIFT',
-  switchbacks: 'R345 PASS · CLAY SWITCHBACKS',
+  switchbacks: 'R345 PASS · GRAVEL SWITCHBACKS',
   sawmill: 'HOGSBACK SAWMILL · GYMKHANA',
   forest: 'HOGSBACK PLATEAU · INKUNGU FOREST',
   plateau: 'HOGSBACK · MISTY PLATEAU RIDGE',
 } as const;
 
 const SURFACE_LABELS = {
-  dry_clay: 'Red Clay',
+  dry_clay: 'Gravel Pass',
   water_drift: 'Concrete Drift',
   pine_needles: 'Pine Needles',
   mossy_stone: 'Mossy Stone',
@@ -70,11 +73,15 @@ const SURFACE_LABELS = {
 
 // Pre-allocated vectors for zero-GC render loop
 const _renderPos = new THREE.Vector3();
-const _rivalRenderPos = new THREE.Vector3();
 const _camGoal = new THREE.Vector3();
 const _camLookGoal = new THREE.Vector3();
 const _camCurrentPos = new THREE.Vector3();
 const _camCurrentLook = new THREE.Vector3();
+const _hoodPos = new THREE.Vector3();
+const _hoodLook = new THREE.Vector3();
+const _hoodFwd = new THREE.Vector3();
+const _camBlendPos = new THREE.Vector3();
+const _camBlendLook = new THREE.Vector3();
 const _rearL = new THREE.Vector3();
 const _rearR = new THREE.Vector3();
 const _frontL = new THREE.Vector3();
@@ -86,16 +93,17 @@ const _rearTrailR = new THREE.Vector3();
 const _carRight = new THREE.Vector3();
 const _targetPivot = new THREE.Vector3();
 const _fwdDir = new THREE.Vector3();
+const _carFwdUniform = new THREE.Vector3(0, 0, -1);
 const _openSideVec = new THREE.Vector3();
 const _elevGoal = new THREE.Vector3();
 const _chaseGoal = new THREE.Vector3();
 const _rayDir = new THREE.Vector3();
 const _upElev = new THREE.Vector3(0, 10.0, 0);
 const _camRaycaster = new THREE.Raycaster();
-const _clearSky = new THREE.Color(0xe6a173);
-const _mistSky = new THREE.Color(0xc2ccd1);
-const _skyBlend = new THREE.Color(0xe6a173);
-const _clearSun = new THREE.Color(0xffd4a3);
+const _clearSky = new THREE.Color(0xc9d6d2);
+const _mistSky = new THREE.Color(0xc9d6d2);
+const _skyBlend = new THREE.Color(0xc9d6d2);
+const _clearSun = new THREE.Color(0xfff0d4);
 const _mistSun = new THREE.Color(0xe6edf2);
 const _nearestTrack: NearestTrackPoint = {
   position: new THREE.Vector3(),
@@ -105,6 +113,28 @@ const _nearestTrack: NearestTrackPoint = {
   distanceAlongTrack: 0,
   inSawmillArena: false,
 };
+
+let cachedSoftwareGl: boolean | null = null;
+
+function detectSoftwareGl(): boolean {
+  if (cachedSoftwareGl !== null) return cachedSoftwareGl;
+  try {
+    const probe = document.createElement('canvas').getContext('webgl2');
+    if (!probe) {
+      cachedSoftwareGl = true;
+      return true;
+    }
+    const ext = probe.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
+    const gpu = String(probe.getParameter(param));
+    probe.getExtension('WEBGL_lose_context')?.loseContext();
+    cachedSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    return cachedSoftwareGl;
+  } catch {
+    cachedSoftwareGl = false;
+    return false;
+  }
+}
 
 export default function RallyViewport({
   phase,
@@ -120,6 +150,7 @@ export default function RallyViewport({
   onCycleCamera,
   onVehicleLoadingChange,
 }: RallyViewportProps) {
+  const [glRestoreEpoch, setGlRestoreEpoch] = React.useState(0);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const phaseRef = useRef<GamePhase>(phase);
   const cameraModeRef = useRef<CameraMode>(cameraMode);
@@ -180,39 +211,41 @@ export default function RallyViewport({
     const container = mountRef.current;
     if (!container) return;
 
-    const isSoftwareGl = (() => {
-      try {
-        const probe = document.createElement('canvas').getContext('webgl2');
-        if (!probe) return true;
-        const ext = probe.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-        const gpu = String(probe.getParameter(param));
-        probe.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return false;
-      }
-    })();
+    const isSoftwareGl = detectSoftwareGl();
 
+    const initialW = Math.max(1, container.clientWidth);
+    const initialH = Math.max(1, container.clientHeight);
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 1.02;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.setSize(initialW, initialH);
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(renderer.domElement);
 
-    const onContextLost = (e: Event) => e.preventDefault();
+    let disposed = false;
+    let contextLost = renderer.getContext().isContextLost();
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+    };
+    const onContextRestored = () => {
+      contextLost = false;
+      if (!disposed) {
+        setGlRestoreEpoch((epoch) => epoch + 1);
+      }
+    };
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
     const scene = new THREE.Scene();
     scene.background = _clearSky.clone();
-    const fog = new THREE.FogExp2(0xe6a173, 0.0042);
+    const fog = new THREE.FogExp2(0xc9d6d2, 0.0014);
     scene.fog = fog;
 
     const camera = new THREE.PerspectiveCamera(
@@ -231,13 +264,16 @@ export default function RallyViewport({
       fragmentShader: `uniform float uMist; uniform vec3 uSun; varying vec3 vDir;
         void main() {
           vec3 direction = normalize(vDir); float h = max(direction.y, 0.0);
-          vec3 col = mix(vec3(1.0,0.78,0.57), vec3(0.91,0.50,0.31), smoothstep(0.0,0.30,h));
-          col = mix(col, vec3(0.32,0.45,0.58), smoothstep(0.20,0.90,h));
-          float sun = max(dot(direction, normalize(uSun)),0.0);
-          col += vec3(1.0,0.72,0.40) * pow(sun, 24.0) * 0.5;
-          col += vec3(1.0,0.91,0.73) * smoothstep(0.997,0.9994,sun);
-          col = mix(col, vec3(0.59,0.66,0.69), uMist * 0.75);
-          gl_FragColor = vec4(col,1.0);
+          vec3 horizon = vec3(0.79, 0.84, 0.82);
+          vec3 warmLow = vec3(0.92, 0.87, 0.74);
+          vec3 skyZenith = vec3(0.38, 0.60, 0.80);
+          vec3 col = mix(horizon, warmLow, smoothstep(0.0, 0.14, h) * (1.0 - smoothstep(0.14, 0.42, h)));
+          col = mix(col, skyZenith, smoothstep(0.10, 0.75, h));
+          float sun = max(dot(direction, normalize(uSun)), 0.0);
+          col += vec3(1.0, 0.86, 0.62) * pow(sun, 18.0) * 0.36;
+          col += vec3(1.0, 0.96, 0.86) * smoothstep(0.997, 0.9994, sun);
+          col = mix(col, vec3(0.79, 0.84, 0.82), uMist * 0.78);
+          gl_FragColor = vec4(col, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
@@ -248,14 +284,17 @@ export default function RallyViewport({
     scene.add(skyDome);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    const roomEnv = new RoomEnvironment();
+    const envRT = pmremGenerator.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
     scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.28;
     pmremGenerator.dispose();
 
-    const hemiLight = new THREE.HemisphereLight(0x8bb6d9, 0x733a1f, 0.95);
+    const hemiLight = new THREE.HemisphereLight(0x9bc4e2, 0x344a1e, 0.72);
     scene.add(hemiLight);
 
-    const sunLight = new THREE.DirectionalLight(_clearSun.clone(), 2.8);
+    const sunLight = new THREE.DirectionalLight(0xfff0d4, 2.25);
     sunLight.position.set(68, 38, -52);
     sunLight.castShadow = !isSoftwareGl;
     sunLight.shadow.mapSize.set(2048, 2048);
@@ -278,8 +317,6 @@ export default function RallyViewport({
 
     // Persistent Player Headlight Rig (prevents SpotLight shader recompiles across swaps)
     let activePlayerRig: RiggedRallyVehicle | null = null;
-    let activeRivalRig: RiggedRallyVehicle | null = null;
-    let currentRivalId: VehicleId = pickOpponentCarSpec(selectedVehicleRef.current).id;
 
     const playerHeadlights = createPlayerHeadlightRig();
     scene.add(playerHeadlights.group);
@@ -290,8 +327,8 @@ export default function RallyViewport({
     // 4 dynamic 3D speed ribbon trails (rear spoiler wingtips + rear tire wakes)
     const wingTrailL = new SpeedRibbonTrail(0xfff2dc, 24);
     const wingTrailR = new SpeedRibbonTrail(0xfff2dc, 24);
-    const tireTrailL = new SpeedRibbonTrail(0xf5cba3, 24);
-    const tireTrailR = new SpeedRibbonTrail(0xf5cba3, 24);
+    const tireTrailL = new SpeedRibbonTrail(0xd6c3a5, 24);
+    const tireTrailR = new SpeedRibbonTrail(0xd6c3a5, 24);
     scene.add(wingTrailL.mesh, wingTrailR.mesh, tireTrailL.mesh, tireTrailR.mesh);
     const resetAllTrails = () => {
       wingTrailL.reset();
@@ -303,19 +340,33 @@ export default function RallyViewport({
     // Post-processing pipeline (GPU only; Software WebGL renders single-pass directly)
     const radialBlurPass = createRadialBlurPass();
     let composer: EffectComposer | null = null;
+    let renderPass: RenderPass | null = null;
+    let outputPass: OutputPass | null = null;
     if (!isSoftwareGl) {
-      composer = new EffectComposer(renderer);
+      const supportsHalfFloatTarget =
+        renderer.extensions.has('EXT_color_buffer_float') ||
+        renderer.extensions.has('EXT_color_buffer_half_float');
+      const composerTarget = supportsHalfFloatTarget
+        ? undefined
+        : new THREE.WebGLRenderTarget(
+            initialW * renderer.getPixelRatio(),
+            initialH * renderer.getPixelRatio(),
+            { type: THREE.UnsignedByteType }
+          );
+      composer = new EffectComposer(renderer, composerTarget);
       composer.setPixelRatio(renderer.getPixelRatio());
-      composer.setSize(Math.max(1, container.clientWidth), Math.max(1, container.clientHeight));
-      composer.addPass(new RenderPass(scene, camera));
+      composer.setSize(initialW, initialH);
+      renderPass = new RenderPass(scene, camera);
+      outputPass = new OutputPass();
+      composer.addPass(renderPass);
       composer.addPass(radialBlurPass);
-      composer.addPass(new OutputPass());
+      composer.addPass(outputPass);
     }
 
     const pixelRatio = renderer.getPixelRatio();
     let viewportHeight = Math.max(1, container.clientHeight);
 
-    // Dynamic 3-car GLB loader/swapper for both player and opponent ("Slate") with caching
+    // Dynamic 3-car GLB loader/swapper for the active player vehicle with caching
     const loadedGlbCache = new Map<VehicleId, RiggedRallyVehicle>();
     const inFlightLoads = new Map<VehicleId, Promise<RiggedRallyVehicle>>();
     let swapToken = 0;
@@ -343,44 +394,29 @@ export default function RallyViewport({
       return promise;
     };
 
-    const syncVehiclesToScene = async (playerId: VehicleId, forceNewOpponent = false) => {
+    const syncVehiclesToScene = async (playerId: VehicleId) => {
       const myToken = ++swapToken;
-      if (forceNewOpponent || currentRivalId === playerId) {
-        currentRivalId = pickOpponentCarSpec(playerId).id;
-      }
-      const rivalId = currentRivalId;
-
-      const needsFetch = !loadedGlbCache.has(playerId) || !loadedGlbCache.has(rivalId);
+      const needsFetch = !loadedGlbCache.has(playerId);
       if (needsFetch) {
         callbacksRef.current.onVehicleLoadingChange?.(true);
       }
 
       try {
-        const [playerRig, rivalRig] = await Promise.all([
-          getOrLoadGlb(playerId),
-          getOrLoadGlb(rivalId),
-        ]);
+        const playerRig = await getOrLoadGlb(playerId);
         if (disposed || myToken !== swapToken) {
           return;
         }
         if (activePlayerRig && activePlayerRig !== playerRig) {
           scene.remove(activePlayerRig.root);
         }
-        if (activeRivalRig && activeRivalRig !== rivalRig) {
-          scene.remove(activeRivalRig.root);
-        }
         activePlayerRig = playerRig;
-        activeRivalRig = rivalRig;
         if (activePlayerRig.root.parent !== scene) {
           scene.add(activePlayerRig.root);
-        }
-        if (activeRivalRig.root.parent !== scene) {
-          scene.add(activeRivalRig.root);
         }
         resetAllTrails();
         syncCarMeshes();
       } catch (err) {
-        console.warn(`Failed to load GLB vehicles (${playerId} vs ${rivalId}):`, err);
+        console.warn(`Failed to load GLB vehicle (${playerId}):`, err);
       } finally {
         if (!disposed && myToken === swapToken) {
           callbacksRef.current.onVehicleLoadingChange?.(false);
@@ -389,7 +425,7 @@ export default function RallyViewport({
     };
 
     swapVehicleFnRef.current = (id: VehicleId) => {
-      void syncVehiclesToScene(id, false);
+      void syncVehiclesToScene(id);
     };
 
     const audio = new RallyAudioEngine();
@@ -404,7 +440,6 @@ export default function RallyViewport({
     let manualTrackResetQueued = false;
 
     let carState = createInitialCarState(track);
-    let rivalState = createInitialRivalState(track);
     let elapsedSec = 0;
     let bestTimeSec: number | null = null;
     try {
@@ -418,6 +453,7 @@ export default function RallyViewport({
     let totalTime = 0;
     let lastHudEmit = 0;
     let cameraViewBlend = 0;
+    let hoodBlend = 0;
     let stageFinishedFlag = false;
 
     let renderYawNow = 0;
@@ -479,38 +515,21 @@ export default function RallyViewport({
       playerHeadlights.group.position.copy(_renderPos);
       playerHeadlights.group.position.y += renderBounce + (activePlayerRig?.visualGroundOffset ?? 0);
       playerHeadlights.group.rotation.set(0, renderYawNow, 0);
-
-      _rivalRenderPos.lerpVectors(rivalState.prevPos, rivalState.pos, a);
-      const rivalYaw = lerpAngle(rivalState.prevYaw, rivalState.yaw, a);
-      const rivalPitch = THREE.MathUtils.lerp(rivalState.prevPitch, rivalState.pitch, a);
-      const rivalRoll = THREE.MathUtils.lerp(rivalState.prevRoll, rivalState.roll, a);
-      const rivalSteer = THREE.MathUtils.lerp(rivalState.prevSteerAngle, rivalState.steerAngle, a);
-      const rivalSpin = THREE.MathUtils.lerp(rivalState.prevWheelSpin, rivalState.wheelSpin, a);
-
-      if (activeRivalRig) {
-        activeRivalRig.root.position.copy(_rivalRenderPos);
-        activeRivalRig.root.rotation.set(0, rivalYaw, 0);
-        alignVehicleToGround(activeRivalRig, true);
-        settleWheels(activeRivalRig, true);
-        activeRivalRig.bodyPivot.rotation.set(rivalPitch, 0, rivalRoll);
-        activeRivalRig.wheels.fl.rotation.y = rivalSteer;
-        activeRivalRig.wheels.fr.rotation.y = rivalSteer;
-        for (let i = 0; i < activeRivalRig.wheelSpinMeshes.length; i++) {
-          activeRivalRig.wheelSpinMeshes[i].rotation.x = -rivalSpin;
-        }
-      }
     };
 
     const resetStage = () => {
       carState = createInitialCarState(track);
-      rivalState = createInitialRivalState(track);
       elapsedSec = 0;
       accumulator = 0;
       stageFinishedFlag = false;
       fx.reset();
       resetAllTrails();
       radialBlurPass.uniforms.uStrength.value = 0;
-      radialBlurPass.uniforms.uShockTime.value = 99;
+      radialBlurPass.uniforms.uImpact.value = 0;
+      playerHeadlights.headlightLeft.intensity = 0;
+      playerHeadlights.headlightRight.intensity = 0;
+      (playerHeadlights.headlightConeL.material as THREE.MeshBasicMaterial).opacity = 0;
+      (playerHeadlights.headlightConeR.material as THREE.MeshBasicMaterial).opacity = 0;
       camera.fov = SPEED_FEEDBACK.baseFov;
       camera.updateProjectionMatrix();
       offRoadRecovery.resetTimers();
@@ -518,9 +537,12 @@ export default function RallyViewport({
       recoveryFlashTimer = 0;
       manualTrackResetQueued = false;
       world.barriers.reset();
+      world.resetWaterRipples();
       audio.resetNotes();
       syncCarMeshes();
 
+      cameraViewBlend = getCameraViewTarget(cameraModeRef.current, 0);
+      hoodBlend = phaseRef.current === 'playing' && isHoodCameraMode(cameraModeRef.current) ? 1 : 0;
       _camCurrentPos.set(carState.pos.x - 5.5, carState.pos.y + 10.5, carState.pos.z + 9.5);
       _camCurrentLook.set(carState.pos.x, carState.pos.y + 1.2, carState.pos.z);
       camera.position.copy(_camCurrentPos);
@@ -528,10 +550,10 @@ export default function RallyViewport({
     };
     resetFnRef.current = () => {
       resetStage();
-      void syncVehiclesToScene(selectedVehicleRef.current, true);
+      void syncVehiclesToScene(selectedVehicleRef.current);
     };
     resetStage();
-    void syncVehiclesToScene(selectedVehicleRef.current, false);
+    void syncVehiclesToScene(selectedVehicleRef.current);
 
     const keys = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
@@ -570,12 +592,8 @@ export default function RallyViewport({
     };
     window.addEventListener('resize', onResize);
 
-    if (!isSoftwareGl) {
-      renderer.compile(scene, camera);
-    }
-
+    let compiledScene = false;
     let frameId = 0;
-    let disposed = false;
     let lastNow = performance.now();
     // Opt-in local inspection of the real scene, vehicles, water shader and FX.
     let auditFrozen = false;
@@ -593,10 +611,6 @@ export default function RallyViewport({
           carState.prevPos.copy(carState.pos);
           carState.yaw = carState.prevYaw = Math.atan2(-sample.tangent.x, -sample.tangent.z);
           carState.speedMs = speedMs;
-          rivalState.distanceM = distanceM + 16;
-          const rivalSample = track.getSampleAtDistance(rivalState.distanceM);
-          rivalState.yaw = rivalState.prevYaw = Math.atan2(-rivalSample.tangent.x, -rivalSample.tangent.z);
-          stepRivalAI(rivalState, distanceM, track, FIXED_DT);
           syncCarMeshes();
           resetAllTrails();
           const right = sample.right;
@@ -607,18 +621,19 @@ export default function RallyViewport({
             [offsets.frontZ, -offsets.halfTrack], [offsets.frontZ, offsets.halfTrack],
           ].map(([z, x]) => carState.pos.clone().addScaledVector(tangent, -z).addScaledVector(right, x));
           fx.reset();
-          for (let i = 0; i < 12; i++) {
-            totalTime += 1 / 60;
-            world.updateAtmosphere(totalTime, fog.density, 0);
-            fx.emitWheelEffects(wheels[0], wheels[1], right, speedMs, 0, 'dry_clay', false,
-              wheels[2], wheels[3], 1 / 60, { track, grounded: true, ripple: world.addWaterRipple });
-            fx.update(1 / 60);
-          }
-          world.updateAtmosphere(totalTime, fog.density, 0);
           camera.position.copy(carState.pos).addScaledVector(tangent, -10).addScaledVector(right, -5);
           camera.position.y += 6;
           camera.lookAt(carState.pos.clone().addScaledVector(tangent, 8));
           camera.fov = 58; camera.updateProjectionMatrix();
+          _carFwdUniform.set(-Math.sin(carState.yaw), 0, -Math.cos(carState.yaw));
+          for (let i = 0; i < 12; i++) {
+            totalTime += 1 / 60;
+            world.updateAtmosphere(totalTime, fog.density, 0, carState.pos, _carFwdUniform, speedMs);
+            fx.emitWheelEffects(wheels[0], wheels[1], right, speedMs, 0, 'dry_clay', false,
+              wheels[2], wheels[3], 1 / 60, { track, grounded: true, ripple: world.addWaterRipple });
+            fx.update(1 / 60, camera.position);
+          }
+          world.updateAtmosphere(totalTime, fog.density, 0, carState.pos, _carFwdUniform, speedMs);
           sunLight.position.copy(carState.pos).add(new THREE.Vector3(68, 38, -52));
           sunLight.target.position.copy(carState.pos);
           const gl = renderer.getContext();
@@ -639,10 +654,17 @@ export default function RallyViewport({
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
+      if (disposed || contextLost || gl.isContextLost()) {
+        frameId = window.setTimeout(cb, 80);
+        return;
+      }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
       const poll = () => {
-        if (disposed) return;
+        if (disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
         const status = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (status === gl.UNSIGNALED) {
           frameId = window.setTimeout(poll, 5);
@@ -682,13 +704,13 @@ export default function RallyViewport({
       lastNow = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 1 / 30);
       totalTime += dt;
-      radialBlurPass.uniforms.uShockTime.value += dt;
 
       const curPhase = phaseRef.current;
       const inputs = readInputs();
 
       if (curPhase === 'title') {
         // Showcase the active player vehicle up close in a golden-hour 3D turntable orbit at the Alice start line
+        hoodBlend = 0;
         const panAngle = totalTime * 0.28 + 0.55;
         _camCurrentPos.set(
           carState.pos.x + Math.cos(panAngle) * 7.6,
@@ -703,13 +725,16 @@ export default function RallyViewport({
           camera.updateProjectionMatrix();
         }
         radialBlurPass.uniforms.uStrength.value = 0;
+        radialBlurPass.uniforms.uImpact.value = 0;
+        playerHeadlights.headlightLeft.intensity = 0;
+        playerHeadlights.headlightRight.intensity = 0;
+        (playerHeadlights.headlightConeL.material as THREE.MeshBasicMaterial).opacity = 0;
+        (playerHeadlights.headlightConeR.material as THREE.MeshBasicMaterial).opacity = 0;
         resetAllTrails();
 
         sunLight.position.set(carState.pos.x + 68, carState.pos.y + 38, carState.pos.z - 52);
         sunLight.target.position.copy(carState.pos);
 
-        stepRivalAI(rivalState, rivalState.distanceM + 25, track, dt);
-        if (rivalState.distanceM >= STAGE_TOTAL_METERS - 25) rivalState.distanceM = 350;
         syncCarMeshes();
         audio.update(1200, 0, 0, 0, 'dry_clay', false);
       } else if (curPhase === 'playing') {
@@ -727,10 +752,8 @@ export default function RallyViewport({
             FIXED_DT,
             activeSpec,
             activeWheelRadius,
-            world.solidColliders,
-            () => { radialBlurPass.uniforms.uShockTime.value = 0; }
+            world.solidColliders
           );
-          stepRivalAI(rivalState, carState.distanceM, track, FIXED_DT);
           accumulator -= FIXED_DT;
         }
 
@@ -789,13 +812,11 @@ export default function RallyViewport({
 
         // Test & simulate breakable guardrails, chevron signs, and apex cones
         world.barriers.update(dt, carState.pos, carState.vel, carState.distanceM, (impactSpeed) => {
-          radialBlurPass.uniforms.uShockTime.value = 0;
           carState.impactShake = Math.min(0.85, Math.max(carState.impactShake, 0.28 + impactSpeed / 36));
           audio.triggerImpact(Math.min(1.0, 0.35 + impactSpeed / 28));
         });
 
         if (carState.impactShake > prevShake + 0.12) {
-          radialBlurPass.uniforms.uShockTime.value = 0;
           audio.triggerImpact(carState.impactShake);
         }
 
@@ -834,7 +855,6 @@ export default function RallyViewport({
           dt,
           { track, grounded: carState.isGrounded, ripple: world.addWaterRipple }
         );
-        fx.update(dt);
 
         const speedKmhNow = carState.speedMs * 3.6;
         const speedIntensity = getSpeedFeedbackIntensity(speedKmhNow, inputs.brake, inputs.handbrake);
@@ -851,15 +871,18 @@ export default function RallyViewport({
         tireTrailL.update(_rearTrailL, _carRight, speedIntensity, dt, 0.095);
         tireTrailR.update(_rearTrailR, _carRight, speedIntensity, dt, 0.095);
 
-        const mistFactor = THREE.MathUtils.smoothstep(carState.distanceM, 1380, 1820);
-        const targetFogDensity = THREE.MathUtils.lerp(0.0042, 0.021, mistFactor);
+        const mistFactor = Math.max(
+          THREE.MathUtils.smoothstep(carState.elevationM, 930, 1140),
+          THREE.MathUtils.smoothstep(carState.distanceM, 1380, 1820)
+        );
+        const targetFogDensity = THREE.MathUtils.lerp(0.0014, 0.0065, mistFactor);
         fog.density = THREE.MathUtils.damp(fog.density, targetFogDensity, 3.2, dt);
 
         _skyBlend.copy(_clearSky).lerp(_mistSky, mistFactor);
         skyMat.uniforms.uMist.value = mistFactor;
         fog.color.copy(_skyBlend);
         sunLight.color.copy(_clearSun).lerp(_mistSun, mistFactor);
-        sunLight.intensity = THREE.MathUtils.lerp(2.8, 1.5, mistFactor);
+        sunLight.intensity = THREE.MathUtils.lerp(2.25, 1.55, mistFactor);
 
         const beamAlpha = THREE.MathUtils.clamp(mistFactor * 1.3, 0, 1);
         playerHeadlights.headlightLeft.intensity = beamAlpha * 42;
@@ -927,24 +950,49 @@ export default function RallyViewport({
         _camCurrentLook.y = THREE.MathUtils.damp(_camCurrentLook.y, _camLookGoal.y, camLookDamp, dt);
         _camCurrentLook.z = THREE.MathUtils.damp(_camCurrentLook.z, _camLookGoal.z, camLookDamp, dt);
 
-        const shakeAmt = carState.impactShake * 0.22;
-        if (hoodMode && activePlayerRig) {
+        hoodBlend = stepHoodBlend(hoodBlend, hoodMode && Boolean(activePlayerRig), dt);
+        const hoodEased = activePlayerRig ? easeCameraBlend(hoodBlend) : 0;
+
+        const shakeAmp = carState.impactShake * 0.12;
+        const shakeX = shakeAmp * Math.sin(totalTime * 58.0);
+        const shakeY = shakeAmp * Math.cos(totalTime * 71.0) * 0.85;
+        const shakeZ = shakeAmp * Math.sin(totalTime * 47.0 + 1.3);
+        if (hoodEased >= 1 && activePlayerRig) {
           // The anchor is parented under bodyPivot and root, inheriting steering
           // orientation, suspension pitch/roll, and recovery transforms.
           activePlayerRig.root.updateMatrixWorld(true);
           activePlayerRig.hoodAnchor.getWorldPosition(camera.position);
-          activePlayerRig.hoodAnchor.getWorldDirection(_fwdDir).negate();
-          const hoodLookTarget = camera.position.clone().addScaledVector(_fwdDir, 16);
-          hoodLookTarget.y -= 1.6;
-          camera.lookAt(hoodLookTarget);
+          activePlayerRig.hoodAnchor.getWorldDirection(_hoodFwd).negate();
+          _hoodLook.copy(camera.position).addScaledVector(_hoodFwd, 16);
+          _hoodLook.x += shakeX * 1.1;
+          _hoodLook.y += -1.6 + shakeY * 1.4;
+          camera.lookAt(_hoodLook);
+        } else if (hoodEased > 0 && activePlayerRig) {
+          activePlayerRig.root.updateMatrixWorld(true);
+          activePlayerRig.hoodAnchor.getWorldPosition(_hoodPos);
+          activePlayerRig.hoodAnchor.getWorldDirection(_hoodFwd).negate();
+          _hoodLook.copy(_hoodPos).addScaledVector(_hoodFwd, 16);
+          _hoodLook.x += shakeX * 1.1 * hoodEased;
+          _hoodLook.y += -1.6 + shakeY * 1.4 * hoodEased;
+
+          const shakeScale = 1 - hoodEased;
+          _camBlendPos.lerpVectors(_camCurrentPos, _hoodPos, hoodEased);
+          _camBlendPos.x += shakeX * shakeScale;
+          _camBlendPos.y += getCameraTransitionLift(hoodEased) + shakeY * shakeScale;
+          _camBlendPos.z += shakeZ * shakeScale;
+          _camBlendLook.lerpVectors(_camCurrentLook, _hoodLook, hoodEased);
+
+          camera.position.copy(_camBlendPos);
+          camera.lookAt(_camBlendLook);
         } else {
           camera.position.set(
-            _camCurrentPos.x + (Math.random() - 0.5) * shakeAmt,
-            _camCurrentPos.y + (Math.random() - 0.5) * shakeAmt,
-            _camCurrentPos.z + (Math.random() - 0.5) * shakeAmt
+            _camCurrentPos.x + shakeX,
+            _camCurrentPos.y + shakeY,
+            _camCurrentPos.z + shakeZ
           );
           camera.lookAt(_camCurrentLook);
         }
+        fx.update(dt, camera.position);
 
         const targetFov = THREE.MathUtils.lerp(SPEED_FEEDBACK.baseFov, SPEED_FEEDBACK.maxFov, speedIntensity);
         if (Math.abs(camera.fov - targetFov) > 0.02) {
@@ -957,6 +1005,7 @@ export default function RallyViewport({
           6.0,
           dt
         );
+        radialBlurPass.uniforms.uImpact.value = THREE.MathUtils.clamp(carState.impactShake / 0.85, 0, 1);
 
         sunLight.position.set(_renderPos.x + 68, _renderPos.y + 38, _renderPos.z - 52);
         sunLight.target.position.copy(_renderPos);
@@ -1013,7 +1062,6 @@ export default function RallyViewport({
             cameraMode: desiredMode,
             activeCameraView: hoodMode ? 'hood' : cameraViewBlend > 0.5 ? 'chase' : 'elevated',
             paceNote: activeNote,
-            rivalGapM: Math.round(carState.distanceM - rivalState.distanceM),
             offTrackWarning: offRoadHudState.isOffRoad,
             offRoadSecondsRemaining: offRoadHudState.secondsRemaining,
             recoveryNotice: offRoadHudState.isOffRoad
@@ -1025,18 +1073,33 @@ export default function RallyViewport({
         }
       } else {
         radialBlurPass.uniforms.uStrength.value = 0;
+        radialBlurPass.uniforms.uImpact.value = 0;
         audio.update(1100, 0, 0, 0, carState.surface, false);
       }
 
       skyDome.position.copy(camera.position);
       const gymProgressNow = THREE.MathUtils.clamp(carState.gymkhanaAngleAccum / (Math.PI * 2), 0, 1);
-      world.updateAtmosphere(totalTime, fog.density, gymProgressNow);
+      _carFwdUniform.set(-Math.sin(renderYawNow), 0, -Math.cos(renderYawNow));
+      world.updateAtmosphere(
+        totalTime,
+        fog.density,
+        gymProgressNow,
+        _renderPos,
+        _carFwdUniform,
+        carState.speedMs
+      );
       fx.setAtmosphere(viewportHeight * pixelRatio, camera.fov, _skyBlend, fog.density);
 
-      if (composer) {
-        composer.render();
-      } else {
-        renderer.render(scene, camera);
+      if (!contextLost && !renderer.getContext().isContextLost()) {
+        if (!isSoftwareGl && !compiledScene) {
+          compiledScene = true;
+          renderer.compile(scene, camera);
+        }
+        if (composer) {
+          composer.render();
+        } else {
+          renderer.render(scene, camera);
+        }
       }
 
       if (isSoftwareGl) {
@@ -1047,7 +1110,9 @@ export default function RallyViewport({
     };
 
     if (isSoftwareGl) {
-      renderer.render(scene, camera);
+      if (!contextLost && !renderer.getContext().isContextLost()) {
+        renderer.render(scene, camera);
+      }
       afterDraw(tick);
     } else {
       frameId = requestAnimationFrame(tick);
@@ -1063,6 +1128,7 @@ export default function RallyViewport({
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('resize', onResize);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       loadedGlbCache.forEach((rig) => rig.dispose?.());
       loadedGlbCache.clear();
       inFlightLoads.clear();
@@ -1070,13 +1136,16 @@ export default function RallyViewport({
       wingTrailR.dispose();
       tireTrailL.dispose();
       tireTrailR.dispose();
+      renderPass?.dispose();
       radialBlurPass.dispose();
+      outputPass?.dispose();
       composer?.dispose();
       playerHeadlights.dispose();
       audio.dispose();
       fx.dispose();
       skyGeo.dispose();
       skyMat.dispose();
+      world.disposeEnvironment();
       world.dispose();
       disposeMaterials();
       envRT.dispose();
@@ -1085,7 +1154,7 @@ export default function RallyViewport({
         container.removeChild(renderer.domElement);
       }
     };
-  }, [touchInputsRef]);
+  }, [touchInputsRef, glRestoreEpoch]);
 
   return <div ref={mountRef} className="w-full h-full relative bg-[#181412]" />;
 }

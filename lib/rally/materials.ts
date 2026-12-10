@@ -46,10 +46,10 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
 }
 
 /**
- * Generates paired procedural CanvasTextures (Albedo, Roughness, Bump) for the rutted rally road:
- * - Burnt terracotta clay base (#b84b26)
- * - Compacted darker wheel-track grooves at u = 0.32 and u = 0.68
- * - Dusty lighter shoulders at u < 0.14 and u > 0.86
+ * Generates paired procedural CanvasTextures (Albedo, Roughness, Bump) for the weathered Eastern Cape gravel/earth road:
+ * - Natural ochre-earth gravel base (#8f6d4a)
+ * - Compacted darker wheel-track grooves at u = 0.32 and u = 0.68 (#634830)
+ * - Weathered gravel edges at u < 0.14 and u > 0.86
  */
 function createRuttedRoadTextures(maxAniso: number): {
   albedo: THREE.CanvasTexture;
@@ -61,51 +61,51 @@ function createRuttedRoadTextures(maxAniso: number): {
   const [cRgh, ctxRgh] = makeCanvas(S, S);
   const [cBmp, ctxBmp] = makeCanvas(S, S);
 
-  // 1. Base fills
-  ctxAlb.fillStyle = '#b84b26';
+  // 1. Base fills: weathered ochre-earth (#8f6d4a)
+  ctxAlb.fillStyle = '#8f6d4a';
   ctxAlb.fillRect(0, 0, S, S);
 
-  ctxRgh.fillStyle = '#d4d4d4'; // ~0.83 roughness
+  ctxRgh.fillStyle = '#efefef'; // ~0.94 matte gravel roughness
   ctxRgh.fillRect(0, 0, S, S);
 
   ctxBmp.fillStyle = '#909090'; // mid elevation
   ctxBmp.fillRect(0, 0, S, S);
 
-  // 2. Dusty lighter shoulders (u < 0.16 and u > 0.84)
+  // 2. Lighter weathered gravel shoulders (u < 0.16 and u > 0.84)
   const shoulderL = ctxAlb.createLinearGradient(0, 0, S * 0.18, 0);
-  shoulderL.addColorStop(0, 'rgba(218, 155, 108, 0.72)');
-  shoulderL.addColorStop(1, 'rgba(218, 155, 108, 0)');
+  shoulderL.addColorStop(0, 'rgba(176, 152, 120, 0.72)');
+  shoulderL.addColorStop(1, 'rgba(176, 152, 120, 0)');
   ctxAlb.fillStyle = shoulderL;
   ctxAlb.fillRect(0, 0, S * 0.18, S);
 
   const shoulderR = ctxAlb.createLinearGradient(S, 0, S * 0.82, 0);
-  shoulderR.addColorStop(0, 'rgba(218, 155, 108, 0.72)');
-  shoulderR.addColorStop(1, 'rgba(218, 155, 108, 0)');
+  shoulderR.addColorStop(0, 'rgba(176, 152, 120, 0.72)');
+  shoulderR.addColorStop(1, 'rgba(176, 152, 120, 0)');
   ctxAlb.fillStyle = shoulderR;
   ctxAlb.fillRect(S * 0.82, 0, S * 0.18, S);
 
   // Shoulders are rougher in roughnessMap
-  ctxRgh.fillStyle = 'rgba(248, 248, 248, 0.75)';
+  ctxRgh.fillStyle = 'rgba(250, 250, 250, 0.75)';
   ctxRgh.fillRect(0, 0, S * 0.12, S);
   ctxRgh.fillRect(S * 0.88, 0, S * 0.12, S);
 
-  // 3. Compacted darker wheel-track grooves at u = 0.32 and u = 0.68
+  // 3. Compacted darker wheel-track grooves at u = 0.32 and u = 0.68 (#634830)
   const drawRut = (uCenter: number) => {
     const cx = uCenter * S;
     const halfW = S * 0.085;
 
     const gAlb = ctxAlb.createLinearGradient(cx - halfW, 0, cx + halfW, 0);
-    gAlb.addColorStop(0, 'rgba(72, 26, 12, 0)');
-    gAlb.addColorStop(0.5, 'rgba(72, 26, 12, 0.62)');
-    gAlb.addColorStop(1, 'rgba(72, 26, 12, 0)');
+    gAlb.addColorStop(0, 'rgba(99, 72, 48, 0)');
+    gAlb.addColorStop(0.5, 'rgba(99, 72, 48, 0.72)');
+    gAlb.addColorStop(1, 'rgba(99, 72, 48, 0)');
     ctxAlb.fillStyle = gAlb;
     ctxAlb.fillRect(cx - halfW, 0, halfW * 2, S);
 
-    // Compacted grooves are slightly smoother/glossier
+    // Compacted gravel grooves remain matte (~0.81) rather than glossy plastic
     const gRgh = ctxRgh.createLinearGradient(cx - halfW, 0, cx + halfW, 0);
-    gRgh.addColorStop(0, 'rgba(130, 130, 130, 0)');
-    gRgh.addColorStop(0.5, 'rgba(95, 95, 95, 0.85)');
-    gRgh.addColorStop(1, 'rgba(130, 130, 130, 0)');
+    gRgh.addColorStop(0, 'rgba(235, 235, 235, 0)');
+    gRgh.addColorStop(0.5, 'rgba(206, 206, 206, 0.75)');
+    gRgh.addColorStop(1, 'rgba(235, 235, 235, 0)');
     ctxRgh.fillStyle = gRgh;
     ctxRgh.fillRect(cx - halfW, 0, halfW * 2, S);
 
@@ -120,13 +120,13 @@ function createRuttedRoadTextures(maxAniso: number): {
   drawRut(0.32);
   drawRut(0.68);
 
-  // 4. Longitudinal scrape streaks & scattered clay/gravel grain
+  // 4. Longitudinal scrape streaks & scattered gravel/earth grain
   for (let i = 0; i < 6500; i++) {
     const x = Math.random() * S;
     const y = Math.random() * S;
     const sz = 1 + Math.random() * 2.4;
     const dark = Math.random() > 0.45;
-    ctxAlb.fillStyle = dark ? 'rgba(65, 25, 12, 0.22)' : 'rgba(228, 165, 118, 0.2)';
+    ctxAlb.fillStyle = dark ? 'rgba(84, 62, 42, 0.24)' : 'rgba(196, 174, 142, 0.24)';
     ctxAlb.fillRect(x, y, sz, sz * (1.2 + Math.random() * 2.5));
 
     const bVal = dark ? 80 + Math.floor(Math.random() * 40) : 170 + Math.floor(Math.random() * 60);
@@ -333,46 +333,47 @@ export function createWorldMaterials(renderer: THREE.WebGLRenderer): {
       flatShading: true,
     }),
     pineBark: new THREE.MeshStandardMaterial({
-      color: 0x453124,
+      color: 0x453326,
       roughness: 1.0,
       metalness: 0.0,
       flatShading: true,
     }),
     yellowwoodLeaf: new THREE.MeshStandardMaterial({
-      color: 0x3b5f35,
+      color: 0xffffff,
       roughness: 1.0,
       metalness: 0.0,
       flatShading: true,
     }),
     yellowwoodBark: new THREE.MeshStandardMaterial({
-      color: 0x615042,
+      color: 0x5c4c3e,
       roughness: 1.0,
       metalness: 0.0,
       flatShading: true,
     }),
     acaciaCanopy: new THREE.MeshStandardMaterial({
-      color: 0x6f7f3c,
+      color: 0x567829,
       roughness: 1.0,
       metalness: 0.0,
       flatShading: true,
     }),
     cliffRock: new THREE.MeshStandardMaterial({
-      color: 0x6e625b,
+      color: 0x5e5a54,
       roughness: 1.0,
       metalness: 0.0,
       flatShading: true,
     }),
     mossRock: new THREE.MeshStandardMaterial({
-      color: 0x576342,
+      color: 0x4f6830,
       roughness: 1.0,
       metalness: 0.0,
       flatShading: true,
     }),
     fernGrass: new THREE.MeshStandardMaterial({
-      color: 0x2d3d22, // Dark scrub bush foliage
-      roughness: 1.0,
+      color: 0xffffff,
+      roughness: 0.94,
       metalness: 0.0,
       flatShading: true,
+      side: THREE.DoubleSide,
     }),
     wildFlower: new THREE.MeshStandardMaterial({
       color: 0xd99e36,
@@ -381,13 +382,13 @@ export function createWorldMaterials(renderer: THREE.WebGLRenderer): {
       flatShading: true,
     }),
     deadWood: new THREE.MeshStandardMaterial({
-      color: 0x382b22, // Dark guardrail post & scrub timber
+      color: 0x3b3128, // Dark guardrail post & scrub timber
       roughness: 1.0,
       metalness: 0.0,
       flatShading: true,
     }),
     clayCutting: new THREE.MeshStandardMaterial({
-      color: 0xa0522d,
+      color: 0x8f6d4a,
       map: textures.roadClay,
       roughness: 1.0,
       metalness: 0.0,
