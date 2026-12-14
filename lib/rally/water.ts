@@ -7,6 +7,16 @@ export const FORD = {
   rampLengthM: 12,
   roadOffsetM: 0.112,
   waterDepthM: 0.12,
+  /** Full depth of the carved river channel beside the ford deck. */
+  riverDepthM: 0.9,
+  /** Stage metres either side of centre where the river ribbon covers the road. */
+  waterHalfLengthM: 11,
+  /** Additional stage metres beyond the water edge over which the road stays damp. */
+  dampLengthM: 16,
+  /** Surface opacity in the shallowest water, so the concrete bed stays readable. */
+  shallowAlpha: 0.34,
+  /** Surface opacity at full river depth. */
+  deepAlpha: 0.8,
 } as const;
 
 export function fordWeight(distanceM: number): number {
@@ -14,11 +24,50 @@ export function fordWeight(distanceM: number): number {
     FORD.flatHalfLengthM, FORD.flatHalfLengthM + FORD.rampLengthM);
 }
 
+/**
+ * Damp-approach mask along the road: fully damp inside the water footprint,
+ * fading to dry over {@link FORD.dampLengthM} metres beyond each shoreline.
+ * This is deliberately independent of coverage/depth so dry approaches read
+ * as wet before the tyres reach the water.
+ */
+export function fordDampWeight(distanceM: number): number {
+  return 1 - THREE.MathUtils.smoothstep(Math.abs(distanceM - FORD.distanceM),
+    FORD.waterHalfLengthM, FORD.waterHalfLengthM + FORD.dampLengthM);
+}
+
 export interface LocalWater {
   surfaceY: number;
   groundY: number;
+  /** Coverage-gated depth (historical semantics used by physics/spray). */
   depth: number;
+  /** Depth before coverage gating, for building independent visual masks. */
+  rawDepth: number;
   coverage: number;
+  /** Shoreline-locked foam mask: high only where water meets the bed/banks. */
+  foam: number;
+  /** Dampness mask: superset of coverage extending onto the approaches/banks. */
+  damp: number;
+}
+
+export function waterDepthNorm(depthM: number): number {
+  return THREE.MathUtils.clamp(depthM / FORD.riverDepthM, 0, 1);
+}
+
+/** Final surface opacity from the depth and coverage masks, kept separate. */
+export function waterAlphaFor(depthM: number, coverage: number): number {
+  return coverage * THREE.MathUtils.lerp(FORD.shallowAlpha, FORD.deepAlpha, waterDepthNorm(depthM));
+}
+
+/**
+ * Foam lives at the shoreline: where the bed rises to the water surface, and
+ * along the coverage edge where the sheet meets the concrete ramps. It is
+ * never derived from the final alpha, so mid-channel water stays foam-free.
+ */
+export function waterFoamMask(depthM: number, coverage: number): number {
+  const waterlineFoam = coverage * (1 - THREE.MathUtils.smoothstep(depthM, 0.015, 0.09));
+  const edgeFoam = 4 * coverage * (1 - coverage) *
+    THREE.MathUtils.smoothstep(depthM, 0.03, 0.08) * 0.55;
+  return THREE.MathUtils.clamp(waterlineFoam * 0.9 + edgeFoam, 0, 1);
 }
 
 /** Time budgets belong to each contact, so dry/airborne wheels cannot bank spray. */
