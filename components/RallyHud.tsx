@@ -14,6 +14,7 @@ import {
   VolumeX,
   Waves,
 } from 'lucide-react';
+import { getCameraModeLabel } from '@/lib/rally/cameraModes';
 import { ControlInputs, TelemetrySnapshot } from '@/lib/rally/types';
 
 interface RallyHudProps {
@@ -68,22 +69,19 @@ export default function RallyHud({
 }: RallyHudProps) {
   const rpmPct = Math.min(100, Math.max(8, (telemetry.rpm / 7600) * 100));
   const gymAngleDeg = Math.round(telemetry.gymkhanaProgress * 360);
+  const cameraModeLabel = getCameraModeLabel(telemetry.cameraMode);
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4 sm:p-6">
       {/* TOP BAR: Compact Stage/Pace-Note Card (center) + Utility Buttons (top-right) */}
       <div className="flex items-start justify-between gap-4">
-        {/* Top-Left: Stage Clock & Rival Gap */}
+        {/* Top-Left: Stage Clock & Distance */}
         <div className="bg-[#181412]/80 border border-white/12 rounded-lg px-3.5 py-2 text-[#F5EFEA]">
           <div className="font-mono-tabular text-lg font-bold leading-none tracking-tight">
             {formatTime(telemetry.elapsedSec)}
           </div>
           <div className="mt-1 flex items-center gap-2 text-[11px] text-[#C8BEB5]">
             <span className="font-mono-tabular">{telemetry.distanceM}m / {telemetry.totalDistanceM}m</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono-tabular">
-              {telemetry.rivalGapM >= 0 ? `+${telemetry.rivalGapM}m` : `${telemetry.rivalGapM}m`} vs Slate
-            </span>
           </div>
         </div>
 
@@ -141,11 +139,12 @@ export default function RallyHud({
           <button
             type="button"
             onClick={onCycleCamera}
-            title="Cycle Camera (C)"
+            aria-label={`Camera mode: ${cameraModeLabel}. Cycle camera (C)`}
+            title={`Camera mode: ${cameraModeLabel} (Cycle with C)`}
             className="h-9 px-2.5 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/14 text-xs font-medium text-[#F5EFEA] flex items-center gap-1.5 transition-colors"
           >
             <Camera className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline capitalize">{telemetry.activeCameraView}</span>
+            <span className="hidden sm:inline">{cameraModeLabel}</span>
           </button>
           <button
             type="button"

@@ -372,7 +372,8 @@ test('dry dust requires valid grounded dry-wheel contact and stays tuned down', 
   // The parked audit pose at 70m differs from physics ground by slope only.
   assert.ok(Math.abs(rearL.y - track.getGroundYAt(rearL.x, rearL.z)) < DRY_WHEEL_GROUND_TOLERANCE_M);
   assert.ok(Math.abs(rearR.y - track.getGroundYAt(rearR.x, rearR.z)) < DRY_WHEEL_GROUND_TOLERANCE_M);
-  const clay = new THREE.Color(0xf5cba3);
+  // Gravel-pass rebrand: dry dust now carries the warm gravel-ochre tint.
+  const gravelDust = new THREE.Color(0xd6c3a5);
   const puffSlots = (fx) => {
     const points = fx.group.children.find((node) => node.isPoints);
     const geo = points.geometry;
@@ -384,7 +385,7 @@ test('dry dust requires valid grounded dry-wheel contact and stays tuned down', 
     for (let i = 0; i < timing.count; i++) {
       if (timing.getY(i) > 0) slots.push({
         x: position.getX(i), z: position.getZ(i),
-        dry: Math.abs(color.getX(i) - clay.r) < 0.02 && Math.abs(color.getY(i) - clay.g) < 0.02 && Math.abs(color.getZ(i) - clay.b) < 0.02,
+        dry: Math.abs(color.getX(i) - gravelDust.r) < 0.02 && Math.abs(color.getY(i) - gravelDust.g) < 0.02 && Math.abs(color.getZ(i) - gravelDust.b) < 0.02,
         endSize: shape.getY(i), peakAlpha: shape.getZ(i),
       });
     }
@@ -432,7 +433,9 @@ test('dry dust requires valid grounded dry-wheel contact and stays tuned down', 
       'water_drift', false, wetL, wetR, 1 / 60, { track, grounded: true, ripple() {} });
     const wetSlots = puffSlots(fx);
     assert.equal(wetSlots.filter((s) => s.dry).length, 0, 'wet wheels throw no dry dust');
-    assert.ok(wetSlots.length > 20, `water spray preserved in the ford (${wetSlots.length} puffs)`);
+    // Water spray is pooled splash sprites (plus droplet chips), not dust puffs.
+    const spraySprites = fx.group.children.filter((n) => n.isSprite && n.visible && n.material.opacity > 0);
+    assert.ok(spraySprites.length > 20, `water spray preserved in the ford (${spraySprites.length} sprites)`);
     // Reset clears dry budgets: the first frame after reset emits nothing at this rate.
     fx.reset();
     fx.emitWheelEffects(rearL, rearR, drySample.right, 24, 0, 'dry_clay', false, rearL, rearR, 1 / 60,
@@ -443,4 +446,76 @@ test('dry dust requires valid grounded dry-wheel contact and stays tuned down', 
   assert.ok(tuned.endSize <= 2.2 && tuned.startSize <= 0.8 && tuned.peakAlpha <= 0.4 && tuned.life <= 0.8,
     `max-intensity puff stays compact: ${JSON.stringify(tuned)}`);
   metrics.dust = { dryPuffsAt70m: dryBoth.length, maxTunedEndSize: tuned.endSize, maxTunedAlpha: tuned.peakAlpha };
+});
+
+test('river shader uniforms, wet road apron, instanced stones, sprite splash 7m fade, and disposeRiverCrossing work cleanly', () => {
+  const track = new RallyTrack();
+  const scene = makeWorld(track);
+  const texture = new THREE.Texture();
+  const fx = new SkidAndParticleSystem(texture);
+  try {
+    const water = scene.world.waterMesh;
+    const mat = water.material;
+    assert.ok(mat.isShaderMaterial, 'water must use custom ShaderMaterial');
+    assert.equal(mat.transparent, true);
+    assert.equal(mat.depthWrite, false);
+    assert.equal(mat.polygonOffset, true);
+    assert.equal(mat.polygonOffsetFactor, -1);
+    for (const key of ['uTime', 'uCarPos', 'uCarForward', 'uCarSpeed', 'uSkyReflect', 'uDeepColor', 'uShallowColor', 'uFoamColor']) {
+      assert.ok(key in mat.uniforms, `missing uniform ${key}`);
+    }
+
+    const carPos = track.getSampleAtDistance(FORD.distanceM).position.clone();
+    const carFwd = new THREE.Vector3(0.2, 0, -0.98).normalize();
+    scene.world.updateAtmosphere(3.5, 0.0042, 0.25, carPos, carFwd, 19.5);
+    assert.equal(mat.uniforms.uTime.value, 3.5);
+    assert.ok(mat.uniforms.uCarPos.value.distanceTo(carPos) < 1e-6);
+    assert.ok(mat.uniforms.uCarForward.value.distanceTo(carFwd) < 1e-6);
+    assert.equal(mat.uniforms.uCarSpeed.value, 19.5);
+
+    const boulders = scene.world.root.getObjectByName('river-boulders');
+    assert.ok(boulders && boulders.isInstancedMesh, 'river boulders must use InstancedMesh');
+    assert.ok(boulders.count >= 30 && boulders.count <= 40, `expected 30..40 boulders, got ${boulders.count}`);
+    assert.ok(boulders.instanceColor, 'river boulders must enable instanceColor');
+
+    const roadMesh = scene.world.root.getObjectByName('road-ribbon');
+    assert.ok(roadMesh && roadMesh.isMesh, 'road-ribbon mesh must exist');
+    const wetnessAttr = roadMesh.geometry.getAttribute('aWetness');
+    assert.ok(wetnessAttr, 'road geometry must provide aWetness attribute for wet apron roughness');
+    const wetnessVals = Array.from(wetnessAttr.array);
+    assert.ok(Math.max(...wetnessVals) > 0.9, 'ford apron must reach wet state');
+    assert.equal(Math.min(...wetnessVals), 0, 'dry mountain road must remain dry');
+
+    // Emit water spray splashes at crossing center and test 7.0m camera sightline fade
+    const wheel = carPos.clone();
+    wheel.y += FORD.roadOffsetM;
+    for (let i = 0; i < 12; i++) {
+      fx.emitWheelEffects(wheel, wheel, new THREE.Vector3(1, 0, 0), 20, 0.4, 'water_drift', false,
+        wheel, wheel, 1 / 60, { track, grounded: true, ripple: scene.world.addWaterRipple });
+      fx.update(1 / 60, carPos.clone().add(new THREE.Vector3(0, 10, 12)));
+    }
+    const sprites = fx.group.children.filter((n) => n.isSprite);
+    assert.ok(sprites.length >= 20, 'pooled water splash sprites must be pre-allocated');
+    const activeFar = sprites.filter((s) => s.visible && s.material.opacity > 0);
+    assert.ok(activeFar.length > 0, 'splashes beyond 9m from camera must be visible');
+    for (const s of sprites) {
+      assert.equal(s.material.depthWrite, false);
+      assert.equal(s.material.color.getHex(), 0xf2f7f5);
+    }
+
+    // Move camera within 7.0m (e.g., onboard hood lens): all splash sprites must fade to 0.0 opacity
+    fx.update(1 / 60, carPos.clone().add(new THREE.Vector3(0, 1.3, 0)));
+    const visibleNear = sprites.filter((s) => s.material.opacity > 0 || s.visible);
+    assert.equal(visibleNear.length, 0, 'all spray sprites within 7.0m of camera must fade opacity to 0.0');
+
+    // Resource cleanup idempotency check
+    scene.world.disposeRiverCrossing();
+    scene.world.disposeRiverCrossing();
+    fx.disposeRiverCrossing();
+    fx.disposeRiverCrossing();
+  } finally {
+    fx.dispose();
+    texture.dispose();
+    scene.dispose();
+  }
 });

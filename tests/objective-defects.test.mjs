@@ -178,7 +178,10 @@ test('chevron faces oncoming traffic and its visible arrow follows the signed be
   try {
     scene.world.root.updateMatrixWorld(true);
     const boards = [];
-    scene.world.root.traverse((node) => { if (node.geometry?.parameters?.width === 1.1 && node.geometry?.parameters?.height === 1.1) boards.push(node); });
+    scene.world.root.traverse((node) => {
+      if (node.geometry?.parameters?.width === 1.1 && node.geometry?.parameters?.height === 1.1 &&
+        !node.parent?.userData?.plateauRouteCue) boards.push(node);
+    });
     assert.equal(boards.length, 6);
     const results = boards.map((board, i) => {
       const distanceM = [420, 460, 700, 740, 1020, 1080][i];
