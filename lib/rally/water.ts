@@ -26,10 +26,14 @@ export class WheelWaterEmitter {
   private budgets = [0, 0, 0, 0];
   private wet = [false, false, false, false];
   private cooldown = [0, 0, 0, 0];
+  private lastRippleX = [0, 0, 0, 0];
+  private lastRippleZ = [0, 0, 0, 0];
+  private hasRippleOrigin = [false, false, false, false];
   reset() {
     this.budgets.fill(0);
     this.wet.fill(false);
     this.cooldown.fill(0);
+    this.hasRippleOrigin.fill(false);
   }
 
   update(track: RallyTrack, wheels: readonly THREE.Vector3[], grounded: boolean, speedMs: number, dt: number,
@@ -46,8 +50,20 @@ export class WheelWaterEmitter {
       this.cooldown[i] = Math.max(0, this.cooldown[i] - dt);
       if (wet && !this.wet[i] && speedMs > 1 && this.cooldown[i] === 0) {
         spray(wheel, i % 2 === 0 ? -1 : 1, water.surfaceY, true);
-        ripple(wheel.x, wheel.z, THREE.MathUtils.clamp(speedMs / 25, 0.12, 0.55));
+        ripple(wheel.x, wheel.z, THREE.MathUtils.clamp(speedMs / 25, 0.16, 0.72));
+        this.lastRippleX[i] = wheel.x;
+        this.lastRippleZ[i] = wheel.z;
+        this.hasRippleOrigin[i] = true;
         this.cooldown[i] = 0.4;
+      } else if (wet && speedMs > 1.5 && this.hasRippleOrigin[i]) {
+        const moveSq = (wheel.x - this.lastRippleX[i]) ** 2 + (wheel.z - this.lastRippleZ[i]) ** 2;
+        if (moveSq >= 1.15 * 1.15) {
+          ripple(wheel.x, wheel.z, THREE.MathUtils.clamp(speedMs / 28, 0.12, 0.58));
+          this.lastRippleX[i] = wheel.x;
+          this.lastRippleZ[i] = wheel.z;
+        }
+      } else if (!wet) {
+        this.hasRippleOrigin[i] = false;
       }
       this.wet[i] = wet;
       if (!wet || speedMs <= 1) { this.budgets[i] = 0; continue; }

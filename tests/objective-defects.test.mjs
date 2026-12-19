@@ -17,7 +17,7 @@ const compile = spawnSync(process.execPath, [require.resolve('typescript/bin/tsc
   '--esModuleInterop', '--skipLibCheck', '--strict'], { cwd: root, encoding: 'utf8' });
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);
 const THREE = require('three');
-const { RallyTrack, SAWMILL_CENTER, SAWMILL_RADIUS, STAGE_TOTAL_METERS } = require(path.join(build, 'trackSpline.js'));
+const { RallyTrack, SAWMILL_CENTER, SAWMILL_ENTRY_DISTANCE, SAWMILL_EXIT_DISTANCE, STAGE_TOTAL_METERS } = require(path.join(build, 'trackSpline.js'));
 const { CAR_SPECS } = require(path.join(build, 'types.js'));
 const { createInitialCarState, stepCarPhysics120Hz, FIXED_DT } = require(path.join(build, 'physics.js'));
 const { buildRallyWorld } = require(path.join(build, 'worldBuilder.js'));
@@ -88,44 +88,51 @@ for (const spec of Object.values(CAR_SPECS)) {
     assert.ok(pine.peakDeg > normal.peakDeg, 'lower grip must affect cornering');
   });
 
-  test(`${spec.id}: real Sawmill orbit earns a complete gymkhana without resets`, (t) => {
+  test(`${spec.id}: Sawmill Timber Pass drives cleanly as a rally S-curve with no gymkhana state`, (t) => {
     const track = new RallyTrack();
     const scene = makeWorld(track);
     try {
-      const state = initialAt(track, SAWMILL_CENTER.clone().add(new THREE.Vector3(12, 0.048, 0)), 11);
-      let peakDriftDeg = 0, minRadiusM = Infinity, maxRadiusM = 0, impacts = 0;
-      let handbrake = true;
-      for (let tick = 0; tick < 30 / FIXED_DT; tick++) {
-        if (state.speedMs < 7) handbrake = false;
-        if (state.speedMs > 13) handbrake = true;
-        const angle = Math.atan2(state.pos.z - SAWMILL_CENTER.z, state.pos.x - SAWMILL_CENTER.x);
-        const target = SAWMILL_CENTER.clone().add(new THREE.Vector3(Math.cos(angle - 0.6) * 12, 0, Math.sin(angle - 0.6) * 12));
-        const desiredYaw = Math.atan2(-(target.x - state.pos.x), -(target.z - state.pos.z));
-        const delta = Math.atan2(Math.sin(desiredYaw - state.yaw), Math.cos(desiredYaw - state.yaw));
-        stepCarPhysics120Hz(state, { throttle: 1, brake: 0, steer: THREE.MathUtils.clamp(-delta * 1.7, -1, 1), handbrake },
-          track, FIXED_DT, spec, 0.31, scene.world.solidColliders, () => impacts++);
-        const radius = Math.hypot(state.pos.x - SAWMILL_CENTER.x, state.pos.z - SAWMILL_CENTER.z);
-        minRadiusM = Math.min(minRadiusM, radius); maxRadiusM = Math.max(maxRadiusM, radius);
-        peakDriftDeg = Math.max(peakDriftDeg, state.driftAngleDeg);
+      const startSample = track.getSampleAtDistance(SAWMILL_ENTRY_DISTANCE - 15);
+      const state = initialAt(track, startSample.position.clone().add(new THREE.Vector3(0, 0.112, 0)), 18);
+      state.yaw = Math.atan2(-startSample.tangent.x, -startSample.tangent.z);
+      state.prevYaw = state.yaw;
+      state.vel.set(startSample.tangent.x * 18, 0, startSample.tangent.z * 18);
+      let offRoadFrames = 0, impacts = 0, minSpeedKmh = Infinity;
+      for (let tick = 0; tick < 18 / FIXED_DT && state.distanceM < SAWMILL_EXIT_DISTANCE + 20; tick++) {
+        const projection = track.projectXZ(state.pos.x, state.pos.z, state.trackHintIdx);
+        const target = track.getSampleAtDistance(projection.sample.distance + Math.max(10, state.speedMs * 0.75) * STAGE_TOTAL_METERS / track.totalWorldLength);
+        const targetYaw = Math.atan2(-(target.position.x - state.pos.x), -(target.position.z - state.pos.z));
+        const delta = Math.atan2(Math.sin(targetYaw - state.yaw), Math.cos(targetYaw - state.yaw));
+        const targetSpeed = Math.min(24, Math.sqrt(3.8 / Math.max(0.005, target.curvature)));
+        stepCarPhysics120Hz(state, {
+          throttle: state.speedMs < targetSpeed ? 1 : 0,
+          brake: state.speedMs > targetSpeed + 1 ? 0.35 : 0,
+          steer: THREE.MathUtils.clamp(-delta * 1.7, -1, 1),
+          handbrake: false,
+        }, track, FIXED_DT, spec, 0.31, scene.world.solidColliders, () => impacts++);
+        offRoadFrames += Number(state.isOffRoad);
+        minSpeedKmh = Math.min(minSpeedKmh, state.speedMs * 3.6);
       }
-      const result = { score: state.gymkhanaScore, angleRad: state.gymkhanaAngleAccum, peakDriftDeg, minRadiusM, maxRadiusM, impacts };
-      metrics[`${spec.id}/gymkhana`] = result; t.diagnostic(JSON.stringify(result));
-      assert.ok(state.gymkhanaAngleAccum >= Math.PI * 2, 'one scoring revolution must be reachable');
-      assert.ok(state.gymkhanaScore >= Math.PI * 2 * 140);
-      assert.ok(minRadiusM > 6.7 && maxRadiusM < SAWMILL_RADIUS - 2, 'orbit must clear the logs and stay in the arena');
-      assert.equal(impacts, 0, 'the orbit must be clear of real scenery');
+      const result = { distanceM: state.distanceM, offRoadFrames, impacts, minSpeedKmh, topSpeedKmh: state.topSpeedKmh };
+      metrics[`${spec.id}/sawmillPass`] = result; t.diagnostic(JSON.stringify(result));
+      assert.ok(state.distanceM >= SAWMILL_EXIT_DISTANCE + 20, 'car must clear the Sawmill Timber Pass');
+      assert.equal(offRoadFrames, 0, 'pass must remain fully drivable on-road');
+      assert.equal(impacts, 0, 'roadway through the sawmill must be clear of colliders');
+      assert.equal('gymkhanaScore' in state, false);
+      assert.equal('gymkhanaAngleAccum' in state, false);
+      assert.ok(state.topSpeedKmh >= 60, 'topSpeedKmh telemetry must track peak rally speed');
     } finally { scene.dispose(); }
   });
 }
 
-test('all rendered roadside rock colliders clear every road branch and the Sawmill arena', (t) => {
+test('all rendered roadside rock colliders clear every road branch', (t) => {
   const track = new RallyTrack();
   const scene = makeWorld(track);
   try {
     const rocks = scene.world.occluders.find((mesh) => mesh.isInstancedMesh);
     assert.ok(rocks && rocks.count > 100, 'inspect the actual boulder instances');
     const matrix = new THREE.Matrix4(), position = new THREE.Vector3(), scale = new THREE.Vector3(), rotation = new THREE.Quaternion();
-    let overlaps = 0, arenaOverlaps = 0, blockedRocks = 0, minimumClearanceM = Infinity;
+    let overlaps = 0, minimumClearanceM = Infinity;
     for (let i = 0; i < rocks.count; i++) {
       rocks.getMatrixAt(i, matrix); matrix.decompose(position, rotation, scale);
       const radius = Math.max(scale.x, scale.z) * 0.7;
@@ -138,13 +145,10 @@ test('all rendered roadside rock colliders clear every road branch and the Sawmi
       }
       minimumClearanceM = Math.min(minimumClearanceM, clearance);
       if (clearance < 0) overlaps++;
-      const blocksArena = Math.hypot(position.x - SAWMILL_CENTER.x, position.z - SAWMILL_CENTER.z) - radius < SAWMILL_RADIUS;
-      if (blocksArena) arenaOverlaps++;
-      if (clearance < 0 || blocksArena) blockedRocks++;
     }
-    metrics.rocks = { count: rocks.count, overlaps, arenaOverlaps, blockedRocks, minimumClearanceM };
+    metrics.rocks = { count: rocks.count, overlaps, minimumClearanceM };
     t.diagnostic(JSON.stringify(metrics.rocks));
-    assert.equal(overlaps, 0); assert.equal(arenaOverlaps, 0);
+    assert.equal(overlaps, 0);
     assert.ok(minimumClearanceM >= 0.9, 'leave a shoulder margin beyond the collider');
   } finally { scene.dispose(); }
 });
@@ -169,7 +173,10 @@ test('plateau road has no nonlocal crossings or overlapping road ribbons', (t) =
   t.diagnostic(JSON.stringify(metrics.plateau));
   assert.equal(crossings, 0); assert.ok(minimumSeparationM > 20, 'nonlocal branches need a clear shoulder gap');
   assert.ok(track.totalWorldLength > 5100 && track.totalWorldLength < 5400, 'retain the 5.2km route');
-  assert.deepEqual(metrics.plateau.start, [0, 1.8, 0]); assert.deepEqual(metrics.plateau.finish, [-150, 134, -2500]);
+  assert.deepEqual(metrics.plateau.start, [0, 1.8, 0]);
+  const [fx, fy, fz] = metrics.plateau.finish;
+  assert.ok(Math.abs(fx - 2858.75) < 0.01 && Math.abs(fy - 134) < 0.01 && Math.abs(fz - (-1144.59)) < 0.01,
+    `unexpected R345 finish coordinate: ${JSON.stringify(metrics.plateau.finish)}`);
 });
 
 test('chevron faces oncoming traffic and its visible arrow follows the signed bend', (t) => {

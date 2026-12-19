@@ -7,7 +7,6 @@ import {
   SAWMILL_CENTER,
   SAWMILL_ENTRY_DISTANCE,
   SAWMILL_EXIT_DISTANCE,
-  SAWMILL_RADIUS,
   STAGE_SECTORS,
   STAGE_TOTAL_METERS,
 } from './trackSpline';
@@ -15,10 +14,13 @@ import { DestructibleBarrierSystem } from './barriers';
 import { StaticObstacleGrid } from './obstacles';
 import { FORD, fordWeight } from './water';
 import { VisualGround } from './visualGround';
+import { AmatholeAtmosphereState } from './atmosphere';
+import { HOGSBACK_OSM_PEAKS } from './hogsbackOsmData';
 
 export type SolidCollider =
   | { kind: 'circle'; x: number; z: number; radius: number }
-  | { kind: 'obb'; x: number; z: number; halfW: number; halfD: number; cosR: number; sinR: number };
+  | { kind: 'obb'; x: number; z: number; halfW: number; halfD: number; cosR: number; sinR: number }
+  | { kind: 'ellipse'; x: number; z: number; rx: number; rz: number; cosR: number; sinR: number };
 
 export interface WorldHandles {
   root: THREE.Group;
@@ -34,14 +36,14 @@ export interface WorldHandles {
   resetWaterRipples: () => void;
   disposeRiverCrossing: () => void;
   disposeEnvironment: () => void;
-  gymkhanaRingMat: THREE.MeshBasicMaterial;
   updateAtmosphere: (
     time: number,
     fogDensity: number,
-    gymkhanaProgress: number,
+    _unusedProgress?: number,
     carPos?: THREE.Vector3,
     carForward?: THREE.Vector3,
-    carSpeed?: number
+    carSpeed?: number,
+    atmosphere?: AmatholeAtmosphereState
   ) => void;
   dispose: () => void;
 }
@@ -249,20 +251,27 @@ export function createSeamlessRiverMesh(track: RallyTrack): {
 }
 
 export function createAnimatedRiverMaterial(track: RallyTrack): THREE.ShaderMaterial {
+  const flowTan = track.riverCurve.getTangentAt(0.5);
+  const flowDir = new THREE.Vector2(flowTan.x, flowTan.z).normalize();
+
   const uniforms = THREE.UniformsUtils.merge([
     THREE.UniformsLib.fog,
     {
       uTime: { value: 0 },
       uWaterY: { value: track.riverSpec.waterY },
+      uWaterDepth: { value: FORD.waterDepthM },
+      uFlowDir: { value: flowDir },
       uCarPos: { value: new THREE.Vector3(0, -100, 0) },
       uCarForward: { value: new THREE.Vector3(0, 0, -1) },
       uCarSpeed: { value: 0 },
+      uCarHalfTrack: { value: 0.78 },
+      uCarWheelbase: { value: 2.56 },
       uSunDir: { value: new THREE.Vector3(68, 38, -52).normalize() },
       uSkyReflect: { value: new THREE.Color(0xf7c58e) },
       uDeepColor: { value: new THREE.Color(0x1f3633) },
       uShallowColor: { value: new THREE.Color(0x4f6357) },
       uFoamColor: { value: new THREE.Color(0xe8efe9) },
-      uRipples: { value: Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, -100, 0)) },
+      uRipples: { value: Array.from({ length: 24 }, () => new THREE.Vector4(0, 0, -100, 0)) },
     },
   ]);
 
@@ -308,15 +317,19 @@ export function createAnimatedRiverMaterial(track: RallyTrack): THREE.ShaderMate
 
       uniform float uTime;
       uniform float uWaterY;
+      uniform float uWaterDepth;
+      uniform vec2 uFlowDir;
       uniform vec3 uCarPos;
       uniform vec3 uCarForward;
       uniform float uCarSpeed;
+      uniform float uCarHalfTrack;
+      uniform float uCarWheelbase;
       uniform vec3 uSunDir;
       uniform vec3 uSkyReflect;
       uniform vec3 uDeepColor;
       uniform vec3 uShallowColor;
       uniform vec3 uFoamColor;
-      uniform vec4 uRipples[8];
+      uniform vec4 uRipples[24];
 
       varying vec2 vRiverUv;
       varying vec3 vWorldPos;
@@ -347,6 +360,106 @@ export function createAnimatedRiverMaterial(track: RallyTrack): THREE.ShaderMate
         return value;
       }
 
+      // Single moving point-source shallow-water Kelvin/Mach wake packet.
+      // At low speed (subcritical / transcritical) angle opens toward Kelvin cusp;
+      // above shallow-water celerity c = sqrt(g*h), angle narrows as sin(theta) ~ 1/Fr.
+      float wheelWakeHeight(vec2 localP, float froude, float tanTheta, float speedNorm, float phaseBias) {
+        float dBehind = -localP.x;
+        if (dBehind < -0.65 || dBehind > 13.5) return 0.0;
+        float dPos = max(0.0, dBehind);
+        float absS = abs(localP.y);
+        float envSpread = dPos * tanTheta + 0.16;
+        if (absS > envSpread + 1.8) return 0.0;
+
+        // Divergent wedge arm (outer Mach / Kelvin cusp wave train)
+        float armDist = absS - envSpread;
+        float armEnv = exp(-armDist * armDist * (2.6 / (1.0 + dPos * 0.18)));
+        float armWave = cos(armDist * 9.8 - uTime * (4.5 + froude * 0.55) + phaseBias);
+
+        // Transverse stern waves spanning inside the wake V-wedge
+        float insideMask = 1.0 - smoothstep(envSpread - 0.15, envSpread + 0.35, absS);
+        float transAmp = (1.0 - smoothstep(0.6, 3.8, froude)) * 0.55 + 0.18;
+        float transWave = cos(dPos * 5.6 - uTime * (3.2 + froude * 0.35) + phaseBias) * insideMask * transAmp;
+
+        // Longitudinal attenuation as energy spreads radially and damps on shallow bed
+        float bowFade = smoothstep(-0.35, 0.25, dBehind);
+        float tailFade = exp(-dPos * 0.22);
+        return (armWave * armEnv * 0.85 + transWave * 0.45) * bowFade * tailFade * speedNorm;
+      }
+
+      // Combined heightfield eta(worldXZ): 4-wheel interference + supercritical bow wave + world-pinned dispersive ripples
+      float computeDisturbanceEta(
+        vec2 wp,
+        vec2 fwd,
+        vec2 carRight,
+        float froude,
+        float tanTheta,
+        float speedNorm,
+        float wakeActive,
+        out float bowFoam,
+        out float wakeFoam
+      ) {
+        float eta = 0.0;
+        bowFoam = 0.0;
+        wakeFoam = 0.0;
+
+        if (wakeActive > 0.001 && speedNorm > 0.02) {
+          vec2 rel = wp - uCarPos.xz;
+          float along = dot(rel, fwd);
+          float side = dot(rel, carRight);
+          float halfL = uCarWheelbase * 0.5;
+          float halfT = uCarHalfTrack;
+
+          // Front bumper crescent bow wave surge (piles up ahead of nose when Fr > 0.7)
+          float bowCenter = halfL + 0.82;
+          float bowArc = (along - bowCenter) + side * side * (0.34 + min(froude, 12.0) * 0.028);
+          float bowSpan = exp(-side * side * 0.42);
+          float bowSurge = exp(-bowArc * bowArc * 6.8) * bowSpan * smoothstep(0.45, 2.2, froude) * speedNorm;
+          float bowTrough = exp(-(bowArc - 0.42) * (bowArc - 0.42) * 5.2) * bowSpan * 0.45 * speedNorm;
+          eta += (bowSurge * 1.15 - bowTrough * 0.55) * wakeActive;
+          bowFoam = clamp(bowSurge * 1.35 * wakeActive, 0.0, 1.0);
+
+          // Four phase-shifted tire contact sources -> constructive/destructive diamond interference
+          float wFL = wheelWakeHeight(vec2(along - halfL, side + halfT), froude, tanTheta, speedNorm, 0.0);
+          float wFR = wheelWakeHeight(vec2(along - halfL, side - halfT), froude, tanTheta, speedNorm, 1.15);
+          float wRL = wheelWakeHeight(vec2(along + halfL, side + halfT), froude, tanTheta, speedNorm, 2.35);
+          float wRR = wheelWakeHeight(vec2(along + halfL, side - halfT), froude, tanTheta, speedNorm, 3.55);
+          float wheelSum = (wFL + wFR) * 0.52 + (wRL + wRR) * 0.62;
+          eta += wheelSum * 0.46 * wakeActive;
+
+          // Turbulent aerated slipstream right in the rear wheel tracks (decays rapidly downstream)
+          float dRear = max(0.0, -(along + halfL));
+          float rearMask = smoothstep(-0.3, 0.25, -(along + halfL)) * exp(-dRear * 0.36);
+          float trackL = exp(-pow(side + halfT, 2.0) * 5.2);
+          float trackR = exp(-pow(side - halfT, 2.0) * 5.2);
+          float cuspBoost = smoothstep(0.18, 0.95, wheelSum);
+          wakeFoam = clamp(((trackL + trackR) * rearMask * 0.72 + cuspBoost * 0.65) * speedNorm * wakeActive, 0.0, 1.0);
+        }
+
+        // World-pinned dispersive wave-packet ripples advected downstream with the river flow
+        float rippleSum = 0.0;
+        for (int i = 0; i < 24; i++) {
+          float strength = uRipples[i].w;
+          if (strength <= 0.001) continue;
+          float age = uTime - uRipples[i].z;
+          if (age < 0.0 || age > 2.8) continue;
+          vec2 center = uRipples[i].xy + uFlowDir * (age * 0.34);
+          float d = length(wp - center);
+          float frontR = 0.14 + age * 1.48;
+          float dr = d - frontR;
+          if (abs(dr) > 1.35) continue;
+          float sigmaInv = 5.4 / (1.0 + age * 0.85);
+          float envelope = exp(-dr * dr * sigmaInv);
+          float decay = exp(-age * 1.15) * strength;
+          // Dispersive packet: carrier phase moves slightly faster than group front
+          float packet = cos(dr * 11.2 - age * 1.8) * envelope * decay;
+          rippleSum += packet;
+        }
+        eta += rippleSum * 0.58;
+        wakeFoam = clamp(wakeFoam + smoothstep(0.22, 0.85, rippleSum) * 0.42, 0.0, 1.0);
+        return eta;
+      }
+
       void main() {
         if (vColor.a <= 0.002) discard;
 
@@ -356,14 +469,42 @@ export function createAnimatedRiverMaterial(track: RallyTrack): THREE.ShaderMate
         float fineRipple = riverFbm(flowUv * 5.8 + vec2(-uTime * 0.72, warp * 1.3));
         float waveField = ripple * 0.65 + fineRipple * 0.35;
 
-        // Faceted low-poly triangular wave cells blended with dFdx/dFdy gradients for crisp golden glints
+        // Shallow-water Froude number and Mach/Kelvin wedge geometry
+        float cShallow = sqrt(9.81 * max(0.06, uWaterDepth));
+        float froude = uCarSpeed / cShallow;
+        float speedNorm = clamp(uCarSpeed / 14.0, 0.0, 1.35);
+        float sinTheta = mix(
+          0.36,
+          clamp(1.35 / max(1.0, froude), 0.19, 0.88),
+          smoothstep(0.55, 2.0, froude)
+        );
+        float tanTheta = sinTheta / max(0.22, sqrt(max(0.0, 1.0 - sinTheta * sinTheta)));
+
+        float carHeightMask = 1.0 - smoothstep(2.2, 11.0, abs(uCarPos.y - uWaterY));
+        float wakeActive = carHeightMask * (1.0 - smoothstep(14.0, 22.0, length(vWorldPos.xz - uCarPos.xz)));
+        vec2 fwd = normalize(vec2(uCarForward.x, uCarForward.z) + vec2(0.0, -1e-5));
+        vec2 carRight = vec2(-fwd.y, fwd.x);
+
+        // Compute disturbance heightfield + finite-difference surface slope for real specular glints
+        float bowFoam = 0.0;
+        float wakeFoam = 0.0;
+        float dummyA = 0.0;
+        float dummyB = 0.0;
+        float etaC = computeDisturbanceEta(vWorldPos.xz, fwd, carRight, froude, tanTheta, speedNorm, wakeActive, bowFoam, wakeFoam);
+        float eps = 0.09;
+        float etaX = computeDisturbanceEta(vWorldPos.xz + vec2(eps, 0.0), fwd, carRight, froude, tanTheta, speedNorm, wakeActive, dummyA, dummyB);
+        float etaZ = computeDisturbanceEta(vWorldPos.xz + vec2(0.0, eps), fwd, carRight, froude, tanTheta, speedNorm, wakeActive, dummyA, dummyB);
+        float dEtaX = clamp((etaX - etaC) / eps, -1.6, 1.6);
+        float dEtaZ = clamp((etaZ - etaC) / eps, -1.6, 1.6);
+
+        // Faceted low-poly triangular ambient cells blended with physical wake slope normals
         vec2 wp = (vWorldPos.xz + vec2(uTime * 0.55, sin(uTime * 0.7) * 0.25) + warp * 0.45) * 1.15;
         vec2 skew = vec2(wp.x + wp.y * 0.5, wp.y * 0.8660254);
         vec2 cell = floor(skew);
         vec2 fracCell = fract(skew);
         vec2 triCell = cell + step(1.0, fracCell.x + fracCell.y) * vec2(0.5, 0.5);
-        float facetTiltX = (riverHash(triCell) - 0.5) * 0.28;
-        float facetTiltZ = (riverHash(triCell + vec2(17.3, 9.1)) - 0.5) * 0.28;
+        float facetTiltX = (riverHash(triCell) - 0.5) * 0.26;
+        float facetTiltZ = (riverHash(triCell + vec2(17.3, 9.1)) - 0.5) * 0.26;
 
         vec3 dPosX = dFdx(vWorldPos);
         vec3 dPosY = dFdy(vWorldPos);
@@ -372,9 +513,9 @@ export function createAnimatedRiverMaterial(track: RallyTrack): THREE.ShaderMate
         float dWaveX = dFdx(waveField);
         float dWaveY = dFdy(waveField);
         vec3 waveNormal = normalize(vec3(
-          geoNormal.x + facetTiltX - dWaveX * 1.8,
+          geoNormal.x + facetTiltX - dWaveX * 1.65 - dEtaX * 0.42,
           max(0.45, geoNormal.y),
-          geoNormal.z + facetTiltZ - dWaveY * 1.8
+          geoNormal.z + facetTiltZ - dWaveY * 1.65 - dEtaZ * 0.42
         ));
 
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
@@ -382,11 +523,12 @@ export function createAnimatedRiverMaterial(track: RallyTrack): THREE.ShaderMate
         vec3 halfVec = normalize(sunDir + viewDir);
         float fresnel = pow(1.0 - max(dot(viewDir, waveNormal), 0.0), 3.0);
         float glint = pow(max(dot(waveNormal, halfVec), 0.0), 38.0);
-        float reflectMix = clamp(fresnel * 0.22 + glint * 0.36, 0.0, 0.42);
+        float reflectMix = clamp(fresnel * 0.24 + glint * 0.44, 0.0, 0.48);
 
         float depthMix = smoothstep(0.34, 0.74, vColor.a);
         vec3 baseWater = mix(uShallowColor, uDeepColor, depthMix);
-        baseWater *= 0.86 + waveField * 0.28;
+        // Subtle wave-height shading: bright translucent crests, slightly darker troughs
+        baseWater *= 0.86 + waveField * 0.26 + clamp(etaC * 0.18, -0.14, 0.22);
 
         // Lacy white shoreline foam along banks and ford edges
         float bankMask = 1.0 - smoothstep(0.15, 0.75, vColor.a);
@@ -394,44 +536,15 @@ export function createAnimatedRiverMaterial(track: RallyTrack): THREE.ShaderMate
         float shoreNoise = riverFbm(vRiverUv * vec2(3.4, 5.2) - vec2(uTime * 0.32, 0.0) + vec2(warp * 1.3));
         float shoreFoam = smoothstep(0.56, 0.76, shoreNoise + bankMask * 0.34) * bankMask * edgeFade;
 
-        // Dynamic hull ripples and twin V-shaped rear tire wakes
-        float carHeightMask = 1.0 - smoothstep(2.5, 12.0, abs(uCarPos.y - uWaterY));
-        vec2 toWater = vWorldPos.xz - uCarPos.xz;
-        float carDist = length(toWater);
-        float speedFactor = clamp(uCarSpeed / 22.0, 0.0, 1.0);
-        float wakeActive = carHeightMask * step(carDist, 18.0);
+        // Break up wake & bow foam with advected turbulence noise so crests look aerated
+        float wakeNoise = 0.58 + 0.42 * riverFbm(vWorldPos.xz * 2.4 - uFlowDir * (uTime * 0.9) - fwd * (uTime * 0.6));
+        float totalWakeFoam = clamp((bowFoam * 0.92 + wakeFoam * 0.82) * wakeNoise, 0.0, 1.0);
 
-        vec2 fwd = normalize(vec2(uCarForward.x, uCarForward.z) + vec2(0.0, -1e-5));
-        vec2 carRight = vec2(-fwd.y, fwd.x);
-        float along = dot(toWater, fwd);
-        float side = dot(toWater, carRight);
-
-        float concentricWave = sin(carDist * 4.8 - uTime * (6.2 + speedFactor * 4.8)) * 0.5 + 0.5;
-        float hullRings = pow(concentricWave, 3.2) * (1.0 - smoothstep(1.0, 7.8, carDist)) * (0.16 + 0.52 * speedFactor) * wakeActive;
-
-        float trailDist = max(0.0, -along - 0.65);
-        float wakeSpread = 0.80 + trailDist * 0.34;
-        float vWakeL = 1.0 - smoothstep(0.14, 0.58 + trailDist * 0.055, abs(side + wakeSpread));
-        float vWakeR = 1.0 - smoothstep(0.14, 0.58 + trailDist * 0.055, abs(side - wakeSpread));
-        float behindMask = (1.0 - smoothstep(-0.35, 0.65, along)) * (1.0 - smoothstep(2.8, 10.5, trailDist));
-        float wakeTex = 0.55 + 0.45 * riverFbm(vWorldPos.xz * 2.2 - fwd * (uTime * 1.4));
-        float tireWake = clamp(vWakeL + vWakeR, 0.0, 1.0) * behindMask * wakeTex * speedFactor * wakeActive;
-
-        float entryRings = 0.0;
-        for (int i = 0; i < 8; i++) {
-          float age = uTime - uRipples[i].z;
-          float d = length(vWorldPos.xz - uRipples[i].xy);
-          float ring = (1.0 - smoothstep(0.04, 0.14, abs(d - age * 1.75))) *
-            max(0.0, 1.0 - age / 1.15) * step(0.0, age) * uRipples[i].w;
-          entryRings += ring;
-        }
-
-        float totalWakeFoam = clamp(tireWake * 0.82 + hullRings * 0.38 + entryRings * 0.35, 0.0, 1.0);
         vec3 waterColor = mix(baseWater, uSkyReflect, reflectMix);
-        waterColor = mix(waterColor, uFoamColor, clamp(shoreFoam * 0.82 + totalWakeFoam * 0.86, 0.0, 0.92));
+        waterColor = mix(waterColor, uFoamColor, clamp(shoreFoam * 0.82 + totalWakeFoam * 0.88, 0.0, 0.94));
 
         float alphaBase = vColor.a * (1.0 + 0.08 * smoothstep(0.45, 0.76, vColor.a));
-        float finalAlpha = clamp(alphaBase + (shoreFoam * 0.24 + totalWakeFoam * 0.34) * edgeFade, 0.0, 0.88);
+        float finalAlpha = clamp(alphaBase + (shoreFoam * 0.24 + totalWakeFoam * 0.32) * edgeFade, 0.0, 0.88);
         gl_FragColor = vec4(waterColor, finalAlpha);
 
         #include <tonemapping_fragment>
@@ -668,31 +781,64 @@ export function buildRallyWorld(
   const root = new THREE.Group();
   const occluders: THREE.Object3D[] = [];
   const barriers = new DestructibleBarrierSystem();
-  const solidColliders: SolidCollider[] = [
-    { kind: 'circle', x: SAWMILL_CENTER.x, z: SAWMILL_CENTER.z, radius: 4.5 },
-  ];
+  const solidColliders: SolidCollider[] = [];
   const disposables: { dispose: () => void }[] = [];
   const rand = mulberry32(20260345);
 
-  // 1. TERRAIN MESH (SRTM-style Alice valley -> R345 cuttings -> Hogsback plateau)
-  const minX = -320;
-  const maxX = 460;
-  const minZ = -2600;
-  const maxZ = 140;
-  const segX = 190;
-  const segZ = 500;
+  // 1. TERRAIN MESH (dynamic bounds fitted to the real R345 Hogsback Pass GPS trace)
+  let trackMinX = Infinity;
+  let trackMaxX = -Infinity;
+  let trackMinZ = Infinity;
+  let trackMaxZ = -Infinity;
+  for (const s of track.samples) {
+    trackMinX = Math.min(trackMinX, s.position.x);
+    trackMaxX = Math.max(trackMaxX, s.position.x);
+    trackMinZ = Math.min(trackMinZ, s.position.z);
+    trackMaxZ = Math.max(trackMaxZ, s.position.z);
+  }
+  const padTerrain = 260;
+  const minX = trackMinX - padTerrain;
+  const maxX = trackMaxX + padTerrain;
+  const minZ = trackMinZ - padTerrain;
+  const maxZ = trackMaxZ + padTerrain;
+  const trackMidX = (trackMinX + trackMaxX) * 0.5;
+  const trackMidZ = (trackMinZ + trackMaxZ) * 0.5;
+  const spanX = maxX - minX;
+  const spanZ = maxZ - minZ;
+  const segX = Math.min(260, Math.max(160, Math.round(spanX / 13)));
+  const segZ = Math.min(200, Math.max(130, Math.round(spanZ / 13)));
 
-  const terrainGeo = new THREE.PlaneGeometry(maxX - minX, maxZ - minZ, segX, segZ);
+  const terrainGeo = new THREE.PlaneGeometry(spanX, spanZ, segX, segZ);
   terrainGeo.rotateX(-Math.PI / 2);
   terrainGeo.translate((minX + maxX) * 0.5, 0, (minZ + maxZ) * 0.5);
 
-  // Refine only river cells: the stage-wide 4-6m grid otherwise cuts angular gaps into the banks.
+  // Adaptive refinement: subdivide river cells AND near-road corridor cells for crisp shoulders & banks
   const coarsePositions = terrainGeo.getAttribute('position');
   const coarseIndices = terrainGeo.index!;
   const refinedPositions = Array.from(coarsePositions.array);
   const refinedIndices: number[] = [];
   const refinedCells = new Set<number>();
   const terrainSeams: { vertex: number; a: number; b: number; t: number }[] = [];
+
+  // Fast coarse-grid occupancy lookup for near-road cells
+  const cellW = spanX / segX;
+  const cellH = spanZ / segZ;
+  const roadRefineMargin = Math.max(16, Math.max(cellW, cellH) * 0.95);
+  for (const s of track.samples) {
+    const gx = Math.floor((s.position.x - minX) / cellW);
+    const gz = Math.floor((s.position.z - minZ) / cellH);
+    const rx = Math.ceil(roadRefineMargin / cellW);
+    const rz = Math.ceil(roadRefineMargin / cellH);
+    for (let dz = -rz; dz <= rz; dz++) {
+      const czIdx = gz + dz;
+      if (czIdx < 0 || czIdx >= segZ) continue;
+      for (let dx = -rx; dx <= rx; dx++) {
+        const cxIdx = gx + dx;
+        if (cxIdx < 0 || cxIdx >= segX) continue;
+        refinedCells.add(czIdx * segX + cxIdx);
+      }
+    }
+  }
   for (let i = 0; i < coarseIndices.count; i += 6) {
     const b = coarseIndices.getX(i + 1), d = coarseIndices.getX(i + 2);
     const cx = (coarsePositions.getX(b) + coarsePositions.getX(d)) * 0.5;
@@ -767,16 +913,11 @@ export function buildRallyWorld(
     const ny = normAttr.getY(i);
     const info = infoCache[i];
     const s = info.nearestSample;
-    const dxSaw = vx - SAWMILL_CENTER.x;
-    const dzSaw = vz - SAWMILL_CENTER.z;
-    const sawDist = Math.hypot(dxSaw, dzSaw);
 
     const localRoadHalfW =
-      s.zone === 'sawmill'
-        ? s.width * 0.5
-        : fordWeight(s.distance) > 0.01
-          ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordWeight(s.distance))
-          : 3.6;
+      fordWeight(s.distance) > 0.01
+        ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordWeight(s.distance))
+        : 3.6;
 
     // 1. Sunlit Montane Grassland (#7d9c38 to #567829) across rolling ridges & sun-facing slopes
     const grassVar = fbm2D(vx * 0.022, vz * 0.022, 3);
@@ -854,12 +995,6 @@ export function buildRallyWorld(
       }
     }
 
-    // Smooth Sawmill courtyard weathered earth blend
-    const sawmillWeight = 1 - THREE.MathUtils.smoothstep(sawDist, SAWMILL_RADIUS - 8, SAWMILL_RADIUS + 4);
-    if (sawmillWeight > 0.001) {
-      tmpColor.lerp(cRoadShoulder, sawmillWeight * 0.88);
-    }
-
     colors[i * 3] = tmpColor.r;
     colors[i * 3 + 1] = tmpColor.g;
     colors[i * 3 + 2] = tmpColor.b;
@@ -917,11 +1052,9 @@ export function buildRallyWorld(
 
     const fordW = fordWeight(distVal);
     const halfW =
-      s.zone === 'sawmill'
-        ? s.width * 0.5
-        : fordW > 0.01
-          ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordW)
-          : 3.6;
+      fordW > 0.01
+        ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordW)
+        : 3.6;
     const skirtW = halfW + 0.85;
     const leftSkirt = basePos.clone().addScaledVector(s.right, -skirtW);
     const leftPt = basePos.clone().addScaledVector(s.right, -halfW);
@@ -1116,7 +1249,15 @@ export function buildRallyWorld(
       driftGroup.add(post, cap);
       const marker = driftOrigin.clone().addScaledVector(track.driftRightXZ, side * 7.2)
         .addScaledVector(track.driftTanXZ, -endZ);
-      solidColliders.push({ kind: 'circle', x: marker.x, z: marker.z, radius: 0.18 });
+      solidColliders.push({
+        kind: 'obb',
+        x: marker.x,
+        z: marker.z,
+        halfW: 0.09,
+        halfD: 0.09,
+        cosR: Math.cos(driftYaw),
+        sinR: Math.sin(driftYaw),
+      });
     }
   }
 
@@ -1162,13 +1303,23 @@ export function buildRallyWorld(
     const sy = 0.34 + rand() * 0.62;
     const sz = 0.45 + rand() * 0.9;
     const by = tInfo.height - sy * 0.24;
-    solidColliders.push({ kind: 'circle', x: bx, z: bz, radius: Math.max(sx, sz) * 0.8 });
+    const bRotY = rand() * Math.PI * 2;
+    // IcosahedronGeometry(1, 0) horizontal extent ~0.851 max, ~0.78 fitted ellipse
+    solidColliders.push({
+      kind: 'ellipse',
+      x: bx,
+      z: bz,
+      rx: sx * 0.78,
+      rz: sz * 0.78,
+      cosR: Math.cos(bRotY),
+      sinR: Math.sin(bRotY),
+    });
     const wetBlend = 1 - THREE.MathUtils.smoothstep(by - track.riverSpec.waterY, -0.2, 0.38);
     const col = cBoulderBase.clone().offsetHSL(0, 0, (rand() - 0.5) * 0.06).lerp(cBoulderWet, wetBlend * 0.85);
     riverBoulderPlacements.push({
       pos: new THREE.Vector3(bx, by, bz),
       scale: new THREE.Vector3(sx, sy, sz),
-      rot: new THREE.Euler(rand() * 0.45, rand() * Math.PI * 2, rand() * 0.45),
+      rot: new THREE.Euler(rand() * 0.45, bRotY, rand() * 0.45),
       color: col,
     });
   }
@@ -1219,131 +1370,75 @@ export function buildRallyWorld(
     root.add(riverBoulders);
   }
 
-  // 4. SAWMILL GYMKHANA COURTYARD & TIMBER/CORRUGATED COMPOUND (Screenshot 1)
+  // 4. HOGSBACK SAWMILL ROADSIDE LUMBER YARD (authentic forestry rally landmark alongside S-curve)
   const sawmillGroup = new THREE.Group();
   root.add(sawmillGroup);
+  const visualGround = new VisualGround([terrainMesh, roadMesh]);
+  const yardFootprints: { x: number; z: number; r: number }[] = [];
 
-  const padGeo = new THREE.CircleGeometry(SAWMILL_RADIUS, 36);
-  padGeo.rotateX(-Math.PI / 2);
-  const padMat = new THREE.MeshStandardMaterial({
-    color: 0xd0c2ae,
-    map: textures.roadClay,
-    roughnessMap: textures.roadRoughness,
-    bumpMap: textures.roadBump,
-    bumpScale: 0.06,
-    roughness: 0.94,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-  });
-  disposables.push(padGeo, padMat);
-  const padMesh = new THREE.Mesh(padGeo, padMat);
-  padMesh.position.set(SAWMILL_CENTER.x, SAWMILL_CENTER.y + 0.04, SAWMILL_CENTER.z);
-  padMesh.receiveShadow = true;
-  sawmillGroup.add(padMesh);
-  const visualGround = new VisualGround([terrainMesh, roadMesh, padMesh]);
+  const isClearOfSawmillYards = (x: number, z: number, pad = 1.5) => {
+    for (let i = 0; i < yardFootprints.length; i++) {
+      const fp = yardFootprints[i];
+      const rad = fp.r + pad;
+      const dx = x - fp.x;
+      const dz = z - fp.z;
+      if (dx * dx + dz * dz < rad * rad) return false;
+    }
+    return true;
+  };
 
-  // Chalk/progress donut drift ring around log stack
-  const ringGeo = new THREE.RingGeometry(11.5, 12.6, 48);
-  ringGeo.rotateX(-Math.PI / 2);
-  const gymkhanaRingMat = new THREE.MeshBasicMaterial({
-    color: 0xe6b432,
-    transparent: true,
-    opacity: 0.42,
-    depthWrite: false,
-  });
-  disposables.push(ringGeo, gymkhanaRingMat);
-  const gymkhanaRing = new THREE.Mesh(ringGeo, gymkhanaRingMat);
-  gymkhanaRing.position.set(SAWMILL_CENTER.x, SAWMILL_CENTER.y + 0.08, SAWMILL_CENTER.z);
-  sawmillGroup.add(gymkhanaRing);
+  // Helper to place roadside lumber yard props aligned cleanly to the rally S-curve
+  const yardRightSample = track.getSampleAtDistance(1145);
+  const yardLeftSample = track.getSampleAtDistance(1190);
+  const placeFromRoad = (s: typeof yardRightSample, side: 1 | -1, lateralDist: number) => {
+    const x = s.position.x + s.right.x * side * lateralDist;
+    const z = s.position.z + s.right.z * side * lateralDist;
+    const y = track.getTerrainHeight(x, z, true).height;
+    return { x, y, z, rotY: Math.atan2(s.tangent.x, s.tangent.z) };
+  };
 
-  // Central Sawmill stacked logs (4-tier pyramid)
-  const logGeo = new THREE.CylinderGeometry(0.45, 0.48, 8.2, 8);
+  // Zero buildings/housing: corrugated sawmill sheds removed per stage spec.
+  void yardRightSample;
+  void yardLeftSample;
+
+  // Stacked timber log piles beside the sheds (clear of the driving line)
+  const logGeo = new THREE.CylinderGeometry(0.42, 0.46, 7.6, 8);
   logGeo.rotateZ(Math.PI / 2);
   disposables.push(logGeo);
-  for (let row = 0; row < 3; row++) {
-    const count = 4 - row;
-    for (let j = 0; j < count; j++) {
-      const log = new THREE.Mesh(logGeo, nature.pineBark);
-      log.position.set(
-        SAWMILL_CENTER.x,
-        SAWMILL_CENTER.y + 0.45 + row * 0.74,
-        SAWMILL_CENTER.z + (j - (count - 1) * 0.5) * 0.92
-      );
-      log.castShadow = true;
-      log.receiveShadow = true;
-      sawmillGroup.add(log);
+  const buildLogPile = (px: number, py: number, pz: number, rotY: number) => {
+    const pile = new THREE.Group();
+    for (let row = 0; row < 3; row++) {
+      const count = 4 - row;
+      for (let j = 0; j < count; j++) {
+        const log = new THREE.Mesh(logGeo, nature.pineBark);
+        log.position.set(0, 0.42 + row * 0.7, (j - (count - 1) * 0.5) * 0.88);
+        log.castShadow = true;
+        log.receiveShadow = true;
+        pile.add(log);
+      }
     }
-  }
-
-  // Corrugated-iron farm sheds (with rusty corrugated roofs)
-  const shedWallMat = new THREE.MeshStandardMaterial({
-    color: 0x9aa0a6,
-    map: textures.corrugatedRust,
-    roughness: 0.85,
-    metalness: 0.25,
-    flatShading: true,
-  });
-  const shedRoofMat = new THREE.MeshStandardMaterial({
-    color: 0xc2b7ae,
-    map: textures.corrugatedRust,
-    roughness: 0.78,
-    metalness: 0.35,
-    flatShading: true,
-  });
-  disposables.push(shedWallMat, shedRoofMat);
-
-  const buildCorrugatedShed = (sx: number, sy: number, sz: number, rotY: number, scale = 1) => {
-    const shed = new THREE.Group();
-    const w = 9 * scale;
-    const h = 4.2 * scale;
-    const d = 12 * scale;
-
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.35), shedWallMat);
-    backWall.position.set(0, h * 0.5, -d * 0.5);
-    backWall.castShadow = true;
-    shed.add(backWall);
-
-    const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.35, h, d), shedWallMat);
-    sideL.position.set(-w * 0.5, h * 0.5, 0);
-    sideL.castShadow = true;
-    shed.add(sideL);
-
-    const sideR = sideL.clone();
-    sideR.position.x = w * 0.5;
-    shed.add(sideR);
-
-    const roofL = new THREE.Mesh(new THREE.BoxGeometry(w * 0.58, 0.25, d + 1.2), shedRoofMat);
-    roofL.position.set(-w * 0.25, h + 0.85 * scale, 0);
-    roofL.rotation.z = 0.34;
-    roofL.castShadow = true;
-    shed.add(roofL);
-
-    const roofR = new THREE.Mesh(new THREE.BoxGeometry(w * 0.58, 0.25, d + 1.2), shedRoofMat);
-    roofR.position.set(w * 0.25, h + 0.85 * scale, 0);
-    roofR.rotation.z = -0.34;
-    roofR.castShadow = true;
-    shed.add(roofR);
-
-    shed.position.set(sx, sy, sz);
-    shed.rotation.y = rotY;
-    sawmillGroup.add(shed);
+    pile.position.set(px, py - 0.12, pz);
+    pile.rotation.y = rotY;
+    sawmillGroup.add(pile);
+    yardFootprints.push({ x: px, z: pz, r: 4.8 });
     solidColliders.push({
       kind: 'obb',
-      x: sx,
-      z: sz,
-      halfW: w * 0.5,
-      halfD: d * 0.5,
+      x: px,
+      z: pz,
+      halfW: 3.8,
+      halfD: 1.78,
       cosR: Math.cos(rotY),
       sinR: Math.sin(rotY),
     });
   };
 
-  // Keep the eastern shed clear of the northbound exit while retaining the yard landmark.
-  buildCorrugatedShed(SAWMILL_CENTER.x + 38, SAWMILL_CENTER.y, SAWMILL_CENTER.z - 16, -0.65, 1.0);
-  buildCorrugatedShed(SAWMILL_CENTER.x - 27, SAWMILL_CENTER.y, SAWMILL_CENTER.z - 15, -1.35, 0.88);
+  const logSpotA = placeFromRoad(track.getSampleAtDistance(1122), 1, 9.8);
+  buildLogPile(logSpotA.x, logSpotA.y, logSpotA.z, logSpotA.rotY);
 
-  // Orange Windsock on mast (Screenshot 1 right side)
+  const logSpotB = placeFromRoad(track.getSampleAtDistance(1216), -1, 10.2);
+  buildLogPile(logSpotB.x, logSpotB.y, logSpotB.z, logSpotB.rotY);
+
+  // Orange Windsock on mast near the sawmill yard entrance
   const poleGeo = new THREE.CylinderGeometry(0.09, 0.12, 8.2, 6);
   const sockGeo = new THREE.ConeGeometry(0.65, 2.8, 8, 1, true);
   sockGeo.rotateZ(-Math.PI / 2);
@@ -1351,12 +1446,13 @@ export function buildRallyWorld(
   const sockMat = new THREE.MeshStandardMaterial({ color: 0xe66524, roughness: 0.85, side: THREE.DoubleSide });
   disposables.push(poleGeo, sockGeo, sockMat);
 
+  const sockSpot = placeFromRoad(track.getSampleAtDistance(1132), 1, 8.4);
   const mast = new THREE.Mesh(poleGeo, cars.metallic);
-  mast.position.set(SAWMILL_CENTER.x + 21, SAWMILL_CENTER.y + 4.1, SAWMILL_CENTER.z - 22);
+  mast.position.set(sockSpot.x, sockSpot.y + 4.0, sockSpot.z);
   sawmillGroup.add(mast);
 
   const windsockMesh = new THREE.Mesh(sockGeo, sockMat);
-  windsockMesh.position.set(SAWMILL_CENTER.x + 21, SAWMILL_CENTER.y + 7.9, SAWMILL_CENTER.z - 22);
+  windsockMesh.position.set(sockSpot.x, sockSpot.y + 7.8, sockSpot.z);
   sawmillGroup.add(windsockMesh);
 
   // Two Timber Gantry Arches at Sawmill Entry & Exit + Summit Finish Banner
@@ -1416,187 +1512,39 @@ export function buildRallyWorld(
   const sFinish = track.getSampleAtDistance(STAGE_TOTAL_METERS - 12);
   buildTimberGantry(sFinish.position, sFinish.tangent, 0xe6b432);
 
-  // Red & white striped oil drums + stacked tires around Sawmill
+  // Red & white striped oil drums + stacked tires along Sawmill Pass shoulders (outside driving edge)
   const drumGeo = new THREE.CylinderGeometry(0.42, 0.42, 1.15, 10);
   const drumMat = new THREE.MeshStandardMaterial({ color: 0xb83828, roughness: 0.7, flatShading: true });
   const tireStackGeo = new THREE.TorusGeometry(0.45, 0.2, 7, 12);
   tireStackGeo.rotateX(Math.PI / 2);
   disposables.push(drumGeo, drumMat, tireStackGeo);
 
-  const drumSpots: [number, number][] = [
-    [-7, -5], [-6.2, -6.2], [7.5, 4.5], [8.5, 5.2], [-18, 12], [-19, 10.5], [14, -15], [15.2, -14.2],
+  const drumPlacements: [number, 1 | -1, number][] = [
+    [1112, 1, 5.8], [1114, 1, 6.9], [1162, 1, 6.1], [1165, 1, 5.9],
+    [1182, -1, 6.0], [1185, -1, 6.8], [1226, -1, 5.9], [1228, -1, 6.8],
   ];
-  for (const [ox, oz] of drumSpots) {
+  for (const [dM, side, lat] of drumPlacements) {
+    const p = placeFromRoad(track.getSampleAtDistance(dM), side, lat);
     const drum = new THREE.Mesh(drumGeo, drumMat);
-    drum.position.set(SAWMILL_CENTER.x + ox, SAWMILL_CENTER.y + 0.58, SAWMILL_CENTER.z + oz);
+    drum.position.set(p.x, p.y + 0.52, p.z);
     drum.castShadow = true;
     sawmillGroup.add(drum);
   }
-  const tireSpots: [number, number, number][] = [
-    [-6, 5, 3], [6.5, -5, 2], [-22, -8, 4], [27, -18, 3],
+  const tirePlacements: [number, 1 | -1, number, number][] = [
+    [1138, 1, 6.2, 3], [1156, 1, 6.6, 2], [1198, -1, 6.4, 3], [1208, -1, 6.2, 2],
   ];
-  for (const [tx, tz, stackH] of tireSpots) {
+  for (const [dM, side, lat, stackH] of tirePlacements) {
+    const p = placeFromRoad(track.getSampleAtDistance(dM), side, lat);
     for (let h = 0; h < stackH; h++) {
       const tire = new THREE.Mesh(tireStackGeo, cars.tireRubber);
-      tire.position.set(SAWMILL_CENTER.x + tx, SAWMILL_CENTER.y + 0.2 + h * 0.36, SAWMILL_CENTER.z + tz);
+      tire.position.set(p.x, p.y + 0.18 + h * 0.36, p.z);
       tire.castShadow = true;
       sawmillGroup.add(tire);
     }
   }
 
-  // 5. GROUNDED RUSTIC ALICE TOWN FARM / SAWMILL SHACKS & YARD PROPS (0..90m)
-  const plinthMat = new THREE.MeshStandardMaterial({ color: 0x4a4542, roughness: 0.95, flatShading: true });
-  const shackWallPlasterMat = new THREE.MeshStandardMaterial({ color: 0xc9b79c, roughness: 0.9, flatShading: true });
-  const shackWallOchreMat = new THREE.MeshStandardMaterial({ color: 0xb59876, roughness: 0.9, flatShading: true });
-  const shackOpeningMat = new THREE.MeshStandardMaterial({ color: 0x241d1a, roughness: 0.92 });
-  const shackRoofMat = new THREE.MeshStandardMaterial({
-    color: 0xa86446,
-    map: textures.corrugatedRust,
-    roughness: 0.68,
-    metalness: 0.28,
-    flatShading: true,
-  });
-  disposables.push(plinthMat, shackWallPlasterMat, shackWallOchreMat, shackOpeningMat, shackRoofMat);
-
-  const aliceShackGroup = new THREE.Group();
-  root.add(aliceShackGroup);
-  occluders.push(aliceShackGroup, sawmillGroup);
-
-  const createRusticShack = (
-    width: number,
-    depth: number,
-    height: number,
-    wallMat: THREE.MeshStandardMaterial
-  ): THREE.Group => {
-    const group = new THREE.Group();
-
-    // 1. Deep -1.8m stone foundation plinth so shacks never float on sloped hills
-    const plinthGeo = new THREE.BoxGeometry(width + 0.36, 2.2, depth + 0.36);
-    const plinth = new THREE.Mesh(plinthGeo, plinthMat);
-    plinth.position.y = -0.75;
-    plinth.castShadow = true;
-    plinth.receiveShadow = true;
-    group.add(plinth);
-
-    // 2. Weathered timber/plaster walls + dark corner posts
-    const wallGeo = new THREE.BoxGeometry(width, height, depth);
-    const walls = new THREE.Mesh(wallGeo, wallMat);
-    walls.position.y = height * 0.5;
-    walls.castShadow = true;
-    walls.receiveShadow = true;
-    group.add(walls);
-
-    const postGeo = new THREE.BoxGeometry(0.24, height + 0.2, 0.24);
-    disposables.push(plinthGeo, wallGeo, postGeo);
-    for (const sx of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        const post = new THREE.Mesh(postGeo, nature.deadWood);
-        post.position.set(sx * (width * 0.5 - 0.05), height * 0.5, sz * (depth * 0.5 - 0.05));
-        post.castShadow = true;
-        group.add(post);
-      }
-    }
-
-    // 3. Overhanging pitched corrugated metal roof
-    const overhangW = width + 1.1;
-    const overhangD = depth + 1.1;
-    const roofHalfGeo = new THREE.BoxGeometry(overhangW * 0.56, 0.16, overhangD);
-    const roofPitch = 0.34;
-    const ridgeH = Math.sin(roofPitch) * (overhangW * 0.25);
-
-    const roofL = new THREE.Mesh(roofHalfGeo, shackRoofMat);
-    roofL.position.set(-overhangW * 0.24, height + ridgeH * 0.65, 0);
-    roofL.rotation.z = roofPitch;
-    roofL.castShadow = true;
-    roofL.receiveShadow = true;
-
-    const roofR = new THREE.Mesh(roofHalfGeo, shackRoofMat);
-    roofR.position.set(overhangW * 0.24, height + ridgeH * 0.65, 0);
-    roofR.rotation.z = -roofPitch;
-    roofR.castShadow = true;
-    roofR.receiveShadow = true;
-
-    const ridgeBeamGeo = new THREE.BoxGeometry(0.26, 0.26, overhangD + 0.1);
-    const ridgeBeam = new THREE.Mesh(ridgeBeamGeo, nature.deadWood);
-    ridgeBeam.position.set(0, height + ridgeH * 1.18, 0);
-    disposables.push(roofHalfGeo, ridgeBeamGeo);
-    group.add(roofL, roofR, ridgeBeam);
-
-    // 4. Recessed dark doorway + timber-framed windows on road-facing and side walls
-    const doorGeo = new THREE.BoxGeometry(1.15, 2.05, 0.16);
-    const doorFrameGeo = new THREE.BoxGeometry(1.35, 2.18, 0.12);
-    const door = new THREE.Mesh(doorGeo, shackOpeningMat);
-    door.position.set(0, 1.02, depth * 0.5 + 0.03);
-    const doorFrame = new THREE.Mesh(doorFrameGeo, nature.deadWood);
-    doorFrame.position.set(0, 1.05, depth * 0.5 + 0.01);
-
-    const winGeo = new THREE.BoxGeometry(0.16, 0.95, 1.25);
-    const winFrameGeo = new THREE.BoxGeometry(0.12, 1.12, 1.44);
-    const winL = new THREE.Mesh(winGeo, shackOpeningMat);
-    winL.position.set(-width * 0.5 - 0.03, height * 0.56, 0);
-    const winFrameL = new THREE.Mesh(winFrameGeo, nature.deadWood);
-    winFrameL.position.set(-width * 0.5 - 0.01, height * 0.56, 0);
-
-    const winR = new THREE.Mesh(winGeo, shackOpeningMat);
-    winR.position.set(width * 0.5 + 0.03, height * 0.56, 0);
-    const winFrameR = new THREE.Mesh(winFrameGeo, nature.deadWood);
-    winFrameR.position.set(width * 0.5 + 0.01, height * 0.56, 0);
-
-    disposables.push(doorGeo, doorFrameGeo, winGeo, winFrameGeo);
-    group.add(door, doorFrame, winL, winFrameL, winR, winFrameR);
-
-    return group;
-  };
-
-  const aliceShacks: { x: number; z: number; w: number; d: number; h: number; rotY: number; ochre: boolean }[] = [
-    { x: -16, z: -18, w: 6.4, d: 8.2, h: 3.4, rotY: 1.48, ochre: false },
-    { x: 17.5, z: -28, w: 7.2, d: 9.0, h: 3.8, rotY: -1.62, ochre: true },
-    { x: -18.5, z: -55, w: 6.0, d: 7.6, h: 3.2, rotY: 1.38, ochre: true },
-  ];
-  const yardLogGeo = new THREE.CylinderGeometry(0.28, 0.3, 3.6, 7);
-  yardLogGeo.rotateZ(Math.PI / 2);
-  disposables.push(yardLogGeo);
-
-  for (const b of aliceShacks) {
-    const gy = track.getTerrainHeight(b.x, b.z).height;
-    const shack = createRusticShack(b.w, b.d, b.h, b.ochre ? shackWallOchreMat : shackWallPlasterMat);
-    shack.position.set(b.x, gy, b.z);
-    shack.rotation.y = b.rotY;
-    aliceShackGroup.add(shack);
-    solidColliders.push({
-      kind: 'obb',
-      x: b.x,
-      z: b.z,
-      halfW: b.w * 0.5 + 0.18,
-      halfD: b.d * 0.5 + 0.18,
-      cosR: Math.cos(b.rotY),
-      sinR: Math.sin(b.rotY),
-    });
-
-    // Clustered yard props beside each shack (fuel drum + stacked tires + timber logs)
-    const propDir = b.x < 0 ? 1 : -1;
-    const px = b.x + propDir * (b.w * 0.5 + 1.8);
-    const pz = b.z + 2.2;
-    const py = track.getTerrainHeight(px, pz).height;
-
-    const drum = new THREE.Mesh(drumGeo, drumMat);
-    drum.position.set(px, py + 0.56, pz);
-    drum.castShadow = true;
-    aliceShackGroup.add(drum);
-
-    const tire = new THREE.Mesh(tireStackGeo, cars.tireRubber);
-    tire.position.set(px + propDir * 0.9, py + 0.2, pz - 0.8);
-    tire.castShadow = true;
-    aliceShackGroup.add(tire);
-
-    for (let l = 0; l < 2; l++) {
-      const log = new THREE.Mesh(yardLogGeo, nature.pineBark);
-      log.position.set(b.x, py + 0.28, b.z - b.d * 0.5 - 1.1 - l * 0.65);
-      log.rotation.y = b.rotY;
-      log.castShadow = true;
-      aliceShackGroup.add(log);
-    }
-  }
+  // 5. ZERO BUILDINGS / HOUSING: Alice valley shacks removed; keep natural forest & river ford.
+  occluders.push(sawmillGroup);
 
   // 6. INSTANCED NATURE, BIOME FORESTS, WIND-SWAYING GRASS & RIPARIAN RIVER CROSSING
   const pinePositions: { x: number; y: number; z: number; s: number; r: number }[] = [];
@@ -1615,9 +1563,7 @@ export function buildRallyWorld(
     const px = s.position.x + s.right.x * side * offset;
     const pz = s.position.z + s.right.z * side * offset;
 
-    const dxSaw = px - SAWMILL_CENTER.x;
-    const dzSaw = pz - SAWMILL_CENTER.z;
-    if (dxSaw * dxSaw + dzSaw * dzSaw < SAWMILL_RADIUS * SAWMILL_RADIUS + 20) continue;
+    if (!isClearOfSawmillYards(px, pz, 2.2)) continue;
 
     const info = track.getTerrainHeight(px, pz);
     if (info.roadDist < s.width * 0.5 + 2.8) continue;
@@ -1645,11 +1591,9 @@ export function buildRallyWorld(
   for (let d = 160; d < STAGE_TOTAL_METERS - 40; d += 4) {
     const s = track.getSampleAtDistance(d);
     const visualHalfW =
-      s.zone === 'sawmill'
-        ? s.width * 0.5
-        : fordWeight(d) > 0.01
-          ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordWeight(d))
-          : 3.6;
+      fordWeight(d) > 0.01
+        ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordWeight(d))
+        : 3.6;
 
     if (d % 8 === 0) {
       // Stratified dolerite cliff walls pushed clear of narrow road shoulder on uphill cutting (+right)
@@ -1785,7 +1729,8 @@ export function buildRallyWorld(
   if (coniferCrowns) coniferCrowns.customDepthMaterial = pineWindDepth;
   for (let i = 0; i < pinePositions.length; i++) {
     const p = pinePositions[i];
-    solidColliders.push({ kind: 'circle', x: p.x, z: p.z, radius: 0.45 * p.s });
+    // Pine trunk CylinderGeometry(0.28, 0.44, 7.2) radius at bumper height ~0.39m
+    solidColliders.push({ kind: 'circle', x: p.x, z: p.z, radius: 0.39 * p.s });
   }
 
   // Indigenous Yellowwood & Forest Canopy Trees (multi-lobe flat-shaded rounded crowns, 480+ trees)
@@ -1816,7 +1761,8 @@ export function buildRallyWorld(
   addInstanced(ywCrownGeo, ywCrownMat, yellowwoodPositions.length, placeYW, true, ywTints, 'forest-canopy-crowns');
   for (let i = 0; i < yellowwoodPositions.length; i++) {
     const p = yellowwoodPositions[i];
-    solidColliders.push({ kind: 'circle', x: p.x, z: p.z, radius: 0.68 * p.s });
+    // Yellowwood trunk CylinderGeometry(0.38, 0.64, 7.8) radius at bumper height ~0.59m
+    solidColliders.push({ kind: 'circle', x: p.x, z: p.z, radius: 0.59 * p.s });
   }
 
   // Faceted Stratified Dolerite Rock & Cliff Geometry (slate #5e5a54 faces, mossy #567829 top ledges)
@@ -1878,7 +1824,16 @@ export function buildRallyWorld(
   );
   if (rockInst) occluders.push(rockInst);
   for (const rock of rockPositions) {
-    solidColliders.push({ kind: 'circle', x: rock.x, z: rock.z, radius: Math.max(rock.sx, rock.sz) * 0.7 });
+    // Stratified dolerite rock mean horizontal radius is ~0.692 (fitted rotated ellipse avoids oversized narrow-axis circle)
+    solidColliders.push({
+      kind: 'ellipse',
+      x: rock.x,
+      z: rock.z,
+      rx: rock.sx * 0.7,
+      rz: rock.sz * 0.7,
+      cosR: Math.cos(rock.r),
+      sinR: Math.sin(rock.r),
+    });
   }
 
   // Stratified Dolerite Cliff Walls along inner uphill turns
@@ -1952,17 +1907,17 @@ export function buildRallyWorld(
     const angle = (i / rimPeakCount) * Math.PI * 2;
     const ca = Math.cos(angle);
     const sa = Math.sin(angle);
-    const rx = 740 + (i % 3) * 140;
-    const rz = 1680 + (i % 3) * 160;
-    let cx = 70 + ca * rx;
-    let cz = -1240 + sa * rz;
-    const sx = 145 + (i % 4) * 32;
-    const sy = 105 + (i % 5) * 26;
-    const sz = 135 + (i % 3) * 28;
-    const requiredDist = Math.max(sx, sz) + 320;
-    const dirLen = Math.hypot(cx - 70, cz + 1240) || 1;
-    const dirX = (cx - 70) / dirLen;
-    const dirZ = (cz + 1240) / dirLen;
+    const rx = (trackMaxX - trackMinX) * 0.62 + 520 + (i % 3) * 140;
+    const rz = (trackMaxZ - trackMinZ) * 0.62 + 520 + (i % 3) * 140;
+    let cx = trackMidX + ca * rx;
+    let cz = trackMidZ + sa * rz;
+    const sx = 155 + (i % 4) * 34;
+    const sy = 120 + (i % 5) * 28;
+    const sz = 145 + (i % 3) * 30;
+    const requiredDist = Math.max(sx, sz) + 330;
+    const dirLen = Math.hypot(cx - trackMidX, cz - trackMidZ) || 1;
+    const dirX = (cx - trackMidX) / dirLen;
+    const dirZ = (cz - trackMidZ) / dirLen;
     for (let step = 0; step < 12; step++) {
       let minD = Infinity;
       for (let k = 0; k < track.samples.length; k += 8) {
@@ -1975,10 +1930,40 @@ export function buildRallyWorld(
       cx += dirX * push;
       cz += dirZ * push;
     }
-    const baseElev = cz < -1500 ? 112 : cz < -700 ? 52 : 0;
+    const baseElev = cz < trackMidZ - (trackMaxZ - trackMinZ) * 0.2 ? 104 : 42;
     const layerT = (i % 3) / 2;
     rimPeakColors.push(new THREE.Color(0x4d6658).lerp(new THREE.Color(0x6d848f), 0.25 + layerT * 0.7));
     rimPeakData.push({ x: cx, y: baseElev - 24, z: cz, sx, sy, sz, rotY: angle + i * 0.4 });
+  }
+  // Anchor hero horizon silhouettes to real OSM Amathole peaks (bearing & relative prominence)
+  const osmRx = (trackMaxX - trackMinX) * 0.65 + 680;
+  const osmRz = (trackMaxZ - trackMinZ) * 0.65 + 680;
+  for (const osmPeak of HOGSBACK_OSM_PEAKS) {
+    if (osmPeak.isPass) continue;
+    const rad = THREE.MathUtils.degToRad(osmPeak.bearingDeg);
+    const dirX = Math.sin(rad);
+    const dirZ = -Math.cos(rad);
+    const sx = osmPeak.prominenceM ? 185 + osmPeak.prominenceM * 0.14 : 195;
+    const sy = osmPeak.prominenceM ? 175 + osmPeak.prominenceM * 0.26 : 195;
+    const sz = sx * 0.92;
+    let cx = trackMidX + dirX * osmRx;
+    let cz = trackMidZ + dirZ * osmRz;
+    const requiredDist = Math.max(sx, sz) + 340;
+    for (let step = 0; step < 12; step++) {
+      let minD = Infinity;
+      for (let k = 0; k < track.samples.length; k += 8) {
+        const sp = track.samples[k].position;
+        const d = Math.hypot(cx - sp.x, cz - sp.z);
+        if (d < minD) minD = d;
+      }
+      if (minD >= requiredDist) break;
+      const push = requiredDist - minD + 55;
+      cx += dirX * push;
+      cz += dirZ * push;
+    }
+    const baseElev = cz < trackMidZ ? 112 : 58;
+    rimPeakColors.push(new THREE.Color(0x466155).lerp(new THREE.Color(0x6d848f), 0.55));
+    rimPeakData.push({ x: cx, y: baseElev - 22, z: cz, sx, sy, sz, rotY: rad });
   }
   addInstanced(
     rimPeakGeo,
@@ -2005,17 +1990,13 @@ export function buildRallyWorld(
     const s = track.getSampleAtDistance(dist);
     const side = i % 2 === 0 ? 1 : -1;
     const visualHalfW =
-      s.zone === 'sawmill'
-        ? s.width * 0.5
-        : fordWeight(dist) > 0.01
-          ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordWeight(dist))
-          : 3.6;
+      fordWeight(dist) > 0.01
+        ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordWeight(dist))
+        : 3.6;
     const offset = visualHalfW + 0.55 + Math.pow(rand(), 1.45) * 119.5;
     const x = s.position.x + s.right.x * side * offset;
     const z = s.position.z + s.right.z * side * offset;
-    const dxSaw = x - SAWMILL_CENTER.x;
-    const dzSaw = z - SAWMILL_CENTER.z;
-    if (dxSaw * dxSaw + dzSaw * dzSaw < SAWMILL_RADIUS * SAWMILL_RADIUS + 4) continue;
+    if (!isClearOfSawmillYards(x, z, 0.8)) continue;
 
     const info = track.getTerrainHeight(x, z, true);
     if (info.roadDist < visualHalfW + 0.52) continue;
@@ -2073,17 +2054,13 @@ export function buildRallyWorld(
     const s = track.getSampleAtDistance(dist);
     const side = i % 2 === 0 ? 1 : -1;
     const visualHalfW =
-      s.zone === 'sawmill'
-        ? s.width * 0.5
-        : fordWeight(dist) > 0.01
-          ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordWeight(dist))
-          : 3.6;
+      fordWeight(dist) > 0.01
+        ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordWeight(dist))
+        : 3.6;
     const offset = visualHalfW + 0.72 + Math.pow(rand(), 1.35) * 48;
     const x = s.position.x + s.right.x * side * offset;
     const z = s.position.z + s.right.z * side * offset;
-    const dxSaw = x - SAWMILL_CENTER.x;
-    const dzSaw = z - SAWMILL_CENTER.z;
-    if (dxSaw * dxSaw + dzSaw * dzSaw < SAWMILL_RADIUS * SAWMILL_RADIUS + 4) continue;
+    if (!isClearOfSawmillYards(x, z, 0.8)) continue;
 
     const info = track.getTerrainHeight(x, z, true);
     if (info.roadDist < visualHalfW + 0.68) continue;
@@ -2223,7 +2200,8 @@ export function buildRallyWorld(
   addInstanced(poplarTrunkGeo, nature.yellowwoodBark, poplarData.length, placePoplar, true, undefined, 'riparian-poplar-trunks');
   addInstanced(poplarCrownGeo, poplarCrownMat, poplarData.length, placePoplar, true, poplarData.map((p) => p.col), 'riparian-poplar-crowns');
   for (const p of poplarData) {
-    solidColliders.push({ kind: 'circle', x: p.x, z: p.z, radius: 0.42 * p.s });
+    // Poplar trunk CylinderGeometry(0.18, 0.34, 7.4) radius at bumper height ~0.30m
+    solidColliders.push({ kind: 'circle', x: p.x, z: p.z, radius: 0.3 * p.s });
   }
 
   // Scattered gravel pebbles along weathered road verge (1,200 instances in 1 draw call)
@@ -2231,11 +2209,9 @@ export function buildRallyWorld(
     const dist = ((i + rand()) / 1200) * STAGE_TOTAL_METERS;
     const sample = track.getSampleAtDistance(dist);
     const visualHalfW =
-      sample.zone === 'sawmill'
-        ? sample.width * 0.5
-        : fordWeight(dist) > 0.01
-          ? THREE.MathUtils.lerp(3.6, sample.width * 0.5, fordWeight(dist))
-          : 3.6;
+      fordWeight(dist) > 0.01
+        ? THREE.MathUtils.lerp(3.6, sample.width * 0.5, fordWeight(dist))
+        : 3.6;
     const side = i % 2 ? 1 : -1;
     const offset = visualHalfW + 0.15 + rand() * 3.8;
     const x = sample.position.x + sample.right.x * side * offset;
@@ -2327,7 +2303,13 @@ export function buildRallyWorld(
     segGroup.add(post);
 
     root.add(segGroup);
-    barriers.register(g.trackDist, segGroup.position, g.outward, segGroup, 1.45);
+    const railRotY = Math.atan2(g.tangent.x, g.tangent.z);
+    barriers.register(g.trackDist, segGroup.position, g.outward, segGroup, 0.18, {
+      halfW: 0.1,
+      halfD: halfSeg,
+      cosR: Math.cos(railRotY),
+      sinR: Math.sin(railRotY),
+    });
   }
 
   // Modular Breakable Roadside Hazard Cones (orange/red)
@@ -2345,7 +2327,7 @@ export function buildRallyWorld(
     stripe.position.y = 0.38;
     cone.add(stripe);
     root.add(cone);
-    barriers.register(c.trackDist, cone.position, c.outward, cone, 0.85);
+    barriers.register(c.trackDist, cone.position, c.outward, cone, 0.28);
   }
 
   // Modular Breakable Chevron Corner Markers on sharp hairpins
@@ -2379,7 +2361,13 @@ export function buildRallyWorld(
     signGroup.add(board);
 
     root.add(signGroup);
-    barriers.register(dist, signGroup.position, s.right.clone().negate(), signGroup, 1.2);
+    const signRotY = Math.atan2(-s.tangent.x, -s.tangent.z);
+    barriers.register(dist, signGroup.position, s.right.clone().negate(), signGroup, 0.55, {
+      halfW: 0.55,
+      halfD: 0.1,
+      cosR: Math.cos(signRotY),
+      sinR: Math.sin(signRotY),
+    });
   }
 
   // Fixed track geometry selects one outside-turn chevron in each plateau band.
@@ -2408,80 +2396,273 @@ export function buildRallyWorld(
   }
   root.add(plateauRouteCueGroup);
 
-  // 7. VOLUMETRIC INKUNGU MIST BANKS & GOLDEN SUNBEAM SHAFTS
-  const mistCenters: number[] = [];
-  const mistSizes: number[] = [];
-  const mistPhases: number[] = [];
-  for (let d = 1380; d < STAGE_TOTAL_METERS; d += 72) {
-    const sample = track.getSampleAtDistance(d);
-    const spread = (rand() - 0.5) * 24;
-    mistCenters.push(
-      sample.position.x + sample.right.x * spread,
-      sample.position.y + 3.2 + rand() * 4.5,
-      sample.position.z + sample.right.z * spread
-    );
-    mistSizes.push(24 + rand() * 18);
-    mistPhases.push(rand() * Math.PI * 2);
-  }
+  // 7. VOLUMETRIC AMATHOLE MIST BANKS, RAVINE WISPS & DRIFTING LOCAL VEIL
+  const createAmatholeMistRibbonTexture = (): THREE.CanvasTexture => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx && typeof ctx.createRadialGradient === 'function') {
+      const lobes: [number, number, number, number, number][] = [
+        [34, 34, 28, 16, 0.34],
+        [62, 29, 36, 20, 0.42],
+        [92, 35, 30, 17, 0.32],
+        [52, 40, 26, 14, 0.24],
+        [78, 26, 22, 12, 0.22],
+      ];
+      for (const [cx, cy, rx, ry, alpha] of lobes) {
+        const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(rx, ry));
+        grad.addColorStop(0, `rgba(242,247,250,${alpha})`);
+        grad.addColorStop(0.55, `rgba(232,240,245,${alpha * 0.48})`);
+        grad.addColorStop(1, 'rgba(224,234,240,0)');
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(1, ry / rx);
+        ctx.translate(-cx, -cy);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    return tex;
+  };
 
-  // Camera-facing quads avoid hardware point-size limits while remaining one draw call.
-  const mistBase = new THREE.PlaneGeometry(1, 1);
-  const mistGeo = new THREE.InstancedBufferGeometry();
-  mistGeo.index = mistBase.index;
-  mistGeo.setAttribute('position', mistBase.getAttribute('position'));
-  mistGeo.setAttribute('uv', mistBase.getAttribute('uv'));
-  mistGeo.setAttribute('aCenter', new THREE.InstancedBufferAttribute(new Float32Array(mistCenters), 3));
-  mistGeo.setAttribute('aSize', new THREE.InstancedBufferAttribute(new Float32Array(mistSizes), 1));
-  mistGeo.setAttribute('aPhase', new THREE.InstancedBufferAttribute(new Float32Array(mistPhases), 1));
-  mistGeo.instanceCount = mistSizes.length;
-  const mistMat = new THREE.ShaderMaterial({
-    uniforms: {
-      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
-      uMap: { value: textures.mistPuff },
-      uTime: shaderTime,
-      uOpacity: { value: 0 },
-    },
-    vertexShader: `
-      attribute vec3 aCenter;
-      attribute float aSize;
-      attribute float aPhase;
-      uniform float uTime;
-      varying vec2 vMistUv;
-      #include <fog_pars_vertex>
-      void main() {
-        vMistUv = uv;
-        vec3 center = aCenter;
-        center.x += sin(uTime * 0.28 + aPhase) * 3.5;
-        center.z += sin(uTime * 0.19 + aPhase * 1.7) * 1.3;
-        center.y += sin(uTime * 0.16 + aPhase) * 0.5;
-        vec4 mvPosition = modelViewMatrix * vec4(center, 1.0);
-        mvPosition.xy += position.xy * vec2(aSize, aSize * 0.65);
-        gl_Position = projectionMatrix * mvPosition;
-        #include <fog_vertex>
-      }
-    `,
-    fragmentShader: `
-      uniform sampler2D uMap;
-      uniform float uOpacity;
-      varying vec2 vMistUv;
-      #include <fog_pars_fragment>
-      void main() {
-        vec4 puff = texture2D(uMap, vMistUv);
-        gl_FragColor = vec4(puff.rgb, puff.a * uOpacity);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-        #include <fog_fragment>
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    fog: true,
-  });
-  const mistMesh = new THREE.Mesh(mistGeo, mistMat);
-  // The banks span much of the stage, and are displaced in the shader.
-  mistMesh.frustumCulled = false;
-  root.add(mistMesh);
-  disposables.push(mistBase, mistGeo, mistMat);
+  const mistRibbonTex = createAmatholeMistRibbonTexture();
+  const mistColorUniform = { value: new THREE.Color(0xcad8d3) };
+  const mistCarPosUniform = { value: new THREE.Vector3(0, 2, 0) };
+  const mistWindDir = new THREE.Vector2(0.88, 0.47).normalize();
+
+  const buildMistLayer = (
+    name: string,
+    centers: number[],
+    sizesW: number[],
+    sizesH: number[],
+    phases: number[],
+    speeds: number[],
+    driftSpan: number,
+    fadeNear: number,
+    fadeFar: number,
+    wrapToCar: boolean,
+    wrapSpan: number,
+    renderOrder: number
+  ) => {
+    const base = new THREE.PlaneGeometry(1, 1);
+    const geo = new THREE.InstancedBufferGeometry();
+    geo.index = base.index;
+    geo.setAttribute('position', base.getAttribute('position'));
+    geo.setAttribute('uv', base.getAttribute('uv'));
+    geo.setAttribute('aCenter', new THREE.InstancedBufferAttribute(new Float32Array(centers), 3));
+    geo.setAttribute('aSizeW', new THREE.InstancedBufferAttribute(new Float32Array(sizesW), 1));
+    geo.setAttribute('aSizeH', new THREE.InstancedBufferAttribute(new Float32Array(sizesH), 1));
+    geo.setAttribute('aPhase', new THREE.InstancedBufferAttribute(new Float32Array(phases), 1));
+    geo.setAttribute('aSpeed', new THREE.InstancedBufferAttribute(new Float32Array(speeds), 1));
+    geo.instanceCount = sizesW.length;
+
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+        uMap: { value: mistRibbonTex },
+        uTime: shaderTime,
+        uOpacity: { value: 0 },
+        uMistColor: mistColorUniform,
+        uCarPos: mistCarPosUniform,
+        uWindDir: { value: mistWindDir },
+        uDriftSpan: { value: driftSpan },
+        uFadeNear: { value: fadeNear },
+        uFadeFar: { value: fadeFar },
+        uWrapToCar: { value: wrapToCar ? 1.0 : 0.0 },
+        uWrapSpan: { value: wrapSpan },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec3 aCenter;
+        attribute float aSizeW;
+        attribute float aSizeH;
+        attribute float aPhase;
+        attribute float aSpeed;
+        uniform float uTime;
+        uniform vec3 uCarPos;
+        uniform vec2 uWindDir;
+        uniform float uDriftSpan;
+        uniform float uFadeNear;
+        uniform float uFadeFar;
+        uniform float uWrapToCar;
+        uniform float uWrapSpan;
+        varying vec2 vMistUv;
+        varying float vCamFade;
+        #include <fog_pars_vertex>
+        void main() {
+          vMistUv = uv;
+          vec3 center = aCenter;
+          float drift = uTime * aSpeed;
+          if (uWrapToCar > 0.5) {
+            float halfSpan = uWrapSpan * 0.5;
+            vec2 offset = center.xz + uWindDir * drift;
+            vec2 wrapped = mod(offset - uCarPos.xz + halfSpan, uWrapSpan) - halfSpan;
+            center.xz = uCarPos.xz + wrapped;
+            center.y = uCarPos.y + aCenter.y + sin(uTime * 0.35 + aPhase) * 0.9;
+            float edgeDist = length(wrapped) / halfSpan;
+            vCamFade = 1.0 - smoothstep(0.68, 1.0, edgeDist);
+          } else {
+            center.x += uWindDir.x * sin(drift * 0.14 + aPhase) * uDriftSpan;
+            center.z += uWindDir.y * sin(drift * 0.11 + aPhase * 1.37) * (uDriftSpan * 0.65);
+            center.y += sin(uTime * 0.18 + aPhase) * 0.85;
+            vCamFade = 1.0;
+          }
+          vec4 worldCenter = modelMatrix * vec4(center, 1.0);
+          float camDist = distance(worldCenter.xyz, cameraPosition);
+          vCamFade *= smoothstep(uFadeNear, uFadeFar, camDist);
+
+          vec4 mvPosition = viewMatrix * worldCenter;
+          mvPosition.xy += position.xy * vec2(aSizeW, aSizeH);
+          gl_Position = projectionMatrix * mvPosition;
+          #include <fog_vertex>
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D uMap;
+        uniform float uOpacity;
+        uniform vec3 uMistColor;
+        varying vec2 vMistUv;
+        varying float vCamFade;
+        #include <fog_pars_fragment>
+        void main() {
+          vec4 puff = texture2D(uMap, vMistUv);
+          float alpha = puff.a * uOpacity * vCamFade;
+          if (alpha < 0.004) discard;
+          vec3 tint = mix(puff.rgb, uMistColor, 0.55);
+          gl_FragColor = vec4(tint, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          #include <fog_fragment>
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      fog: true,
+    });
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = name;
+    mesh.frustumCulled = false;
+    mesh.renderOrder = renderOrder;
+    root.add(mesh);
+    disposables.push(base, geo, mat);
+    return { mesh, mat };
+  };
+
+  // Layer 1: Wide wind-sheared Amathole ridge mist banks (Sawmill -> Inkungu -> Hogsback plateau)
+  const bankCenters: number[] = [];
+  const bankSizesW: number[] = [];
+  const bankSizesH: number[] = [];
+  const bankPhases: number[] = [];
+  const bankSpeeds: number[] = [];
+  for (let d = 760; d < STAGE_TOTAL_METERS; d += 58) {
+    const sample = track.getSampleAtDistance(d);
+    const weight = THREE.MathUtils.smoothstep(d, 760, 1450);
+    const count = weight > 0.45 ? 2 : 1;
+    for (let k = 0; k < count; k++) {
+      const side = k === 0 ? (rand() - 0.5) * 44 : (rand() < 0.5 ? -1 : 1) * (18 + rand() * 34);
+      bankCenters.push(
+        sample.position.x + sample.right.x * side,
+        sample.position.y + 3.0 + rand() * 8.5,
+        sample.position.z + sample.right.z * side
+      );
+      bankSizesW.push(48 + rand() * 44);
+      bankSizesH.push(13 + rand() * 12);
+      bankPhases.push(rand() * Math.PI * 2);
+      bankSpeeds.push(1.0 + rand() * 1.15);
+    }
+  }
+  const mistBanks = buildMistLayer(
+    'amathole-mist-banks',
+    bankCenters,
+    bankSizesW,
+    bankSizesH,
+    bankPhases,
+    bankSpeeds,
+    18,
+    7.0,
+    22.0,
+    false,
+    1,
+    4
+  );
+
+  // Layer 2: Low-lying ravine & valley cloud wisps curling below cliff edges
+  const ravineCenters: number[] = [];
+  const ravineSizesW: number[] = [];
+  const ravineSizesH: number[] = [];
+  const ravinePhases: number[] = [];
+  const ravineSpeeds: number[] = [];
+  for (let d = 380; d < STAGE_TOTAL_METERS; d += 84) {
+    const sample = track.getSampleAtDistance(d);
+    const downhillSign = -1;
+    const offset = 36 + rand() * 72;
+    const wx = sample.position.x + sample.right.x * downhillSign * offset;
+    const wz = sample.position.z + sample.right.z * downhillSign * offset;
+    const groundY = track.getTerrainHeight(wx, wz, false).height;
+    ravineCenters.push(wx, Math.min(groundY + 7.5 + rand() * 8, sample.position.y + 1.5), wz);
+    ravineSizesW.push(64 + rand() * 58);
+    ravineSizesH.push(16 + rand() * 13);
+    ravinePhases.push(rand() * Math.PI * 2);
+    ravineSpeeds.push(0.65 + rand() * 0.75);
+  }
+  const ravineWisps = buildMistLayer(
+    'amathole-ravine-wisps',
+    ravineCenters,
+    ravineSizesW,
+    ravineSizesH,
+    ravinePhases,
+    ravineSpeeds,
+    22,
+    12.0,
+    34.0,
+    false,
+    1,
+    3
+  );
+
+  // Layer 3: Continuous car-wrapped local drifting mist veil (zero CPU updates per frame)
+  const veilCenters: number[] = [];
+  const veilSizesW: number[] = [];
+  const veilSizesH: number[] = [];
+  const veilPhases: number[] = [];
+  const veilSpeeds: number[] = [];
+  const veilSpan = 150;
+  for (let i = 0; i < 24; i++) {
+    veilCenters.push(
+      (rand() - 0.5) * veilSpan,
+      1.6 + rand() * 6.8,
+      (rand() - 0.5) * veilSpan
+    );
+    veilSizesW.push(28 + rand() * 24);
+    veilSizesH.push(8 + rand() * 7);
+    veilPhases.push(rand() * Math.PI * 2);
+    veilSpeeds.push(2.4 + rand() * 2.8);
+  }
+  const localVeil = buildMistLayer(
+    'amathole-local-veil',
+    veilCenters,
+    veilSizesW,
+    veilSizesH,
+    veilPhases,
+    veilSpeeds,
+    0,
+    5.5,
+    16.5,
+    true,
+    veilSpan,
+    6
+  );
+
+  const mistMesh = mistBanks.mesh;
+  disposables.push(mistRibbonTex);
 
   // Golden sunbeams filtering through pine canopies (Sawmill & Switchbacks)
   const sunbeamMeshes: THREE.Mesh[] = [];
@@ -2513,11 +2694,14 @@ export function buildRallyWorld(
   });
   disposables.push(sunbeamGeo, sunbeamMat, rayTexture);
 
+  const sb1 = track.getSampleAtDistance(820).position;
+  const sb2 = track.getSampleAtDistance(1140).position;
+  const sb3 = track.getSampleAtDistance(1480).position;
   const beamCoords: [number, number, number][] = [
     [SAWMILL_CENTER.x - 4, SAWMILL_CENTER.y + 18, SAWMILL_CENTER.z - 8],
-    [SAWMILL_CENTER.x + 12, SAWMILL_CENTER.y + 19, SAWMILL_CENTER.z + 6],
-    [185, 76, -605],
-    [15, 114, -1185],
+    [sb2.x + 10, sb2.y + 19, sb2.z + 6],
+    [sb1.x, sb1.y + 20, sb1.z],
+    [sb3.x, sb3.y + 21, sb3.z],
   ];
   for (const [bx, by, bz] of beamCoords) {
     const beam = new THREE.Mesh(sunbeamGeo, sunbeamMat);
@@ -2532,35 +2716,45 @@ export function buildRallyWorld(
   const updateAtmosphere = (
     time: number,
     fogDensity: number,
-    gymkhanaProgress: number,
+    _unusedProgress = 0,
     carPos?: THREE.Vector3,
     carForward?: THREE.Vector3,
-    carSpeed = 0
+    carSpeed = 0,
+    atmosphere?: AmatholeAtmosphereState
   ) => {
-    sunbeamMat.opacity = THREE.MathUtils.lerp(0.11, 0.035, THREE.MathUtils.clamp((fogDensity - 0.0042) / 0.017, 0, 1));
+    void _unusedProgress;
     shaderTime.value = time;
     river.uniforms.uTime.value = time;
     river.uniforms.uWaterY.value = track.riverSpec.waterY;
     if (carPos) {
       river.uniforms.uCarPos.value.copy(carPos);
+      mistCarPosUniform.value.copy(carPos);
     }
     if (carForward) {
       river.uniforms.uCarForward.value.copy(carForward);
     }
     river.uniforms.uCarSpeed.value = carSpeed;
-    // Windsock flutter in Sawmill breeze
-    windsockMesh.rotation.y = Math.sin(time * 2.4) * 0.22 + 0.4;
-    windsockMesh.rotation.z = Math.sin(time * 3.8) * 0.08 - 0.14;
+
+    // Windsock flutter in Sawmill breeze strengthens subtly as summit cloud rolls in
+    const windGain = atmosphere ? 1 + atmosphere.mistFactor * 0.65 + atmosphere.bankSurge * 0.25 : 1;
+    windsockMesh.rotation.y = Math.sin(time * 2.4 * windGain) * (0.22 * windGain) + 0.4;
+    windsockMesh.rotation.z = Math.sin(time * 3.8 * windGain) * (0.08 * windGain) - 0.14;
 
     waterMesh.position.y = track.riverSpec.waterY;
 
-    // Mist density scales smoothly as player ascends into Inkungu plateau
-    mistMat.uniforms.uTime.value = time;
-    mistMat.uniforms.uOpacity.value = THREE.MathUtils.clamp((fogDensity - 0.004) * 28, 0.08, 0.55);
-
-    // Sawmill Gymkhana ring feedback
-    gymkhanaRingMat.opacity = gymkhanaProgress >= 1 ? 0.72 : 0.35 + Math.sin(time * 3.0) * 0.12;
-    gymkhanaRingMat.color.setHex(gymkhanaProgress >= 1 ? 0x52c46b : 0xe6b432);
+    if (atmosphere) {
+      sunbeamMat.opacity = atmosphere.sunbeamOpacity;
+      mistColorUniform.value.copy(atmosphere.fogColor);
+      mistBanks.mat.uniforms.uOpacity.value = atmosphere.highBankOpacity;
+      ravineWisps.mat.uniforms.uOpacity.value = atmosphere.valleyWispOpacity;
+      localVeil.mat.uniforms.uOpacity.value = atmosphere.localVeilOpacity;
+    } else {
+      const approxMist = THREE.MathUtils.clamp((fogDensity - 0.0014) / 0.0055, 0, 1);
+      sunbeamMat.opacity = THREE.MathUtils.lerp(0.115, 0.025, approxMist);
+      mistBanks.mat.uniforms.uOpacity.value = THREE.MathUtils.clamp((fogDensity - 0.0018) * 62, 0, 0.56);
+      ravineWisps.mat.uniforms.uOpacity.value = THREE.MathUtils.clamp(0.1 + approxMist * 0.24, 0.08, 0.36);
+      localVeil.mat.uniforms.uOpacity.value = THREE.MathUtils.clamp((fogDensity - 0.0032) * 48, 0, 0.32);
+    }
   };
 
   let riverDisposed = false;
@@ -2606,7 +2800,6 @@ export function buildRallyWorld(
     resetWaterRipples,
     disposeRiverCrossing,
     disposeEnvironment,
-    gymkhanaRingMat,
     updateAtmosphere,
     dispose,
   };

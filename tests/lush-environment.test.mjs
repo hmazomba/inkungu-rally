@@ -338,3 +338,22 @@ test('volumetric headlight cones point forward (-Z) ahead of the vehicle instead
     rig.dispose();
   }
 });
+
+test('sawmill gymkhana arena, donut ring, and scoring UI are removed in favor of Sawmill Timber Pass', () => {
+  const world = readFileSync(path.join(root, 'lib', 'rally', 'worldBuilder.ts'), 'utf8');
+  const shell = readFileSync(path.join(root, 'components', 'GameShell.tsx'), 'utf8');
+  const hud = readFileSync(path.join(root, 'components', 'RallyHud.tsx'), 'utf8');
+  const viewport = readFileSync(path.join(root, 'components', 'RallyViewport.tsx'), 'utf8');
+  const spline = readFileSync(path.join(root, 'lib', 'rally', 'trackSpline.ts'), 'utf8');
+
+  for (const src of [world, shell, hud, viewport, spline]) {
+    assert.equal(src.includes('gymkhanaRing'), false);
+    assert.equal(src.includes('gymkhanaScore'), false);
+    assert.equal(src.includes('Sawmill Gymkhana'), false);
+    assert.equal(src.includes('figure-eight'), false);
+  }
+  assert.equal(shell.includes('Top Speed'), true);
+  assert.equal(viewport.includes('HOGSBACK SAWMILL · TIMBER PASS'), true);
+  assert.equal(spline.includes("id: 'sawmill-pass'"), true);
+});
+

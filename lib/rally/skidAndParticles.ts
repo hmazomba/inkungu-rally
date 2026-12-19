@@ -502,43 +502,74 @@ export class SkidAndParticleSystem {
     frontL?: THREE.Vector3,
     frontR?: THREE.Vector3,
     dt = 1 / 60,
-    contact?: { track: RallyTrack; grounded: boolean; ripple: (x: number, z: number, strength: number) => void }
+    contact?: {
+      track?: RallyTrack;
+      grounded: boolean;
+      ripple?: (x: number, z: number, strength: number) => void;
+      isWet?: boolean;
+      isAsphalt?: boolean;
+    }
   ) {
     if (!contact?.grounded) { this.hasPrevSkid = false; this.waterEmitter.reset(); return; }
     const backX = -right.z;
     const backZ = right.x;
-    const wet = this.waterEmitter.update(contact.track, [rearL, rearR, frontL ?? rearL, frontR ?? rearR],
-      contact.grounded, speedMs, dt, (wheel, sideSign, waterY, entry) => {
-        const speedFrac = THREE.MathUtils.clamp(speedMs / 25, 0.14, 1.0);
-        const arcGain = speedFrac * (1 + THREE.MathUtils.clamp(slipFactor, 0, 1.2) * 0.65);
-        const outSpeed = (1.6 + Math.random() * 1.4) * arcGain;
-        const backSpeed = (1.1 + Math.random() * 1.2) * arcGain;
-        const upSpeed = (2.1 + Math.random() * 1.5) * arcGain * (entry ? 1.28 : 1.0);
-        const life = THREE.MathUtils.clamp(0.35 + speedFrac * 0.22 + Math.random() * 0.08, 0.35, 0.65);
+    let wet = false;
+    if (contact.track && contact.ripple) {
+      wet = this.waterEmitter.update(contact.track, [rearL, rearR, frontL ?? rearL, frontR ?? rearR],
+        contact.grounded, speedMs, dt, (wheel, sideSign, waterY, entry) => {
+          const speedFrac = THREE.MathUtils.clamp(speedMs / 25, 0.14, 1.0);
+          const arcGain = speedFrac * (1 + THREE.MathUtils.clamp(slipFactor, 0, 1.2) * 0.65);
+          const outSpeed = (1.6 + Math.random() * 1.4) * arcGain;
+          const backSpeed = (1.1 + Math.random() * 1.2) * arcGain;
+          const upSpeed = (2.1 + Math.random() * 1.5) * arcGain * (entry ? 1.28 : 1.0);
+          const life = THREE.MathUtils.clamp(0.35 + speedFrac * 0.22 + Math.random() * 0.08, 0.35, 0.65);
+          this.spawnWaterSplashSprite(
+            wheel.x + (Math.random() - 0.5) * 0.18,
+            waterY + 0.08,
+            wheel.z + (Math.random() - 0.5) * 0.18,
+            right.x * sideSign * outSpeed + backX * backSpeed,
+            upSpeed,
+            right.z * sideSign * outSpeed + backZ * backSpeed,
+            0.32 + arcGain * 0.22,
+            0.85 + arcGain * 0.72,
+            life,
+            entry ? 0.78 : 0.62
+          );
+          this.spawnChip(
+            wheel.x,
+            waterY + 0.04,
+            wheel.z,
+            right.x * sideSign * outSpeed * 1.1 + backX * backSpeed,
+            upSpeed * 1.25,
+            right.z * sideSign * outSpeed * 1.1 + backZ * backSpeed,
+            this.cWaterDroplet,
+            0.36 + speedFrac * 0.36,
+            0.35 + speedFrac * 0.22
+          );
+        }, contact.ripple);
+    } else if (contact.isWet && speedMs > 4.0) {
+      wet = true;
+      const speedFrac = THREE.MathUtils.clamp(speedMs / 25, 0.18, 1.0);
+      const outSpeed = (1.4 + Math.random() * 1.3) * speedFrac;
+      const backSpeed = (1.0 + Math.random() * 1.2) * speedFrac;
+      const upSpeed = (1.8 + Math.random() * 1.4) * speedFrac;
+      if (Math.random() < 0.65) {
+        const w = Math.random() < 0.5 ? rearL : rearR;
+        const sideSign = w === rearL ? -1 : 1;
         this.spawnWaterSplashSprite(
-          wheel.x + (Math.random() - 0.5) * 0.18,
-          waterY + 0.08,
-          wheel.z + (Math.random() - 0.5) * 0.18,
+          w.x,
+          w.y + 0.12,
+          w.z,
           right.x * sideSign * outSpeed + backX * backSpeed,
           upSpeed,
           right.z * sideSign * outSpeed + backZ * backSpeed,
-          0.32 + arcGain * 0.22,
-          0.85 + arcGain * 0.72,
-          life,
-          entry ? 0.78 : 0.62
+          0.28 + speedFrac * 0.2,
+          0.78 + speedFrac * 0.6,
+          0.42 + speedFrac * 0.18,
+          0.66
         );
-        this.spawnChip(
-          wheel.x,
-          waterY + 0.04,
-          wheel.z,
-          right.x * sideSign * outSpeed * 1.1 + backX * backSpeed,
-          upSpeed * 1.25,
-          right.z * sideSign * outSpeed * 1.1 + backZ * backSpeed,
-          this.cWaterDroplet,
-          0.36 + speedFrac * 0.36,
-          0.35 + speedFrac * 0.22
-        );
-      }, contact.ripple);
+      }
+    }
     if (wet || surface === 'water_drift') { this.hasPrevSkid = false; return; }
 
     const moving = speedMs > 3.5;
@@ -563,14 +594,18 @@ export class SkidAndParticleSystem {
     }
 
     // The dry concrete ramps can leave tire marks, but cannot throw clay dust or gravel.
-    if (contact.track.isFordDeck(rearL.x, rearL.z) && contact.track.isFordDeck(rearR.x, rearR.z)) return;
+    if (contact.track && contact.track.isFordDeck(rearL.x, rearL.z) && contact.track.isFordDeck(rearR.x, rearR.z)) return;
 
-    // High-visibility volumetric sun-lit dust wake (continuous rooster-tail > 32 km/h, doubled in drifts)
-    if (speedKmh > 32 || (moving && slipFactor > 0.16)) {
+    const isAsphalt = Boolean(contact.isAsphalt);
+    // Asphalt emits subtle pale tyre smoke only when drifting; soil/gravel emits full classic R345 dust plumes.
+    const shouldEmit = isAsphalt ? moving && slipFactor > 0.28 : speedKmh > 32 || (moving && slipFactor > 0.16);
+    if (shouldEmit) {
       const speedNorm = THREE.MathUtils.clamp((speedKmh - 32) / 140, 0, 1.25);
-      const intensity = THREE.MathUtils.clamp(speedNorm * 0.78 + slipFactor * 1.18, 0.18, 1.65);
+      const intensity = isAsphalt
+        ? THREE.MathUtils.clamp(slipFactor * 0.85, 0.12, 0.85)
+        : THREE.MathUtils.clamp(speedNorm * 0.78 + slipFactor * 1.18, 0.18, 1.65);
 
-      const useSmoke = isSawmillGymkhana && slipFactor > 0.45 && Math.random() > 0.35;
+      const useSmoke = isAsphalt;
       const puffColor = useSmoke
         ? this.cTyreSmoke
         : surface === 'pine_needles'
@@ -579,16 +614,16 @@ export class SkidAndParticleSystem {
             ? this.cGravelDust
             : this.cClayDust;
 
-      this.spawnAccum += Math.min(dt, 0.05) * (24 + intensity * 48);
+      this.spawnAccum += Math.min(dt, 0.05) * (isAsphalt ? 12 + intensity * 22 : 24 + intensity * 48);
       let emittedThisFrame = 0;
       while (this.spawnAccum >= 1 && emittedThisFrame < 6) {
         this.spawnAccum -= 1;
         emittedThisFrame++;
 
         const startSize = (0.85 + intensity * 0.42) * (0.9 + Math.random() * 0.24);
-        const endSize = (useSmoke ? 3.45 : 2.95 + intensity * 1.1) * (0.9 + Math.random() * 0.28);
-        const peakAlpha = useSmoke ? 0.68 : THREE.MathUtils.clamp(0.58 + intensity * 0.22, 0.58, 0.84);
-        const life = useSmoke ? 1.15 : 0.78 + Math.random() * 0.32;
+        const endSize = (useSmoke ? 2.6 : 2.95 + intensity * 1.1) * (0.9 + Math.random() * 0.28);
+        const peakAlpha = useSmoke ? 0.38 : THREE.MathUtils.clamp(0.58 + intensity * 0.22, 0.58, 0.84);
+        const life = useSmoke ? 0.85 : 0.78 + Math.random() * 0.32;
         const backDrift = 2.4 + speedMs * 0.12;
 
         // Alternate rear tires and include center underbody rooster-tail wake at high speed

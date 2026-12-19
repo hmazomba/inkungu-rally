@@ -1,4 +1,12 @@
 import * as THREE from 'three';
+import { resolveCarBoxVsCircle, resolveCarBoxVsObb } from './obstacles';
+
+export interface BarrierObb {
+  halfW: number;
+  halfD: number;
+  cosR: number;
+  sinR: number;
+}
 
 export interface DestructibleBarrier {
   trackDist: number;
@@ -7,6 +15,7 @@ export interface DestructibleBarrier {
   initialRotation: THREE.Euler;
   outwardNormal: THREE.Vector3;
   radius: number;
+  obb?: BarrierObb;
   mesh: THREE.Object3D;
   broken: boolean;
   velocity: THREE.Vector3;
@@ -14,16 +23,21 @@ export interface DestructibleBarrier {
   life: number;
 }
 
+const DEFAULT_CAR_HALF_W = 0.88;
+const DEFAULT_CAR_HALF_L = 2.12;
+
 export class DestructibleBarrierSystem {
   private barriers: DestructibleBarrier[] = [];
   private activeDebris: DestructibleBarrier[] = [];
+  private readonly contactScratch = { nx: 0, nz: 0, overlap: 0 };
 
   register(
     trackDist: number,
     position: THREE.Vector3,
     outwardNormal: THREE.Vector3,
     mesh: THREE.Object3D,
-    radius = 1.35
+    radius = 0.28,
+    obb?: BarrierObb
   ) {
     this.barriers.push({
       trackDist,
@@ -32,12 +46,17 @@ export class DestructibleBarrierSystem {
       initialRotation: mesh.rotation.clone(),
       outwardNormal: outwardNormal.clone().normalize(),
       radius,
+      obb,
       mesh,
       broken: false,
       velocity: new THREE.Vector3(),
       angularVel: new THREE.Vector3(),
       life: 3.0,
     });
+  }
+
+  getAll(): readonly DestructibleBarrier[] {
+    return this.barriers;
   }
 
   reset() {
@@ -59,22 +78,58 @@ export class DestructibleBarrierSystem {
     carPos: THREE.Vector3,
     carVelocity: THREE.Vector3,
     carTrackDist: number,
-    onImpact?: (impactSpeed: number) => void
+    onImpact?: (impactSpeed: number) => void,
+    carFwdX = 0,
+    carFwdZ = -1,
+    carHalfW = DEFAULT_CAR_HALF_W,
+    carHalfL = DEFAULT_CAR_HALF_L
   ) {
-    const carRadius = 1.25;
     const carSpeed = carVelocity.length();
+    const hit = this.contactScratch;
+    const carBound = Math.hypot(carHalfW, carHalfL);
 
-    // Test barriers within +/- 18m of car along spline (fast O(1) active window)
+    // Test barriers within +/- 18m of car along spline (fast active window)
     for (let i = 0; i < this.barriers.length; i++) {
       const b = this.barriers[i];
       if (b.broken) continue;
       if (Math.abs(b.trackDist - carTrackDist) > 18) continue;
 
+      const bExtent = b.obb ? Math.hypot(b.obb.halfW, b.obb.halfD) : b.radius;
       const dx = carPos.x - b.position.x;
       const dz = carPos.z - b.position.z;
-      const hitDist = carRadius + b.radius;
+      const maxDist = carBound + bExtent;
+      if (dx * dx + dz * dz > maxDist * maxDist) continue;
 
-      if (dx * dx + dz * dz <= hitDist * hitDist) {
+      const collided = b.obb
+        ? resolveCarBoxVsObb(
+            carPos.x,
+            carPos.z,
+            carFwdX,
+            carFwdZ,
+            carHalfW,
+            carHalfL,
+            b.position.x,
+            b.position.z,
+            b.obb.halfW,
+            b.obb.halfD,
+            b.obb.cosR,
+            b.obb.sinR,
+            hit
+          )
+        : resolveCarBoxVsCircle(
+            carPos.x,
+            carPos.z,
+            carFwdX,
+            carFwdZ,
+            carHalfW,
+            carHalfL,
+            b.position.x,
+            b.position.z,
+            b.radius,
+            hit
+          );
+
+      if (collided) {
         b.broken = true;
         this.activeDebris.push(b);
 

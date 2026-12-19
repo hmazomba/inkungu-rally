@@ -106,7 +106,15 @@ export class RallyAudioEngine {
     return this.muted;
   }
 
-  update(rpm: number, throttle: number, speedMs: number, slipFactor: number, surface: SurfaceType, active: boolean) {
+  update(
+    rpm: number,
+    throttle: number,
+    speedMs: number,
+    slipFactor: number,
+    surface: SurfaceType,
+    active: boolean,
+    redlineRpm = 7500
+  ) {
     if (!this.started || !this.ctx || !this.oscPrimary || !this.oscSub || !this.engineFilter || !this.engineGain || !this.noiseGain || !this.noiseFilter) {
       return;
     }
@@ -118,10 +126,12 @@ export class RallyAudioEngine {
       return;
     }
 
-    const baseHz = 42 + (rpm / 7500) * 145;
+    const rpmNorm = Math.min(1.08, Math.max(0, rpm / Math.max(5000, redlineRpm)));
+    const pitchBoost = redlineRpm > 9000 ? 1.18 : 1.0;
+    const baseHz = (42 + rpmNorm * 155) * pitchBoost;
     this.oscPrimary.frequency.setTargetAtTime(baseHz, now, 0.03);
     this.oscSub.frequency.setTargetAtTime(baseHz * 0.5, now, 0.03);
-    this.engineFilter.frequency.setTargetAtTime(240 + throttle * 540 + (rpm / 7500) * 420, now, 0.04);
+    this.engineFilter.frequency.setTargetAtTime(240 + throttle * 560 + rpmNorm * 460 * pitchBoost, now, 0.04);
     this.engineGain.gain.setTargetAtTime(0.16 + throttle * 0.14, now, 0.04);
 
     // Surface spray volume

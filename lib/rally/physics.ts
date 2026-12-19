@@ -3,8 +3,6 @@ import {
   getMossyStoneWeight,
   PACE_NOTES,
   RallyTrack,
-  SAWMILL_CENTER,
-  SAWMILL_RADIUS,
   STAGE_TOTAL_METERS,
 } from './trackSpline';
 import { CAR_SPECS, CarSpec, ControlInputs, PaceNote, StageZone, SurfaceType } from './types';
@@ -60,9 +58,7 @@ export interface CarPhysicsState {
   terrainNormal: THREE.Vector3;
   impactShake: number;
   hitstopTimer: number;
-  gymkhanaScore: number;
-  gymkhanaAngleAccum: number;
-  prevSawmillAngle: number | null;
+  topSpeedKmh: number;
 }
 
 export interface RivalState {
@@ -119,8 +115,8 @@ function sampleBlendedSurface(distanceM: number, waterWeight: number): BlendedSu
       wDrift
     );
   } else {
-    // Clay transitions into Inkungu pine at the sawmill exit, with two mossy ridge sectors.
-    const enterForest = blend8m(1380);
+    // Clay transitions into Inkungu pine at the sawmill pass exit, with two mossy ridge sectors.
+    const enterForest = blend8m(1265);
     const wStone = getMossyStoneWeight(distanceM);
     const wPine = enterForest * (1 - wStone);
     const wClay = 1 - enterForest;
@@ -185,9 +181,7 @@ export function createInitialCarState(track: RallyTrack): CarPhysicsState {
     terrainNormal: new THREE.Vector3(0, 1, 0),
     impactShake: 0,
     hitstopTimer: 0,
-    gymkhanaScore: 0,
-    gymkhanaAngleAccum: 0,
-    prevSawmillAngle: null,
+    topSpeedKmh: 0,
   };
 }
 
@@ -250,7 +244,7 @@ export function stepCarPhysics120Hz(
   state.elevationM = proj.sample.elevationM;
   state.zone = proj.sample.zone;
   state.surface = proj.sample.surface;
-  state.inSawmillArena = proj.inSawmillArena;
+  state.inSawmillArena = false;
 
   // Smooth 8m surface property transitions, blending into heavy sand/grass off-road physics
   const water = track.getLocalWater(state.pos.x, state.pos.z);
@@ -258,9 +252,7 @@ export function stepCarPhysics120Hz(
   if (state.zone === 'drift') state.surface = waterWeight > 0.03 ? 'water_drift' : 'dry_clay';
   const roadSurf = sampleBlendedSurface(state.distanceM, waterWeight);
   const preHalfRoad = proj.sample.width * 0.5;
-  const preOffRoadBlend = proj.inSawmillArena
-    ? 0
-    : THREE.MathUtils.smoothstep(Math.abs(proj.lateral), preHalfRoad, preHalfRoad + 1.4);
+  const preOffRoadBlend = THREE.MathUtils.smoothstep(Math.abs(proj.lateral), preHalfRoad, preHalfRoad + 1.4);
   const surf: BlendedSurfaceProps = {
     lateralGrip: THREE.MathUtils.lerp(roadSurf.lateralGrip, 0.80, preOffRoadBlend),
     rollingDrag: THREE.MathUtils.lerp(roadSurf.rollingDrag, 2.4, preOffRoadBlend),
@@ -277,6 +269,8 @@ export function stepCarPhysics120Hz(
   const vFwd = state.vel.x * fwdX + state.vel.z * fwdZ;
   const vLat = state.vel.x * rightX + state.vel.z * rightZ;
   state.speedMs = Math.hypot(vFwd, vLat);
+  const curKmh = state.speedMs * 3.6;
+  if (curKmh > state.topSpeedKmh) state.topSpeedKmh = curKmh;
 
   const steerRatio = spec.turnRate / 2.35;
   const maxSteer =
@@ -285,56 +279,91 @@ export function stepCarPhysics120Hz(
   const targetSteer = -inputs.steer * maxSteer;
   state.steerAngle = THREE.MathUtils.damp(state.steerAngle, targetSteer, 11.5, clampedDt);
 
-  // Per-car torque curve (1.35x low-end punch for steep climbs -> 0.75x top-end, tapering cleanly at topSpeedKmh)
+  // Per-car torque curve shaped by engine architecture (Boxer-4 rally, high-rev NA V6 DTM, twin-turbo V8)
   const topSpeedMs = spec.topSpeedKmh / 3.6;
-  const speedFrac = THREE.MathUtils.clamp(Math.abs(vFwd) / topSpeedMs, 0, 1.05);
-  const torqueCurve = THREE.MathUtils.lerp(1.28, 0.42, Math.pow(THREE.MathUtils.clamp(speedFrac, 0, 1), 0.85));
-  const topEndFade = 1 - THREE.MathUtils.smoothstep(speedFrac, 0.9, 1.02);
-  let longAccel = inputs.throttle * spec.accel * torqueCurve * topEndFade * THREE.MathUtils.lerp(0.82, 1.05, surf.lateralGrip);
+  const speedFrac = THREE.MathUtils.clamp(Math.abs(vFwd) / topSpeedMs, 0, 1.06);
+  const peakFrac = spec.torquePeakFrac;
+  const torqueCurve =
+    speedFrac <= peakFrac
+      ? THREE.MathUtils.lerp(spec.torqueLow, spec.torquePeak, Math.pow(speedFrac / Math.max(0.05, peakFrac), 0.72))
+      : THREE.MathUtils.lerp(
+          spec.torquePeak,
+          spec.torqueHigh,
+          Math.pow(THREE.MathUtils.clamp((speedFrac - peakFrac) / Math.max(0.05, 1 - peakFrac), 0, 1), 0.92)
+        );
+  const topEndFade = 1 - THREE.MathUtils.smoothstep(speedFrac, 0.93, 1.03);
+
+  // Realistic gravel/wet surface traction: AWD puts power down far cleaner than RWD on loose stages
+  const driveTraction =
+    spec.drivetrain === 'AWD'
+      ? THREE.MathUtils.lerp(0.76, 1.04, surf.lateralGrip)
+      : THREE.MathUtils.lerp(0.62, 0.96, surf.lateralGrip);
+  // Subtle combined-slip traction circle so full throttle mid-hairpin loses a touch of forward bite
+  const latSlipRadPre = state.speedMs > 1.2 ? Math.atan2(vLat, Math.abs(vFwd) + 0.5) : 0;
+  const latSlipFrac = THREE.MathUtils.clamp(Math.abs(THREE.MathUtils.radToDeg(latSlipRadPre)) / 42, 0, 1);
+  const cornerTractionLoss = 1 - latSlipFrac * (spec.drivetrain === 'RWD' ? 0.22 : 0.11);
+
+  // High-speed aerodynamic downforce increases effective lateral grip and braking stability (Alfa DTM excels)
+  const aeroGripBonus = Math.min(0.32, vFwd * vFwd * spec.aeroDownforce * 0.00028);
+
+  let longAccel =
+    inputs.throttle * spec.accel * torqueCurve * topEndFade * driveTraction * cornerTractionLoss;
 
   if (inputs.brake > 0.05) {
     if (vFwd > 1.2) {
-      longAccel -= inputs.brake * spec.brakeForce * surf.lateralGrip;
+      longAccel -= inputs.brake * spec.brakeForce * (surf.lateralGrip + aeroGripBonus * 0.65);
     } else {
-      const revCap = spec.reverseAccel * 1.15;
+      const revCap = spec.reverseAccel * 1.18;
       const revFade = vFwd < 0 ? 1 - THREE.MathUtils.smoothstep(Math.abs(vFwd) / revCap, 0.75, 1.0) : 1;
       longAccel -= inputs.brake * spec.reverseAccel * revFade;
     }
   }
 
   if (inputs.handbrake && state.speedMs > 1.0) {
-    longAccel -= Math.sign(vFwd) * 9.5;
+    longAccel -= Math.sign(vFwd) * 10.5;
   }
 
-  longAccel -= vFwd * (surf.rollingDrag * 0.48) + vFwd * Math.abs(vFwd) * 0.0034;
+  // Physically grounded rolling resistance + quadratic aero drag (replaces old linear drag wall)
+  const rollRes = surf.rollingDrag * 1.45 * THREE.MathUtils.clamp(Math.abs(vFwd) / 2.5, 0, 1);
+  const aeroDrag = vFwd * Math.abs(vFwd) * spec.aeroDrag;
+  longAccel -= Math.sign(vFwd) * rollRes + aeroDrag;
 
-  // Project gravity onto the road in the direction the car is facing.
+  // Project true gravity onto the road gradient along the car's heading
   if (state.isGrounded && preOffRoadBlend < 0.5) {
     const slope = proj.sample.tangent.y * (fwdX * proj.sample.tangent.x + fwdZ * proj.sample.tangent.z);
-    longAccel -= 9.81 * THREE.MathUtils.clamp(slope, -0.45, 0.45) * 0.65;
+    longAccel -= 9.81 * THREE.MathUtils.clamp(slope, -0.45, 0.45) * 0.92;
   }
 
-  const effectiveGrip = (inputs.handbrake ? surf.lateralGrip * 0.34 : surf.lateralGrip) * spec.lateralGrip;
-  const yawGain = inputs.handbrake ? 5.3 * (spec.driftYawBoost / 1.75) : 4.0 * steerRatio;
+  // Trail-braking shifts load onto the front tires: sharper turn-in bite and slightly freer rear rotation
+  const brakeTransfer = vFwd > 4 ? THREE.MathUtils.clamp(inputs.brake, 0, 1) : 0;
+  const effectiveGrip =
+    (inputs.handbrake ? surf.lateralGrip * 0.34 : surf.lateralGrip + aeroGripBonus) *
+    spec.lateralGrip *
+    (1 - brakeTransfer * 0.10);
+  const yawGain = inputs.handbrake
+    ? 5.35 * (spec.driftYawBoost / 1.75)
+    : (4.05 + brakeTransfer * 0.55) * steerRatio;
   const steerYawDrive =
     state.steerAngle *
-    THREE.MathUtils.clamp(state.speedMs / 5.2, 0, 1.38) *
+    THREE.MathUtils.clamp(state.speedMs / 5.0, 0, 1.42) *
     (vFwd >= -0.5 ? 1 : -1) *
     yawGain;
 
-  const slipAngleRad = state.speedMs > 1.2 ? Math.atan2(vLat, Math.abs(vFwd) + 0.5) : 0;
+  const slipAngleRad = latSlipRadPre;
   state.driftAngleDeg = Math.abs(THREE.MathUtils.radToDeg(slipAngleRad));
 
-  const targetYawRate = steerYawDrive - slipAngleRad * (inputs.handbrake ? 0.65 : 1.55);
-  state.yawRate = THREE.MathUtils.damp(state.yawRate, targetYawRate, inputs.handbrake ? 8.5 : 11.5, clampedDt);
+  const targetYawRate = steerYawDrive - slipAngleRad * (inputs.handbrake ? 0.62 : 1.58);
+  state.yawRate = THREE.MathUtils.damp(state.yawRate, targetYawRate, inputs.handbrake ? 8.5 : 11.8, clampedDt);
   state.yaw += state.yawRate * clampedDt;
 
-  // Smoothly ramp power-slide assist instead of snapping on/off
-  const slideRamp = THREE.MathUtils.smoothstep(state.driftAngleDeg, 8, 24);
+  // Smoothly ramp power-slide assist scaled by drivetrain rear bias (RWD BRZ rotates easiest, DTM Alfa rails cleanest)
+  const slideRamp = THREE.MathUtils.smoothstep(state.driftAngleDeg, 7.5, 24);
   const steerRamp = THREE.MathUtils.clamp(state.steerAngle * 3.5, -1, 1);
-  const rwdOversteer = spec.drivetrain === 'RWD' ? 1 - inputs.throttle * Math.abs(steerRamp) * 0.18 : 1;
-  const latFriction = -vLat * (inputs.handbrake ? 2.2 : 6.2 * effectiveGrip * rwdOversteer);
-  const powerSlidePush = inputs.throttle * slideRamp * steerRamp * 3.4 * spec.driftFactor;
+  const throttleOversteer =
+    1 - inputs.throttle * Math.abs(steerRamp) * (spec.drivetrain === 'RWD' ? 0.22 : 0.08 * spec.awdRearBias);
+  const latFriction = -vLat * (inputs.handbrake ? 2.15 : 6.25 * effectiveGrip * throttleOversteer);
+  const powerSlidePush =
+    inputs.throttle * slideRamp * steerRamp * 3.45 * spec.driftFactor * (0.72 + spec.awdRearBias * 0.32);
 
   const newFwd = vFwd + longAccel * clampedDt;
   const newLat = vLat + (latFriction + powerSlidePush) * clampedDt;
@@ -359,46 +388,30 @@ export function stepCarPhysics120Hz(
   const halfRoad = postProj.sample.width * 0.5;
   const absLat = Math.abs(postProj.lateral);
 
-  state.offTrackWarning = !postProj.inSawmillArena && absLat > halfRoad + 1.2;
+  state.offTrackWarning = absLat > halfRoad + 1.2;
   state.isOffRoad = state.offTrackWarning;
 
-  // Resolve against both axle circles using only nearby static obstacles.
-  const impact = solidColliders?.resolve(state.pos, state.vel, nFwdX, nFwdZ) ?? 0;
+  // Resolve against the car's exact oriented bounding box using only nearby static obstacles.
+  const impact =
+    solidColliders?.resolve(
+      state.pos,
+      state.vel,
+      nFwdX,
+      nFwdZ,
+      spec.colliderHalfWidth,
+      spec.colliderHalfLength
+    ) ?? 0;
   if (impact > 0) {
     onSolidImpact?.(impact);
     state.impactShake = Math.min(0.8, Math.max(state.impactShake, 0.22 + impact / 28));
     state.chassisBounceVel -= Math.min(0.38, impact * 0.025);
   }
 
-  if (postProj.inSawmillArena) {
-    const dxS = state.pos.x - SAWMILL_CENTER.x;
-    const dzS = state.pos.z - SAWMILL_CENTER.z;
-    if (state.speedMs > 5.0 && state.driftAngleDeg > 14) {
-      const angle = Math.atan2(dzS, dxS);
-      if (state.prevSawmillAngle !== null) {
-        let deltaA = angle - state.prevSawmillAngle;
-        if (deltaA > Math.PI) deltaA -= Math.PI * 2;
-        if (deltaA < -Math.PI) deltaA += Math.PI * 2;
-        state.gymkhanaAngleAccum += Math.abs(deltaA);
-        state.gymkhanaScore += Math.abs(deltaA) * 140;
-      }
-      state.prevSawmillAngle = angle;
-    } else {
-      state.prevSawmillAngle = Math.atan2(dzS, dxS);
-    }
-  } else {
-    state.prevSawmillAngle = null;
-  }
-
   // Continuous groundY & terrain normal: road spline inside roadHalfWidth, getTerrainSurface() off-road
   const curveGroundY = postProj.sample.position.y + ROAD_SURFACE_OFFSET;
-  const distToSawmill = Math.hypot(state.pos.x - SAWMILL_CENTER.x, state.pos.z - SAWMILL_CENTER.z);
-  const sawmillWeight = 1 - THREE.MathUtils.smoothstep(distToSawmill, SAWMILL_RADIUS - 8, SAWMILL_RADIUS);
-  const offRoadBlend = postProj.inSawmillArena
-    ? 0
-    : THREE.MathUtils.smoothstep(absLat, halfRoad, halfRoad + 1.4);
+  const offRoadBlend = THREE.MathUtils.smoothstep(absLat, halfRoad, halfRoad + 1.4);
 
-  let groundY = THREE.MathUtils.lerp(curveGroundY, SAWMILL_CENTER.y + 0.048, sawmillWeight);
+  let groundY = curveGroundY;
   if (offRoadBlend > 0.001) {
     const terrainY = track.getTerrainSurface(state.pos.x, state.pos.z, state.terrainNormal, state.trackHintIdx) + 0.08;
     groundY = THREE.MathUtils.lerp(groundY, terrainY, offRoadBlend);
@@ -474,20 +487,30 @@ export function stepCarPhysics120Hz(
   state.pitch += state.pitchVel * clampedDt;
   state.roll += state.rollVel * clampedDt;
 
-  // 5-speed automatic rally gearbox & RPM scaled to each car's topSpeedKmh
+  // Close-ratio 5/6-speed rally sequential gearbox & RPM scaled to each car's topSpeedKmh and redlineRpm
   const kmh = state.speedMs * 3.6;
-  const gearScale = spec.topSpeedKmh / 175;
-  const gearThresholds = [0, 34 * gearScale, 64 * gearScale, 96 * gearScale, 128 * gearScale, spec.topSpeedKmh + 8];
+  const maxGears = spec.gearCount;
+  const gearRatios =
+    maxGears === 6
+      ? [0, 0.21, 0.38, 0.54, 0.70, 0.85, 1.00]
+      : [0, 0.23, 0.44, 0.64, 0.82, 1.00];
+  const gearThresholds = gearRatios.map((frac) => frac * spec.topSpeedKmh);
   let g = 1;
-  for (let i = 1; i <= 5; i++) {
+  for (let i = 1; i <= maxGears; i++) {
     if (kmh >= gearThresholds[i - 1]) g = i;
   }
   state.gear = g;
   const low = gearThresholds[g - 1];
   const high = gearThresholds[g];
   const gearFrac = THREE.MathUtils.clamp((kmh - low) / Math.max(1, high - low), 0, 1);
-  const targetRpm = 1400 + gearFrac * 5600 + state.slipFactor * 950;
-  state.rpm = THREE.MathUtils.damp(state.rpm, targetRpm, 14, clampedDt);
+  const idleRpm = Math.round(spec.redlineRpm * 0.17);
+  const upshiftDropFrac = g === 1 ? 0 : 0.34;
+  const effFrac = THREE.MathUtils.lerp(upshiftDropFrac, 1.0, gearFrac);
+  const targetRpm = Math.min(
+    spec.redlineRpm + 250,
+    idleRpm + effFrac * (spec.redlineRpm - idleRpm) + state.slipFactor * (spec.redlineRpm * 0.08)
+  );
+  state.rpm = THREE.MathUtils.damp(state.rpm, targetRpm, 16, clampedDt);
 }
 
 export function stepRivalAI(

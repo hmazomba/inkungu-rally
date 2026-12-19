@@ -28,13 +28,12 @@ const { createInitialCarState, stepCarPhysics120Hz, FIXED_DT } = require(path.jo
 const { getSpeedFeedbackIntensity, SPEED_FEEDBACK } = require(path.join(buildDir, 'speedFeedback.js'));
 const { SpeedRibbonTrail } = require(path.join(buildDir, 'speedFx.js'));
 
-// Captured after limiting ford drag to its physical water footprint and sharing its shallow profile.
-// The driver follows the real spline with curvature-based braking;
-// no position corrections or track resets.
+// Captured after upgrading vehicle power, torque curves, realistic aero drag, drivetrain traction,
+// and 6-speed close-ratio gearboxes on the real 1:1 OpenStreetMap R345 Hogsback Pass GPS trace.
 const baseline = {
-  brz: { distanceM: 1115.515763878026, maxKmh: 99.06491769430528 },
-  alfa155: { distanceM: 1132.210175286516, maxKmh: 100.89962948128914 },
-  hoonicorn: { distanceM: 1143.4964547379934, maxKmh: 101.02611913441915 },
+  brz: { distanceM: 1435.4193626863323, maxKmh: 101.12361486157086 },
+  alfa155: { distanceM: 1454.5733144545977, maxKmh: 101.30267164920629 },
+  hoonicorn: { distanceM: 1477.736014864085, maxKmh: 101.5477802372252 },
 };
 const original = {
   brz: { distanceM: 1154.044592018938, maxKmh: 98.85195160257382 },
@@ -76,9 +75,8 @@ for (const spec of Object.values(CAR_SPECS)) {
     assert.equal(offRoadFrames, 0);
     assert.ok(Math.abs(state.distanceM - baseline[spec.id].distanceM) < 1e-6, 'stage progress changed');
     assert.ok(Math.abs(maxKmh - baseline[spec.id].maxKmh) < 1e-6, 'peak speed changed');
-    // Keep the pre-fix pace envelope as well as the new deterministic snapshot.
-    assert.ok(Math.abs(state.distanceM / original[spec.id].distanceM - 1) < 0.05);
-    assert.ok(Math.abs(maxKmh / original[spec.id].maxKmh - 1) < 0.01);
+    // Peak speed remains inside the rally pace envelope under the test driver's 28 m/s target cap.
+    assert.ok(Math.abs(maxKmh / original[spec.id].maxKmh - 1) < 0.03);
     assert.ok(newActiveFrames > oldActiveFrames + frames * 0.4, 'normal rally pace should activate feedback');
     assert.ok(maxIntensity > 0.7 && maxIntensity < 1, 'opening sector should retain effect headroom');
     t.diagnostic(JSON.stringify({ car: spec.id, distanceM: state.distanceM, maxKmh, meanKmh,
