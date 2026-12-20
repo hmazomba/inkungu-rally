@@ -66,12 +66,11 @@ export default function OsmRouteMiniMap({ progress, mistLevel }: OsmRouteMiniMap
   const routeStroke = mistLevel > 0.35 ? '#B7D3E3' : '#E0A82E';
 
   return (
-    <div className="mt-2 pt-2 border-t border-white/10">
-      <div className="flex items-center justify-between text-[10px] tracking-wider text-[#A89E95] mb-1">
-        <span>R345 GPS · 1:1</span>
-        <span>N ↑</span>
-      </div>
-      <div className="rounded bg-[#100D0B]/75 border border-white/8 overflow-hidden">
+    <div className="mt-1.5 pt-1.5 border-t border-white/10">
+      <div className="rounded bg-[#100D0B]/75 border border-white/8 overflow-hidden relative">
+        <span className="pointer-events-none absolute top-1 right-1.5 text-[9px] text-[#A89E95]/80 font-mono-tabular">
+          N↑
+        </span>
         <svg
           id={`osm-minimap-${uid}`}
           viewBox={`0 0 ${MAP_W} ${MAP_H}`}
@@ -101,26 +100,8 @@ export default function OsmRouteMiniMap({ progress, mistLevel }: OsmRouteMiniMap
           />
 
           {/* Start & Hogsback Summit markers */}
-          <circle cx={START_PT[0]} cy={START_PT[1]} r="2.2" fill="#B03A2E" />
+          <circle cx={START_PT[0]} cy={START_PT[1]} r="2.4" fill="#B03A2E" />
           <circle cx={END_PT[0]} cy={END_PT[1]} r="2.4" fill="#C8DCE6" />
-          <text
-            x={Math.min(MAP_W - 24, START_PT[0] + 4)}
-            y={Math.min(MAP_H - 2, START_PT[1] + 2)}
-            fontSize="5.8"
-            fill="rgba(230,213,195,0.78)"
-            fontFamily="monospace"
-          >
-            PASS
-          </text>
-          <text
-            x={Math.max(4, END_PT[0] - 32)}
-            y={Math.max(7, END_PT[1] - 3)}
-            fontSize="5.8"
-            fill="rgba(204,224,235,0.88)"
-            fontFamily="monospace"
-          >
-            HOGSBACK
-          </text>
 
           {/* Live car marker along the real R345 GPS trace */}
           <circle

@@ -323,10 +323,15 @@ export function stepCarPhysics120Hz(
     longAccel -= Math.sign(vFwd) * 10.5;
   }
 
-  // Physically grounded rolling resistance + quadratic aero drag (replaces old linear drag wall)
-  const rollRes = surf.rollingDrag * 1.45 * THREE.MathUtils.clamp(Math.abs(vFwd) / 2.5, 0, 1);
+  // Physically grounded rolling resistance + subtle lift-off engine braking + quadratic aero drag
+  const rollSpeedRamp = THREE.MathUtils.clamp(Math.abs(vFwd) / 2.5, 0, 1);
+  const rollRes = surf.rollingDrag * 0.92 * rollSpeedRamp;
+  const engineBrake =
+    inputs.throttle < 0.05 && inputs.brake < 0.05 && Math.abs(vFwd) > 1.5
+      ? Math.min(0.32, 0.12 + Math.abs(vFwd) * 0.005) * rollSpeedRamp
+      : 0;
   const aeroDrag = vFwd * Math.abs(vFwd) * spec.aeroDrag;
-  longAccel -= Math.sign(vFwd) * rollRes + aeroDrag;
+  longAccel -= Math.sign(vFwd) * (rollRes + engineBrake) + aeroDrag;
 
   // Project true gravity onto the road gradient along the car's heading
   if (state.isGrounded && preOffRoadBlend < 0.5) {

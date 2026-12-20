@@ -69,7 +69,7 @@ export default function ElevationProfileMiniMap({
   const markerFill = mistLevel > 0.35 ? '#C8DCE6' : '#E0A82E';
 
   return (
-    <div className="mt-2 rounded bg-[#100D0B]/70 border border-white/8 px-1 py-0.5">
+    <div className="mt-1.5 rounded bg-[#100D0B]/70 border border-white/8 px-1 py-0.5">
       <svg
         viewBox={`0 0 ${CHART_W} ${CHART_H}`}
         className="block w-full h-14"
@@ -108,13 +108,6 @@ export default function ElevationProfileMiniMap({
             width={CHART_W - MIST_START_X - PAD_X}
             height={CHART_H - PAD_TOP - PAD_BOTTOM + 2}
             fill={`url(#${mistGradId})`}
-          />
-          {/* Subtle static cloud wisps marking the misty plateau band */}
-          <path
-            d={`M${(MIST_START_X + 6).toFixed(1)},26 Q${(MIST_START_X + 26).toFixed(1)},20 ${(MIST_START_X + 48).toFixed(1)},26 T${(CHART_W - 14).toFixed(1)},24`}
-            fill="none"
-            stroke="rgba(218,232,240,0.22)"
-            strokeWidth="1.2"
           />
         </g>
 
@@ -191,26 +184,6 @@ export default function ElevationProfileMiniMap({
             strokeLinecap="round"
           />
         </g>
-
-        {/* Mist zone & Sawmill micro labels */}
-        <text
-          x={SAWMILL_X + 2}
-          y={CHART_H - 1.2}
-          fontSize="6"
-          fill="rgba(224,168,46,0.72)"
-          fontFamily="monospace"
-        >
-          SAW
-        </text>
-        <text
-          x={MIST_START_X + 3}
-          y={PAD_TOP + 5.5}
-          fontSize="6.2"
-          fill="rgba(204,224,235,0.78)"
-          fontFamily="monospace"
-        >
-          MIST FOREST
-        </text>
 
         {/* Current car vertical reference line & static marker */}
         <line

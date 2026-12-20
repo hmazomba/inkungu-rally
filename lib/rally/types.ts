@@ -1,7 +1,5 @@
 export type GamePhase = 'title' | 'playing' | 'paused' | 'finished' | 'replay';
 
-export type DriveMode = 'stage' | 'freeroam' | 'network_stage';
-
 export type StageZone = 'drift' | 'switchbacks' | 'sawmill' | 'forest' | 'plateau';
 
 export type SurfaceType = 'dry_clay' | 'water_drift' | 'pine_needles' | 'mossy_stone';
@@ -58,7 +56,7 @@ export const CAR_SPECS: Record<VehicleId, CarSpec> = {
     torquePeak: 1.08,
     torquePeakFrac: 0.44,
     torqueHigh: 0.64,
-    aeroDrag: 0.00088,
+    aeroDrag: 0.00044,
     aeroDownforce: 0.08,
     brakeForce: 28,
     reverseAccel: 10,
@@ -87,7 +85,7 @@ export const CAR_SPECS: Record<VehicleId, CarSpec> = {
     torquePeak: 1.14,
     torquePeakFrac: 0.58,
     torqueHigh: 0.82,
-    aeroDrag: 0.00102,
+    aeroDrag: 0.00052,
     aeroDownforce: 0.24,
     brakeForce: 34,
     reverseAccel: 10.5,
@@ -116,7 +114,7 @@ export const CAR_SPECS: Record<VehicleId, CarSpec> = {
     torquePeak: 1.24,
     torquePeakFrac: 0.38,
     torqueHigh: 0.84,
-    aeroDrag: 0.00095,
+    aeroDrag: 0.00048,
     aeroDownforce: 0.14,
     brakeForce: 33,
     reverseAccel: 12,
@@ -198,24 +196,9 @@ export interface TelemetrySnapshot {
   offTrackWarning: boolean;
   offRoadSecondsRemaining: number;
   recoveryNotice: 'none' | 'off_track' | 'cliff_drop';
-  driveMode?: DriveMode;
-  roadLabel?: string;
-  osmSurface?: 'asphalt' | 'soil' | 'gravel' | 'wet_mud';
-  posX?: number;
-  posZ?: number;
-  yaw?: number;
-  stageId?: string;
-  stageName?: string;
-  stageVariant?: 'full' | 'short' | 'reverse' | 'surface_cut';
-  stageCountdownSec?: number;
-  stageStarted?: boolean;
-  stageWrongWay?: boolean;
-  stageSplitLabel?: string | null;
-  stageSplitDeltaSec?: number | null;
-  stagePathXZ?: Array<[number, number]>;
-  stageElevProfile?: number[];
-  roadRef?: string;
   gripFactor?: number;
+  isRewinding?: boolean;
+  rewindAvailableSec?: number;
 }
 
 export interface ControlInputs {

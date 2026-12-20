@@ -47,48 +47,29 @@ import {
   sampleReplayAt,
 } from '@/lib/rally/replay';
 import {
+  createEmptyRewindFrame,
+  REWIND_MAX_SECONDS,
+  REWIND_SCRUB_SPEED,
+  RewindBuffer,
+} from '@/lib/rally/rewind';
+import {
   CAR_SPECS,
   CameraMode,
   ControlInputs,
-  DriveMode,
   GamePhase,
   TelemetrySnapshot,
   VehicleId,
 } from '@/lib/rally/types';
-import { HOGSBACK_FREE_ROAM_NETWORK } from '@/lib/geo/hogsbackNetworkData';
-import { HOGSBACK_WORLD_BUNDLE } from '@/lib/geo/hogsbackWorldBundleData';
-import {
-  getCuratedSpawnPresets,
-  RoadSegment,
-  SURFACE_PHYSICS,
-} from '@/lib/geo/hogsbackGpkgLoader';
-import {
-  createNetworkSurfaceQuery,
-  FreeRoamNetworkMesh,
-} from '@/lib/stage/FreeRoamNetworkMesh';
-import { OsmBiomeBuilder } from '@/lib/stage/OsmBiomeBuilder';
-import { RoadSignSystem } from '@/lib/stage/RoadSignSystem';
-import { isolateStageArea } from '@/lib/geo/stageIsolator';
-import { StageAreaBuilder } from '@/lib/stage/StageAreaBuilder';
-import { applyFreeRoamSpawn, stepFreeRoamPhysics120Hz } from '@/lib/stage/freeRoamPhysics';
-import { getCuratedHogsbackStages, RallyStageDefinition } from '@/lib/stage/stageCutter';
-import {
-  createStageGhostMesh,
-  RallyStageController,
-  StageGhostSample,
-} from '@/lib/stage/RallyStageController';
 
 interface RallyViewportProps {
   phase: GamePhase;
-  driveMode?: DriveMode;
-  spawnSegmentId?: string | null;
-  selectedStageId?: string | null;
   cameraMode: CameraMode;
   selectedVehicle: VehicleId;
   muted: boolean;
   coDriverMuted: boolean;
   resetToken: number;
   touchInputsRef: React.MutableRefObject<ControlInputs>;
+  rewindHeldRef?: React.MutableRefObject<boolean>;
   onTelemetry: (snap: TelemetrySnapshot) => void;
   onFinishStage: (finalTimeSec: number, topSpeedKmh: number) => void;
   onTogglePause: () => void;
@@ -154,6 +135,7 @@ const _camRaycaster = new THREE.Raycaster();
 const _atmosphere = createAmatholeAtmosphereState();
 const _skyBlend = new THREE.Color(0xcad8d3);
 const _replaySample = createEmptyReplaySample();
+const _rewindFrame = createEmptyRewindFrame();
 const _replayAnchor: ReplayTracksideAnchor = { shotId: -1, x: 0, y: 0, z: 0 };
 const _nearestTrack: NearestTrackPoint = {
   position: new THREE.Vector3(),
@@ -163,9 +145,6 @@ const _nearestTrack: NearestTrackPoint = {
   distanceAlongTrack: 0,
   inSawmillArena: false,
 };
-const _frQuery = createNetworkSurfaceQuery();
-const _ghostSample: StageGhostSample = { t: 0, x: 0, y: 0, z: 0, yaw: 0 };
-const _idleInputs: ControlInputs = { throttle: 0, brake: 1, steer: 0, handbrake: true };
 
 let cachedSoftwareGl: boolean | null = null;
 
@@ -191,15 +170,13 @@ function detectSoftwareGl(): boolean {
 
 export default function RallyViewport({
   phase,
-  driveMode = 'stage',
-  spawnSegmentId = null,
-  selectedStageId = null,
   cameraMode,
   selectedVehicle,
   muted,
   coDriverMuted,
   resetToken,
   touchInputsRef,
+  rewindHeldRef,
   onTelemetry,
   onFinishStage,
   onTogglePause,
@@ -220,9 +197,6 @@ export default function RallyViewport({
   const [glRestoreEpoch, setGlRestoreEpoch] = React.useState(0);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const phaseRef = useRef<GamePhase>(phase);
-  const driveModeRef = useRef<DriveMode>(driveMode);
-  const spawnSegmentIdRef = useRef<string | null>(spawnSegmentId);
-  const selectedStageIdRef = useRef<string | null>(selectedStageId);
   const cameraModeRef = useRef<CameraMode>(cameraMode);
   const selectedVehicleRef = useRef<VehicleId>(selectedVehicle);
   const activeReplayRef = useRef<ReplayRecording | null>(activeReplay);
@@ -230,9 +204,9 @@ export default function RallyViewport({
   const replaySpeedRef = useRef<ReplayPlaybackSpeed>(replaySpeed);
   const replayCameraAngleRef = useRef<ReplayCameraAngle>(replayCameraAngle);
   const replaySeekRef = useRef<{ timeSec: number; token: number } | null>(replaySeekRequest);
+  const rewindHeldPropRef = useRef<React.MutableRefObject<boolean> | undefined>(rewindHeldRef);
   const audioRef = useRef<RallyAudioEngine | null>(null);
   const resetFnRef = useRef<(() => void) | null>(null);
-  const syncModeFnRef = useRef<(() => void) | null>(null);
   const swapVehicleFnRef = useRef<((id: VehicleId) => void) | null>(null);
   const callbacksRef = useRef({
     onTelemetry,
@@ -281,25 +255,13 @@ export default function RallyViewport({
   }, [replaySeekRequest]);
 
   useEffect(() => {
+    rewindHeldPropRef.current = rewindHeldRef;
+  }, [rewindHeldRef]);
+
+  useEffect(() => {
     selectedVehicleRef.current = selectedVehicle;
     swapVehicleFnRef.current?.(selectedVehicle);
   }, [selectedVehicle]);
-
-  useEffect(() => {
-    const modeChanged = driveModeRef.current !== driveMode;
-    const spawnChanged = spawnSegmentIdRef.current !== spawnSegmentId;
-    const stageChanged = selectedStageIdRef.current !== selectedStageId;
-    driveModeRef.current = driveMode;
-    spawnSegmentIdRef.current = spawnSegmentId;
-    selectedStageIdRef.current = selectedStageId;
-    if (
-      modeChanged ||
-      (spawnChanged && driveMode === 'freeroam') ||
-      (stageChanged && driveMode === 'network_stage')
-    ) {
-      syncModeFnRef.current?.();
-    }
-  }, [driveMode, spawnSegmentId, selectedStageId]);
 
   useEffect(() => {
     audioRef.current?.setMuted(muted);
@@ -387,12 +349,12 @@ export default function RallyViewport({
     const camera = new THREE.PerspectiveCamera(
       58,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
-      0.4,
-      950
+      0.25,
+      2500
     );
 
     // Camera-centred sky: horizon tracks fog.color and drifting upper Amathole clouds thicken on ascent.
-    const skyGeo = new THREE.SphereGeometry(700, 32, 20);
+    const skyGeo = new THREE.SphereGeometry(2100, 32, 20);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
       uniforms: {
@@ -473,94 +435,8 @@ export default function RallyViewport({
     const track = new RallyTrack();
     const { nature, cars, textures, dispose: disposeMaterials } = createWorldMaterials(renderer);
     const world = buildRallyWorld(track, nature, cars, textures);
+    world.root.visible = true;
     scene.add(world.root);
-
-    // Real-data Hogsback OSM Free-Roam network (zero buildings/housing)
-    // Shared between Free-Roam and DiRT Rally-style sliced Stage Rally mode.
-    const maxAniso = renderer.capabilities.getMaxAnisotropy();
-    const freeRoamMesh = new FreeRoamNetworkMesh(
-      HOGSBACK_FREE_ROAM_NETWORK,
-      maxAniso,
-      HOGSBACK_WORLD_BUNDLE.hydrology,
-      {
-        roadClay: textures.roadClay,
-        roadRoughness: textures.roadRoughness,
-        roadBump: textures.roadBump,
-      }
-    );
-    const osmBiome = new OsmBiomeBuilder(HOGSBACK_WORLD_BUNDLE, freeRoamMesh);
-    const freeRoamSigns = new RoadSignSystem(
-      HOGSBACK_FREE_ROAM_NETWORK.signs,
-      maxAniso,
-      (x, z, pad) => freeRoamMesh.isClearOfAllRoads(x, z, pad)
-    );
-    const stageController = new RallyStageController(HOGSBACK_FREE_ROAM_NETWORK);
-    const stageGhost = createStageGhostMesh();
-    const curatedStages = getCuratedHogsbackStages(HOGSBACK_FREE_ROAM_NETWORK);
-
-    const freeRoamGroup = new THREE.Group();
-    freeRoamGroup.name = 'HogsbackFreeRoamWorld';
-    freeRoamGroup.add(osmBiome.group, freeRoamMesh.group, freeRoamSigns.group);
-
-    // DiRT Rally-style self-contained Stage Area (completely isolated from free-roam spiderweb)
-    const isolatedStageGroup = new THREE.Group();
-    isolatedStageGroup.name = 'HogsbackIsolatedStageWorld';
-    isolatedStageGroup.add(stageController.archesGroup, stageGhost.group);
-    let activeStageArea: StageAreaBuilder | null = null;
-    let activeStageAreaId: string | null = null;
-
-    const rebuildIsolatedStageArea = (stageDef: RallyStageDefinition): StageAreaBuilder => {
-      if (activeStageArea && activeStageAreaId === stageDef.id) {
-        return activeStageArea;
-      }
-      if (activeStageArea) {
-        isolatedStageGroup.remove(activeStageArea.group);
-        activeStageArea.dispose();
-        activeStageArea = null;
-        activeStageAreaId = null;
-      }
-      const bundle = isolateStageArea(HOGSBACK_FREE_ROAM_NETWORK, stageDef);
-      const area = new StageAreaBuilder(bundle, maxAniso, {
-        roadClay: textures.roadClay,
-        roadRoughness: textures.roadRoughness,
-        roadBump: textures.roadBump,
-      });
-      isolatedStageGroup.add(area.group);
-      activeStageArea = area;
-      activeStageAreaId = stageDef.id;
-      return area;
-    };
-
-    const initialMode = driveModeRef.current;
-    freeRoamGroup.visible = initialMode === 'freeroam';
-    isolatedStageGroup.visible = initialMode === 'network_stage';
-    world.root.visible = initialMode === 'stage';
-    stageController.archesGroup.visible = initialMode === 'network_stage';
-    stageGhost.group.visible = false;
-    scene.add(freeRoamGroup);
-    scene.add(isolatedStageGroup);
-
-    const resolveSelectedStage = (preferredId: string | null): RallyStageDefinition => {
-      if (preferredId) {
-        const hit = curatedStages.find((s) => s.id === preferredId);
-        if (hit) return hit;
-      }
-      return curatedStages[0];
-    };
-
-    const freeRoamPresets = getCuratedSpawnPresets(HOGSBACK_FREE_ROAM_NETWORK);
-    const resolveSpawnSegment = (preferredId: string | null): RoadSegment => {
-      if (preferredId) {
-        const hit = HOGSBACK_FREE_ROAM_NETWORK.segments.find((s) => s.id === preferredId);
-        if (hit) return hit;
-      }
-      const fallbackId = freeRoamPresets[0]?.segmentId;
-      if (fallbackId) {
-        const hit = HOGSBACK_FREE_ROAM_NETWORK.segments.find((s) => s.id === fallbackId);
-        if (hit) return hit;
-      }
-      return HOGSBACK_FREE_ROAM_NETWORK.segments[0];
-    };
 
     // Persistent Player Headlight Rig (prevents SpotLight shader recompiles across swaps)
     let activePlayerRig: RiggedRallyVehicle | null = null;
@@ -686,6 +562,10 @@ export default function RallyViewport({
     let recoveryFlashTimer = 0;
     let manualTrackResetQueued = false;
 
+    const rewindBuffer = new RewindBuffer();
+    let isRewinding = false;
+    let rewindCursorSec = 0;
+
     let carState = createInitialCarState(track);
     let elapsedSec = 0;
     let bestTimeSec: number | null = null;
@@ -724,10 +604,6 @@ export default function RallyViewport({
     };
 
     const alignVehicleToGround = (rig: RiggedRallyVehicle, grounded: boolean) => {
-      if (driveModeRef.current !== 'stage') {
-        rig.visualGroundOffset = 0;
-        return;
-      }
       if (grounded) {
         const ground = world.visualGround.heightAt(rig.root.position.x, rig.root.position.z, rig.root.position.y + 0.4);
         rig.visualGroundOffset = ground === undefined ? 0 : THREE.MathUtils.clamp(ground - rig.root.position.y, -0.75, 0.4);
@@ -737,14 +613,6 @@ export default function RallyViewport({
 
     // Suspension is visual: keep tire contact on the rendered mesh without moving the physics root.
     const settleWheels = (rig: RiggedRallyVehicle, grounded: boolean) => {
-      if (driveModeRef.current !== 'stage') {
-        for (const rest of rig.wheelRest) {
-          rest.wheel.position.y = rest.y;
-          rest.shadow.visible = grounded;
-          rest.shadow.position.y = 0.012;
-        }
-        return;
-      }
       const yaw = rig.root.rotation.y;
       const sin = Math.sin(yaw), cos = Math.cos(yaw);
       for (const rest of rig.wheelRest) {
@@ -789,14 +657,7 @@ export default function RallyViewport({
     };
 
     const resetStage = () => {
-      const mode = driveModeRef.current;
-      const isNetwork = mode === 'freeroam' || mode === 'network_stage';
-      const isNetworkStage = mode === 'network_stage';
-      world.root.visible = mode === 'stage';
-      freeRoamGroup.visible = mode === 'freeroam';
-      isolatedStageGroup.visible = isNetworkStage;
-      stageController.archesGroup.visible = isNetworkStage;
-      stageGhost.group.visible = false;
+      world.root.visible = true;
 
       carState = createInitialCarState(track);
       elapsedSec = 0;
@@ -816,80 +677,26 @@ export default function RallyViewport({
       offRoadHudState = { isOffRoad: false, secondsRemaining: 0, reason: 'none' };
       recoveryFlashTimer = 0;
       manualTrackResetQueued = false;
+      rewindBuffer.clear();
+      isRewinding = false;
+      rewindCursorSec = 0;
       audio.resetNotes();
 
-      if (isNetworkStage) {
-        const stageDef = resolveSelectedStage(selectedStageIdRef.current);
-        const stageArea = rebuildIsolatedStageArea(stageDef);
-        stageController.start(stageDef);
-        stageController.rebuildGateArches(maxAniso);
-        const gx = stageArea.bundle.startCompound.gatePosition[0];
-        const gz = stageArea.bundle.startCompound.gatePosition[2];
-        const gy = stageArea.bundle.startCompound.gateYaw;
-        stageArea.querySurfaceAt(gx, gz, _frQuery);
-        const groundYAtStart = _frQuery.groundY;
-        carState.pos.set(gx, groundYAtStart + 0.05, gz);
-        carState.prevPos.copy(carState.pos);
-        carState.yaw = gy;
-        carState.prevYaw = gy;
-        carState.vel.set(0, 0, 0);
-        carState.elevationM = Math.round(520 + (groundYAtStart / 134) * 780);
-        stageArea.restoreAllProps();
-        syncCarMeshes();
-        const sinY = Math.sin(carState.yaw);
-        const cosY = Math.cos(carState.yaw);
-        cameraViewBlend = 1;
-        hoodBlend = 0;
-        // Frame 9.5m behind carRoot, +2.6m up, looking down the road tangent under the START gantry
-        _camCurrentPos.set(carState.pos.x + sinY * 9.5, carState.pos.y + 2.6, carState.pos.z + cosY * 9.5);
-        _camCurrentLook.set(carState.pos.x - sinY * 14.0, carState.pos.y + 1.2, carState.pos.z - cosY * 14.0);
-        camera.position.copy(_camCurrentPos);
-        camera.lookAt(_camCurrentLook);
-        console.info('[StageLoad]', {
-          stageId: stageDef.id,
-          startGate: stageDef.startGate,
-          carPos: [
-            Number(carState.pos.x.toFixed(2)),
-            Number(carState.pos.y.toFixed(2)),
-            Number(carState.pos.z.toFixed(2)),
-          ],
-          groundYAtStart: Number(groundYAtStart.toFixed(2)),
-          roadVertexCountAtStart: stageArea.getRoadVertexCountNear(gx, gz, 120),
-          carMeshChildCount: activePlayerRig?.root.children.length ?? 0,
-          isolation: stageArea.getStats(),
-        });
-      } else if (isNetwork) {
-        const spawnSeg = resolveSpawnSegment(spawnSegmentIdRef.current);
-        applyFreeRoamSpawn(carState, spawnSeg);
-        freeRoamMesh.querySurfaceAt(carState.pos.x, carState.pos.z, _frQuery);
-        freeRoamSigns.barriers.reset();
-        syncCarMeshes();
-        const sinY = Math.sin(carState.yaw);
-        const cosY = Math.cos(carState.yaw);
-        cameraViewBlend = getCameraViewTarget(cameraModeRef.current, 0);
-        hoodBlend = phaseRef.current === 'playing' && isHoodCameraMode(cameraModeRef.current) ? 1 : 0;
-        _camCurrentPos.set(carState.pos.x + sinY * 9.5, carState.pos.y + 2.6, carState.pos.z + cosY * 9.5);
-        _camCurrentLook.set(carState.pos.x - sinY * 12.0, carState.pos.y + 1.2, carState.pos.z - cosY * 12.0);
-        camera.position.copy(_camCurrentPos);
-        camera.lookAt(_camCurrentLook);
-        freeRoamSigns.updateCulling(camera.position);
-      } else {
-        world.barriers.reset();
-        world.resetWaterRipples();
-        replayRecorder.start(selectedVehicleRef.current);
-        syncCarMeshes();
-        const startSample = track.getSampleAtDistance(12);
-        cameraViewBlend = getCameraViewTarget(cameraModeRef.current, 0);
-        hoodBlend = phaseRef.current === 'playing' && isHoodCameraMode(cameraModeRef.current) ? 1 : 0;
-        _camCurrentPos
-          .copy(carState.pos)
-          .addScaledVector(startSample.tangent, -10.5)
-          .addScaledVector(startSample.right, -5.0);
-        _camCurrentPos.y += 10.5;
-        _camCurrentLook.set(carState.pos.x, carState.pos.y + 1.2, carState.pos.z);
-        camera.position.copy(_camCurrentPos);
-        camera.lookAt(_camCurrentLook);
-      }
+      world.barriers.reset();
+      world.resetWaterRipples();
+      replayRecorder.start(selectedVehicleRef.current);
+      syncCarMeshes();
+      const startSample = track.getSampleAtDistance(12);
+      cameraViewBlend = getCameraViewTarget(cameraModeRef.current, 0);
+      hoodBlend = phaseRef.current === 'playing' && isHoodCameraMode(cameraModeRef.current) ? 1 : 0;
+      _camCurrentPos
+        .copy(carState.pos)
+        .addScaledVector(startSample.tangent, -10.5)
+        .addScaledVector(startSample.right, -5.0);
+      _camCurrentPos.y += 10.5;
+      _camCurrentLook.set(carState.pos.x, carState.pos.y + 1.2, carState.pos.z);
+      camera.position.copy(_camCurrentPos);
+      camera.lookAt(_camCurrentLook);
 
       sampleAmatholeAtmosphere(carState.elevationM, carState.distanceM, 0, _atmosphere);
       fog.density = _atmosphere.fogDensity;
@@ -910,9 +717,6 @@ export default function RallyViewport({
       resetStage();
       void syncVehiclesToScene(selectedVehicleRef.current);
     };
-    syncModeFnRef.current = () => {
-      resetStage();
-    };
     resetStage();
     void syncVehiclesToScene(selectedVehicleRef.current);
 
@@ -920,6 +724,9 @@ export default function RallyViewport({
     const onKeyDown = (e: KeyboardEvent) => {
       const code = e.code;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
+        e.preventDefault();
+      }
+      if (code === 'Backspace' && phaseRef.current === 'playing') {
         e.preventDefault();
       }
       if (!e.repeat) {
@@ -948,7 +755,12 @@ export default function RallyViewport({
       keys.add(code);
     };
     const onKeyUp = (e: KeyboardEvent) => keys.delete(e.code);
-    const onBlur = () => keys.clear();
+    const onBlur = () => {
+      keys.clear();
+      if (rewindHeldPropRef.current) {
+        rewindHeldPropRef.current.current = false;
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
@@ -1092,6 +904,7 @@ export default function RallyViewport({
 
       // Detect entering/exiting replay cleanly to swap vehicle GLB and reset camera/trails
       if (curPhase === 'replay' && lastReplayPhase !== 'replay') {
+        world.root.visible = true;
         const rep = activeReplayRef.current;
         if (rep) {
           replayTimeSec = 0;
@@ -1105,6 +918,7 @@ export default function RallyViewport({
           void syncVehiclesToScene(rep.vehicleId);
         }
       } else if (curPhase !== 'replay' && lastReplayPhase === 'replay') {
+        world.root.visible = true;
         lastReplayRef = null;
         fx.reset();
         resetAllTrails();
@@ -1113,8 +927,8 @@ export default function RallyViewport({
       lastReplayPhase = curPhase;
 
       if (curPhase === 'title') {
-        // Showcase the active player vehicle up close in a golden-hour 3D turntable orbit at the Alice start line
         hoodBlend = 0;
+        // Showcase the active player vehicle up close in a golden-hour 3D turntable orbit at the Alice start line
         const panAngle = totalTime * 0.28 + 0.55;
         _camCurrentPos.set(
           carState.pos.x + Math.cos(panAngle) * 7.6,
@@ -1140,416 +954,156 @@ export default function RallyViewport({
         sunLight.target.position.copy(carState.pos);
 
         syncCarMeshes();
-        if (driveModeRef.current === 'network_stage' && activeStageArea) {
-          activeStageArea.updateCameraSightlineCull(camera.position, _camCurrentLook, 3.0);
-        } else if (driveModeRef.current === 'freeroam') {
-          freeRoamSigns.updateCulling(camera.position);
-        }
         audio.update(1200, 0, 0, 0, 'dry_clay', false);
-      } else if (curPhase === 'playing' && driveModeRef.current !== 'stage') {
-        const isNetworkStage = driveModeRef.current === 'network_stage';
-        accumulator += dt;
-        const prevShake = carState.impactShake;
-        const activeSpec = CAR_SPECS[selectedVehicleRef.current];
-        const activeWheelRadius = activePlayerRig?.wheelRadius ?? 0.31;
-        const physInputs = isNetworkStage && !stageController.started ? _idleInputs : inputs;
-
-        const activeQuerySource = isNetworkStage && activeStageArea ? activeStageArea : freeRoamMesh;
-        const activeColliders = isNetworkStage && activeStageArea ? activeStageArea.obstacleGrid : osmBiome.colliders;
-        while (accumulator >= FIXED_DT) {
-          stepFreeRoamPhysics120Hz(
-            carState,
-            physInputs,
-            activeQuerySource,
-            FIXED_DT,
-            activeSpec,
-            activeWheelRadius,
-            activeColliders,
-            undefined,
-            _frQuery
-          );
-          accumulator -= FIXED_DT;
-        }
-
-        if (manualTrackResetQueued) {
-          manualTrackResetQueued = false;
-          if (isNetworkStage) {
-            const pose = stageController.getNearestResetPose(carState.pos.x, carState.pos.z);
-            carState.pos.set(pose.x, pose.y + 0.14, pose.z);
-            carState.prevPos.copy(carState.pos);
-            carState.vel.set(0, 0, 0);
-            carState.yaw = pose.yaw;
-            carState.prevYaw = pose.yaw;
-            carState.yawRate = 0;
-            carState.speedMs = 0;
-            carState.steerAngle = 0;
-            carState.prevSteerAngle = 0;
-          } else {
-            const nearestSeg =
-              _frQuery.segment ?? freeRoamMesh.findNearestSegment(carState.pos.x, carState.pos.z) ?? resolveSpawnSegment(spawnSegmentIdRef.current);
-            applyFreeRoamSpawn(carState, nearestSeg);
-          }
-          if (isNetworkStage && activeStageArea) {
-            activeStageArea.querySurfaceAt(carState.pos.x, carState.pos.z, _frQuery);
-          } else {
-            freeRoamMesh.querySurfaceAt(carState.pos.x, carState.pos.z, _frQuery);
-          }
-          resetAllTrails();
-          const sinR = Math.sin(carState.yaw);
-          const cosR = Math.cos(carState.yaw);
-          _camCurrentPos.set(carState.pos.x + sinR * 8.5, carState.pos.y + 4.8, carState.pos.z + cosR * 8.5);
-          _camCurrentLook.set(carState.pos.x - sinR * 4.0, carState.pos.y + 1.2, carState.pos.z - cosR * 4.0);
-          lastHudEmit = 0;
-        }
-
-        let stageSnap = null;
-        if (isNetworkStage) {
-          const runRes = stageController.update(
-            dt,
-            carState.pos.x,
-            carState.pos.y,
-            carState.pos.z,
-            carState.yaw,
-            carState.speedMs,
-            selectedVehicleRef.current
-          );
-          stageSnap = stageController.getSnapshot();
-          if (stageSnap.started && stageController.sampleGhostAt(stageSnap.elapsedSec, _ghostSample)) {
-            stageGhost.group.visible = !stageSnap.finished;
-            stageGhost.group.position.set(_ghostSample.x, _ghostSample.y, _ghostSample.z);
-            stageGhost.group.rotation.y = _ghostSample.yaw;
-          } else {
-            stageGhost.group.visible = false;
-          }
-          if (stageSnap.started) {
-            audio.triggerPaceNoteCue(stageSnap.activePaceNote.id, stageSnap.activePaceNote.callText);
-          }
-          if (runRes.didFinish && !stageFinishedFlag) {
-            stageFinishedFlag = true;
-            callbacksRef.current.onFinishStage(runRes.finalTimeSec, Math.round(carState.topSpeedKmh));
-          }
-        } else {
-          stageGhost.group.visible = false;
-        }
-
-        const bSinY = Math.sin(carState.yaw);
-        const bCosY = Math.cos(carState.yaw);
-        if (!isNetworkStage) {
-          freeRoamSigns.barriers.update(
-            dt,
-            carState.pos,
-            carState.vel,
-            0,
-            (impactSpeed) => {
-              carState.impactShake = Math.min(0.85, Math.max(carState.impactShake, 0.28 + impactSpeed / 36));
-              audio.triggerImpact(Math.min(1.0, 0.35 + impactSpeed / 28));
-            },
-            -bSinY,
-            -bCosY,
-            activeSpec.colliderHalfWidth,
-            activeSpec.colliderHalfLength
-          );
-        }
-        if (carState.impactShake > prevShake + 0.12) {
-          audio.triggerImpact(carState.impactShake);
-        }
-
-        const braking = inputs.brake > 0.1 || inputs.handbrake;
-        if (activePlayerRig) {
-          activePlayerRig.taillightMat.emissiveIntensity = braking ? 4.4 : 1.7;
-        }
-
-        const renderAlpha = accumulator / FIXED_DT;
-        syncCarMeshes(renderAlpha);
-
-        const sinY = Math.sin(renderYawNow);
-        const cosY = Math.cos(renderYawNow);
-        const offsets = activePlayerRig?.wheelAxleOffsets ?? { frontZ: -1.2, rearZ: 1.25, halfTrack: 0.78 };
-        const { frontZ, rearZ, halfTrack } = offsets;
-        _carRight.set(cosY, 0, -sinY);
-        const rearCenterX = _renderPos.x + sinY * rearZ;
-        const rearCenterZ = _renderPos.z + cosY * rearZ;
-        const frontCenterX = _renderPos.x + sinY * frontZ;
-        const frontCenterZ = _renderPos.z + cosY * frontZ;
-        _rearL.set(rearCenterX - _carRight.x * halfTrack, _renderPos.y, rearCenterZ - _carRight.z * halfTrack);
-        _rearR.set(rearCenterX + _carRight.x * halfTrack, _renderPos.y, rearCenterZ + _carRight.z * halfTrack);
-        _frontL.set(frontCenterX - _carRight.x * halfTrack, _renderPos.y, frontCenterZ - _carRight.z * halfTrack);
-        _frontR.set(frontCenterX + _carRight.x * halfTrack, _renderPos.y, frontCenterZ + _carRight.z * halfTrack);
-
-        fx.emitWheelEffects(
-          _rearL,
-          _rearR,
-          _carRight,
-          carState.speedMs,
-          carState.slipFactor,
-          carState.surface,
-          false,
-          _frontL,
-          _frontR,
-          dt,
-          {
-            grounded: carState.isGrounded,
-            isWet: _frQuery.surface === 'wet_mud' || (_frQuery.waterSprayFactor ?? 0) > 0.4,
-            isAsphalt: _frQuery.surface === 'asphalt' && _frQuery.onRoad,
-          }
-        );
-
-        const speedKmhNow = carState.speedMs * 3.6;
-        const speedIntensity = getSpeedFeedbackIntensity(speedKmhNow, inputs.brake, inputs.handbrake);
-        const rearWingCenterX = _renderPos.x + sinY * (rearZ + 0.34);
-        const rearWingCenterZ = _renderPos.z + cosY * (rearZ + 0.34);
-        const wingLat = halfTrack * 0.88;
-        const wingY = _renderPos.y + 1.06 + carState.chassisBounceY;
-        _wingL.set(rearWingCenterX - _carRight.x * wingLat, wingY, rearWingCenterZ - _carRight.z * wingLat);
-        _wingR.set(rearWingCenterX + _carRight.x * wingLat, wingY, rearWingCenterZ + _carRight.z * wingLat);
-        _rearTrailL.set(_rearL.x + sinY * 0.2, _rearL.y + 0.14, _rearL.z + cosY * 0.2);
-        _rearTrailR.set(_rearR.x + sinY * 0.2, _rearR.y + 0.14, _rearR.z + cosY * 0.2);
-        wingTrailL.update(_wingL, _carRight, speedIntensity, dt, 0.062);
-        wingTrailR.update(_wingR, _carRight, speedIntensity, dt, 0.062);
-        tireTrailL.update(_rearTrailL, _carRight, speedIntensity, dt, 0.095);
-        tireTrailR.update(_rearTrailR, _carRight, speedIntensity, dt, 0.095);
-
-        sampleAmatholeAtmosphere(carState.elevationM, 0, totalTime, _atmosphere);
-        const mistFactor = _atmosphere.mistFactor;
-        fog.density = THREE.MathUtils.damp(fog.density, _atmosphere.fogDensity, 2.4, dt);
-        _skyBlend.copy(_atmosphere.fogColor);
-        skyMat.uniforms.uMist.value = mistFactor;
-        skyMat.uniforms.uCloudAlpha.value = _atmosphere.skyCloudAlpha;
-        skyMat.uniforms.uTime.value = totalTime;
-        skyMat.uniforms.uHorizon.value.copy(_atmosphere.skyHorizon);
-        skyMat.uniforms.uZenith.value.copy(_atmosphere.skyZenith);
-        fog.color.copy(_skyBlend);
-
-        sunLight.color.copy(_atmosphere.sunColor);
-        sunLight.intensity = _atmosphere.sunIntensity;
-        hemiLight.color.copy(_atmosphere.hemiSkyColor);
-        hemiLight.groundColor.copy(_atmosphere.hemiGroundColor);
-        hemiLight.intensity = _atmosphere.hemiIntensity;
-
-        const beamAlpha = _atmosphere.headlightAlpha;
-        playerHeadlights.headlightLeft.intensity = beamAlpha * 46;
-        playerHeadlights.headlightRight.intensity = beamAlpha * 46;
-        (playerHeadlights.headlightConeL.material as THREE.MeshBasicMaterial).opacity = beamAlpha * 0.16;
-        (playerHeadlights.headlightConeR.material as THREE.MeshBasicMaterial).opacity = beamAlpha * 0.16;
-
-        const desiredMode = cameraModeRef.current;
-        const hoodMode = isHoodCameraMode(desiredMode);
-        const targetView = getCameraViewTarget(desiredMode, mistFactor);
-        cameraViewBlend = THREE.MathUtils.damp(cameraViewBlend, targetView, 2.2, dt);
-
-        _openSideVec.set(-_frQuery.rightX, 0, -_frQuery.rightZ).normalize();
-        _targetPivot.set(_renderPos.x, _renderPos.y + 1.2, _renderPos.z);
-        _fwdDir.set(-sinY, 0, -cosY);
-
-        _elevGoal
-          .copy(_targetPivot)
-          .addScaledVector(_fwdDir, -9.5)
-          .addScaledVector(_openSideVec, 4.5)
-          .add(_upElev);
-        _chaseGoal.set(
-          _renderPos.x - _fwdDir.x * 9.5,
-          _renderPos.y + 2.6,
-          _renderPos.z - _fwdDir.z * 9.5
-        );
-        const inStartCountdown = isNetworkStage && !stageController.started;
-        if (inStartCountdown) {
-          _camGoal.copy(_chaseGoal);
-          _camLookGoal.set(
-            _renderPos.x + _fwdDir.x * 14.0,
-            _renderPos.y + 1.2,
-            _renderPos.z + _fwdDir.z * 14.0
-          );
-          _camCurrentPos.copy(_camGoal);
-          _camCurrentLook.copy(_camLookGoal);
-        } else {
-          _camGoal.lerpVectors(_elevGoal, _chaseGoal, cameraViewBlend);
-          _camLookGoal.set(
-            _renderPos.x + _fwdDir.x * THREE.MathUtils.lerp(2.2, 12.0, cameraViewBlend),
-            _renderPos.y + THREE.MathUtils.lerp(1.2, 1.3, cameraViewBlend),
-            _renderPos.z + _fwdDir.z * THREE.MathUtils.lerp(2.2, 12.0, cameraViewBlend)
-          );
-          const camPosDamp = THREE.MathUtils.lerp(6.5, 14.5, cameraViewBlend);
-          const camLookDamp = THREE.MathUtils.lerp(12.0, 18.0, cameraViewBlend);
-          _camCurrentPos.x = THREE.MathUtils.damp(_camCurrentPos.x, _camGoal.x, camPosDamp, dt);
-          _camCurrentPos.y = THREE.MathUtils.damp(_camCurrentPos.y, _camGoal.y, camPosDamp, dt);
-          _camCurrentPos.z = THREE.MathUtils.damp(_camCurrentPos.z, _camGoal.z, camPosDamp, dt);
-          _camCurrentLook.x = THREE.MathUtils.damp(_camCurrentLook.x, _camLookGoal.x, camLookDamp, dt);
-          _camCurrentLook.y = THREE.MathUtils.damp(_camCurrentLook.y, _camLookGoal.y, camLookDamp, dt);
-          _camCurrentLook.z = THREE.MathUtils.damp(_camCurrentLook.z, _camLookGoal.z, camLookDamp, dt);
-        }
-
-        hoodBlend = stepHoodBlend(hoodBlend, !inStartCountdown && hoodMode && Boolean(activePlayerRig), dt);
-        const hoodEased = activePlayerRig ? easeCameraBlend(hoodBlend) : 0;
-        const shakeAmp = carState.impactShake * 0.12;
-        const shakeX = shakeAmp * Math.sin(totalTime * 58.0);
-        const shakeY = shakeAmp * Math.cos(totalTime * 71.0) * 0.85;
-        const shakeZ = shakeAmp * Math.sin(totalTime * 47.0 + 1.3);
-        if (hoodEased >= 1 && activePlayerRig) {
-          activePlayerRig.root.updateMatrixWorld(true);
-          activePlayerRig.hoodAnchor.getWorldPosition(camera.position);
-          activePlayerRig.hoodAnchor.getWorldDirection(_hoodFwd).negate();
-          _hoodLook.copy(camera.position).addScaledVector(_hoodFwd, 16);
-          _hoodLook.x += shakeX * 1.1;
-          _hoodLook.y += -1.6 + shakeY * 1.4;
-          camera.lookAt(_hoodLook);
-        } else if (hoodEased > 0 && activePlayerRig) {
-          activePlayerRig.root.updateMatrixWorld(true);
-          activePlayerRig.hoodAnchor.getWorldPosition(_hoodPos);
-          activePlayerRig.hoodAnchor.getWorldDirection(_hoodFwd).negate();
-          _hoodLook.copy(_hoodPos).addScaledVector(_hoodFwd, 16);
-          _hoodLook.x += shakeX * 1.1 * hoodEased;
-          _hoodLook.y += -1.6 + shakeY * 1.4 * hoodEased;
-          const shakeScale = 1 - hoodEased;
-          _camBlendPos.lerpVectors(_camCurrentPos, _hoodPos, hoodEased);
-          _camBlendPos.x += shakeX * shakeScale;
-          _camBlendPos.y += getCameraTransitionLift(hoodEased) + shakeY * shakeScale;
-          _camBlendPos.z += shakeZ * shakeScale;
-          _camBlendLook.lerpVectors(_camCurrentLook, _hoodLook, hoodEased);
-          camera.position.copy(_camBlendPos);
-          camera.lookAt(_camBlendLook);
-        } else {
-          camera.position.set(_camCurrentPos.x + shakeX, _camCurrentPos.y + shakeY, _camCurrentPos.z + shakeZ);
-          camera.lookAt(_camCurrentLook);
-        }
-
-        if (isNetworkStage) {
-          activeStageArea?.restoreAllProps();
-        } else {
-          freeRoamSigns.updateCulling(camera.position);
-        }
-        fx.update(dt, camera.position);
-
-        const targetFov = THREE.MathUtils.lerp(SPEED_FEEDBACK.baseFov, SPEED_FEEDBACK.maxFov, speedIntensity);
-        if (Math.abs(camera.fov - targetFov) > 0.02) {
-          camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 4.5, dt);
-          camera.updateProjectionMatrix();
-        }
-        radialBlurPass.uniforms.uStrength.value = THREE.MathUtils.damp(
-          radialBlurPass.uniforms.uStrength.value as number,
-          speedIntensity * SPEED_FEEDBACK.maxBlur,
-          6.0,
-          dt
-        );
-        radialBlurPass.uniforms.uImpact.value = THREE.MathUtils.clamp(carState.impactShake / 0.85, 0, 1);
-
-        sunLight.position.set(_renderPos.x + 68, _renderPos.y + 38, _renderPos.z - 52);
-        sunLight.target.position.copy(_renderPos);
-
-        audio.update(
-          carState.rpm,
-          inputs.throttle,
-          carState.speedMs,
-          carState.slipFactor,
-          carState.surface,
-          true,
-          activeSpec.redlineRpm
-        );
-
-        if (now - lastHudEmit >= 65) {
-          lastHudEmit = now;
-          const liveGrip = THREE.MathUtils.clamp(
-            _frQuery.lateralGrip * (1 - carState.slipFactor * 0.42),
-            0.25,
-            1.25
-          );
-          const roadRef = _frQuery.segment?.ref ?? undefined;
-          if (isNetworkStage && stageSnap) {
-            callbacksRef.current.onTelemetry({
-              speedKmh: Math.round(carState.speedMs * 3.6),
-              rpm: Math.round(carState.rpm),
-              redlineRpm: activeSpec.redlineRpm,
-              gear: carState.gear,
-              driftAngleDeg: Math.round(carState.driftAngleDeg),
-              zone: carState.zone,
-              zoneLabel: stageSnap.stageName,
-              surface: carState.surface,
-              surfaceLabel: SURFACE_PHYSICS[_frQuery.surface].label,
-              distanceM: stageSnap.distanceM,
-              totalDistanceM: stageSnap.totalLengthM,
-              elevationM: carState.elevationM,
-              progress: stageSnap.progress,
-              elapsedSec: stageSnap.elapsedSec,
-              bestTimeSec: stageSnap.bestTimeSec,
-              topSpeedKmh: Math.round(carState.topSpeedKmh),
-              fogDensity: fog.density,
-              mistLevel: _atmosphere.mistFactor,
-              atmosphereLabel: _atmosphere.tierLabel,
-              cameraMode: desiredMode,
-              activeCameraView: hoodMode ? 'hood' : cameraViewBlend > 0.5 ? 'chase' : 'elevated',
-              paceNote: stageSnap.activePaceNote,
-              offTrackWarning: activeStageArea ? !_frQuery.onRoad : stageSnap.offRoad,
-              offRoadSecondsRemaining: 0,
-              recoveryNotice: 'none',
-              driveMode: 'network_stage',
-              roadLabel: _frQuery.roadLabel,
-              osmSurface: _frQuery.surface,
-              posX: carState.pos.x,
-              posZ: carState.pos.z,
-              yaw: carState.yaw,
-              stageId: stageSnap.stageId,
-              stageName: stageSnap.stageName,
-              stageVariant: stageSnap.variant,
-              stageCountdownSec: stageSnap.countdownSec,
-              stageStarted: stageSnap.started,
-              stageWrongWay: stageSnap.wrongWay,
-              stageSplitLabel: stageSnap.lastSplit?.label ?? null,
-              stageSplitDeltaSec: stageSnap.lastSplit?.deltaSec ?? null,
-              stagePathXZ: stageSnap.stagePathXZ,
-              stageElevProfile: stageSnap.stageElevProfile,
-              roadRef,
-              gripFactor: liveGrip,
-            });
-          } else {
-            callbacksRef.current.onTelemetry({
-              speedKmh: Math.round(carState.speedMs * 3.6),
-              rpm: Math.round(carState.rpm),
-              redlineRpm: activeSpec.redlineRpm,
-              gear: carState.gear,
-              driftAngleDeg: Math.round(carState.driftAngleDeg),
-              zone: carState.zone,
-              zoneLabel: _frQuery.roadLabel,
-              surface: carState.surface,
-              surfaceLabel: SURFACE_PHYSICS[_frQuery.surface].label,
-              distanceM: 0,
-              totalDistanceM: STAGE_TOTAL_METERS,
-              elevationM: carState.elevationM,
-              progress: 0,
-              elapsedSec: 0,
-              bestTimeSec,
-              topSpeedKmh: Math.round(carState.topSpeedKmh),
-              fogDensity: fog.density,
-              mistLevel: _atmosphere.mistFactor,
-              atmosphereLabel: _atmosphere.tierLabel,
-              cameraMode: desiredMode,
-              activeCameraView: hoodMode ? 'hood' : cameraViewBlend > 0.5 ? 'chase' : 'elevated',
-              paceNote: {
-                id: 'freeroam',
-                direction: 'crest',
-                severity: 5,
-                callText: _frQuery.roadLabel,
-                subText: SURFACE_PHYSICS[_frQuery.surface].label,
-                triggerDist: 0,
-              },
-              offTrackWarning: !_frQuery.onRoad,
-              offRoadSecondsRemaining: 0,
-              recoveryNotice: 'none',
-              driveMode: 'freeroam',
-              roadLabel: _frQuery.roadLabel,
-              osmSurface: _frQuery.surface,
-              posX: carState.pos.x,
-              posZ: carState.pos.z,
-              yaw: carState.yaw,
-              roadRef,
-              gripFactor: liveGrip,
-            });
-          }
-        }
       } else if (curPhase === 'playing') {
+        const activeSpec = CAR_SPECS[selectedVehicleRef.current];
+        const rewindRequested =
+          !stageFinishedFlag &&
+          (keys.has('KeyZ') ||
+            keys.has('Backspace') ||
+            Boolean(rewindHeldPropRef.current?.current));
+
+        if (rewindRequested && (isRewinding || rewindBuffer.getAvailableSeconds() > 0.05)) {
+          if (!isRewinding) {
+            isRewinding = true;
+            rewindCursorSec = elapsedSec;
+            accumulator = 0;
+            manualTrackResetQueued = false;
+            lastHudEmit = 0;
+          }
+
+          rewindCursorSec = Math.max(
+            rewindBuffer.getOldestElapsed(),
+            rewindCursorSec - dt * REWIND_SCRUB_SPEED
+          );
+
+          if (rewindBuffer.sampleAt(rewindCursorSec, _rewindFrame)) {
+            rewindBuffer.applyToState(_rewindFrame, carState, _camCurrentPos, _camCurrentLook);
+            elapsedSec = _rewindFrame.elapsedSec;
+            cameraViewBlend = _rewindFrame.cameraViewBlend;
+            hoodBlend = _rewindFrame.hoodBlend;
+            world.barriers.restoreAfter(elapsedSec);
+
+            if (activePlayerRig) {
+              activePlayerRig.taillightMat.emissiveIntensity = _rewindFrame.braking ? 4.4 : 1.7;
+            }
+            syncCarMeshes(1);
+
+            if (hoodBlend >= 0.99 && activePlayerRig) {
+              activePlayerRig.root.updateMatrixWorld(true);
+              activePlayerRig.hoodAnchor.getWorldPosition(camera.position);
+              activePlayerRig.hoodAnchor.getWorldDirection(_hoodFwd).negate();
+              _hoodLook.copy(camera.position).addScaledVector(_hoodFwd, 16);
+              _hoodLook.y -= 1.6;
+              camera.lookAt(_hoodLook);
+            } else {
+              camera.position.copy(_camCurrentPos);
+              camera.lookAt(_camCurrentLook);
+            }
+            if (Math.abs(camera.fov - _rewindFrame.fov) > 0.05) {
+              camera.fov = _rewindFrame.fov;
+              camera.updateProjectionMatrix();
+            }
+
+            sampleAmatholeAtmosphere(carState.elevationM, carState.distanceM, totalTime, _atmosphere);
+            const mistFactor = _atmosphere.mistFactor;
+            fog.density = THREE.MathUtils.damp(fog.density, _atmosphere.fogDensity, 4.0, dt);
+            _skyBlend.copy(_atmosphere.fogColor);
+            skyMat.uniforms.uMist.value = mistFactor;
+            skyMat.uniforms.uCloudAlpha.value = _atmosphere.skyCloudAlpha;
+            skyMat.uniforms.uTime.value = totalTime;
+            skyMat.uniforms.uHorizon.value.copy(_atmosphere.skyHorizon);
+            skyMat.uniforms.uZenith.value.copy(_atmosphere.skyZenith);
+            fog.color.copy(_skyBlend);
+
+            sunLight.color.copy(_atmosphere.sunColor);
+            sunLight.intensity = _atmosphere.sunIntensity;
+            hemiLight.color.copy(_atmosphere.hemiSkyColor);
+            hemiLight.groundColor.copy(_atmosphere.hemiGroundColor);
+            hemiLight.intensity = _atmosphere.hemiIntensity;
+
+            const beamAlpha = _atmosphere.headlightAlpha;
+            playerHeadlights.headlightLeft.intensity = beamAlpha * 46;
+            playerHeadlights.headlightRight.intensity = beamAlpha * 46;
+            (playerHeadlights.headlightConeL.material as THREE.MeshBasicMaterial).opacity = beamAlpha * 0.16;
+            (playerHeadlights.headlightConeR.material as THREE.MeshBasicMaterial).opacity = beamAlpha * 0.16;
+
+            sunLight.position.set(_renderPos.x + 68, _renderPos.y + 38, _renderPos.z - 52);
+            sunLight.target.position.copy(_renderPos);
+
+            resetAllTrails();
+            fx.update(dt, camera.position);
+            radialBlurPass.uniforms.uStrength.value = THREE.MathUtils.damp(
+              radialBlurPass.uniforms.uStrength.value as number,
+              0.055,
+              10.0,
+              dt
+            );
+            radialBlurPass.uniforms.uImpact.value = 0;
+
+            audio.update(
+              carState.rpm * 0.65,
+              0,
+              carState.speedMs * 0.5,
+              0,
+              carState.surface,
+              false,
+              activeSpec.redlineRpm
+            );
+
+            if (now - lastHudEmit >= 40) {
+              lastHudEmit = now;
+              const desiredMode = cameraModeRef.current;
+              const hoodMode = isHoodCameraMode(desiredMode);
+              const activeNote = getActivePaceNote(carState.distanceM);
+              callbacksRef.current.onTelemetry({
+                speedKmh: Math.round(carState.speedMs * 3.6),
+                rpm: Math.round(carState.rpm),
+                redlineRpm: activeSpec.redlineRpm,
+                gear: carState.gear,
+                driftAngleDeg: Math.round(carState.driftAngleDeg),
+                zone: carState.zone,
+                zoneLabel: ZONE_LABELS[carState.zone],
+                surface: carState.surface,
+                surfaceLabel: SURFACE_LABELS[carState.surface],
+                distanceM: Math.round(carState.distanceM),
+                totalDistanceM: STAGE_TOTAL_METERS,
+                elevationM: carState.elevationM,
+                progress: THREE.MathUtils.clamp(carState.distanceM / STAGE_TOTAL_METERS, 0, 1),
+                elapsedSec,
+                bestTimeSec,
+                topSpeedKmh: Math.round(carState.topSpeedKmh),
+                fogDensity: fog.density,
+                mistLevel: mistFactor,
+                atmosphereLabel: _atmosphere.tierLabel,
+                cameraMode: desiredMode,
+                activeCameraView: hoodMode ? 'hood' : cameraViewBlend > 0.5 ? 'chase' : 'elevated',
+                paceNote: activeNote,
+                offTrackWarning: false,
+                offRoadSecondsRemaining: 0,
+                recoveryNotice: 'none',
+                isRewinding: true,
+                rewindAvailableSec: Math.max(0, rewindCursorSec - rewindBuffer.getOldestElapsed()),
+              });
+            }
+          }
+        } else {
+          if (isRewinding) {
+            isRewinding = false;
+            rewindBuffer.truncateAfter(elapsedSec);
+            replayRecorder.truncateAfter(elapsedSec);
+            world.barriers.restoreAfter(elapsedSec);
+            offRoadRecovery.resetTimers();
+            offRoadHudState = { isOffRoad: false, secondsRemaining: 0, reason: 'none' };
+            recoveryFlashTimer = 0;
+            manualTrackResetQueued = false;
+            accumulator = 0;
+            lastHudEmit = 0;
+          }
+
         elapsedSec += dt;
         accumulator += dt;
         const prevShake = carState.impactShake;
-
-        const activeSpec = CAR_SPECS[selectedVehicleRef.current];
         const activeWheelRadius = activePlayerRig?.wheelRadius ?? 0.31;
         while (accumulator >= FIXED_DT) {
           stepCarPhysics120Hz(
@@ -1636,7 +1190,8 @@ export default function RallyViewport({
           -bSinY,
           -bCosY,
           activeSpec.colliderHalfWidth,
-          activeSpec.colliderHalfLength
+          activeSpec.colliderHalfLength,
+          elapsedSec
         );
 
         if (carState.impactShake > prevShake + 0.12) {
@@ -1870,6 +1425,20 @@ export default function RallyViewport({
           callbacksRef.current.onFinishStage(elapsedSec, Math.round(carState.topSpeedKmh));
         }
 
+        if (!stageFinishedFlag) {
+          rewindBuffer.record(
+            elapsedSec,
+            dt,
+            carState,
+            _camCurrentPos,
+            _camCurrentLook,
+            cameraViewBlend,
+            hoodBlend,
+            camera.fov,
+            inputs
+          );
+        }
+
         if (now - lastHudEmit >= 65) {
           lastHudEmit = now;
           callbacksRef.current.onTelemetry({
@@ -1902,10 +1471,14 @@ export default function RallyViewport({
               : recoveryFlashTimer > 0
                 ? 'cliff_drop'
                 : 'none',
+            isRewinding: false,
+            rewindAvailableSec: Math.min(REWIND_MAX_SECONDS, rewindBuffer.getAvailableSeconds()),
           });
+        }
         }
       } else if (curPhase === 'replay' && activeReplayRef.current) {
         const rep = activeReplayRef.current;
+        world.root.visible = true;
         if (rep !== lastReplayRef) {
           lastReplayRef = rep;
           replayTimeSec = 0;
@@ -2131,6 +1704,17 @@ export default function RallyViewport({
           });
         }
       } else {
+        if (isRewinding) {
+          isRewinding = false;
+          rewindBuffer.truncateAfter(elapsedSec);
+          replayRecorder.truncateAfter(elapsedSec);
+          world.barriers.restoreAfter(elapsedSec);
+          offRoadRecovery.resetTimers();
+          offRoadHudState = { isOffRoad: false, secondsRemaining: 0, reason: 'none' };
+          recoveryFlashTimer = 0;
+          accumulator = 0;
+          lastHudEmit = 0;
+        }
         radialBlurPass.uniforms.uStrength.value = 0;
         radialBlurPass.uniforms.uImpact.value = 0;
         audio.update(1100, 0, 0, 0, carState.surface, false);
@@ -2140,22 +1724,15 @@ export default function RallyViewport({
       _carFwdUniform.set(-Math.sin(renderYawNow), 0, -Math.cos(renderYawNow));
       sampleAmatholeAtmosphere(carState.elevationM, carState.distanceM, totalTime, _atmosphere);
       skyMat.uniforms.uTime.value = totalTime;
-      if (driveModeRef.current === 'stage') {
-        world.updateAtmosphere(
-          totalTime,
-          fog.density,
-          0,
-          _renderPos,
-          _carFwdUniform,
-          carState.speedMs,
-          _atmosphere
-        );
-      } else if (driveModeRef.current === 'network_stage') {
-        activeStageArea?.updateWind(totalTime);
-      } else {
-        osmBiome.updateWind(totalTime);
-        freeRoamMesh.updateWater(totalTime);
-      }
+      world.updateAtmosphere(
+        totalTime,
+        fog.density,
+        0,
+        _renderPos,
+        _carFwdUniform,
+        carState.speedMs,
+        _atmosphere
+      );
       fx.setAtmosphere(viewportHeight * pixelRatio, camera.fov, _skyBlend, fog.density);
 
       if (!contextLost && !renderer.getContext().isContextLost()) {
@@ -2213,19 +1790,6 @@ export default function RallyViewport({
       fx.dispose();
       skyGeo.dispose();
       skyMat.dispose();
-      stageController.dispose();
-      stageGhost.dispose();
-      if (activeStageArea) {
-        isolatedStageGroup.remove(activeStageArea.group);
-        activeStageArea.dispose();
-        activeStageArea = null;
-        activeStageAreaId = null;
-      }
-      isolatedStageGroup.clear();
-      freeRoamSigns.dispose();
-      osmBiome.dispose();
-      freeRoamMesh.dispose();
-      freeRoamGroup.clear();
       world.disposeEnvironment();
       world.dispose();
       disposeMaterials();

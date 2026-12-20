@@ -20,7 +20,6 @@ import {
   ReplayPlaybackSpeed,
   ReplayTelemetry,
 } from '@/lib/rally/replay';
-import { getAltitudeGainM } from '@/lib/rally/elevationProfile';
 
 interface ReplayOverlayProps {
   meta: ReplayMeta;
@@ -79,10 +78,6 @@ export default function ReplayOverlay({
     telemetry.durationSec > 0
       ? Math.min(100, Math.max(0, (telemetry.timeSec / telemetry.durationSec) * 100))
       : 0;
-  const rpmPct = Math.min(
-    100,
-    Math.max(8, (telemetry.rpm / Math.max(5000, telemetry.redlineRpm || 7500)) * 100)
-  );
 
   const seekFromClientX = (clientX: number) => {
     const el = scrubberRef.current;
@@ -96,36 +91,19 @@ export default function ReplayOverlay({
     <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-4 sm:p-5">
       {/* TOP BROADCAST STRIP */}
       <div className="flex items-start justify-between gap-3">
-        {/* Top-Left: Replay Badge */}
-        <div className="bg-[#181412]/85 border border-white/14 rounded-lg px-3.5 py-2 text-[#F5EFEA]">
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] font-bold tracking-widest uppercase text-[#E0A82E]">
-              {meta.isBest ? 'Replay · Personal Best' : 'Replay · Last Run'}
-            </span>
+        {/* Top-Left: Replay Meta + Live Speed/Gear */}
+        <div className="bg-[#181412]/85 border border-white/14 rounded-lg px-3 py-2 text-[#F5EFEA]">
+          <div className="text-[10px] font-bold tracking-widest uppercase text-[#E0A82E]">
+            {meta.isBest ? 'Personal Best' : 'Last Run'}
           </div>
           <div className="mt-0.5 flex items-baseline gap-2.5">
             <span className="font-display italic text-base font-bold text-white">
               {meta.vehicleName}
             </span>
             <span className="font-mono-tabular text-[11px] text-[#C8BEB5]">
-              {telemetry.distanceM}m · +{getAltitudeGainM(telemetry.elevationM)}m
+              {telemetry.speedKmh} km/h · G{telemetry.gear} · {telemetry.distanceM}m
             </span>
           </div>
-        </div>
-
-        {/* Top-Center: Active Broadcast Camera Label */}
-        <div className="hidden sm:flex items-center gap-2 bg-[#181412]/80 border border-white/12 rounded-lg px-3.5 py-1.5 text-[11px] font-semibold tracking-wider text-[#F5EFEA]">
-          <span className="text-[#E0A82E]">
-            {cameraAngle === 'director' ? 'TV DIRECTOR' : 'MANUAL CAM'}
-          </span>
-          <span className="text-white/35">·</span>
-          <span>{telemetry.shotLabel}</span>
-          {telemetry.mistLevel > 0.25 && (
-            <>
-              <span className="text-white/35">·</span>
-              <span className="text-[#C8D8E0]">{telemetry.atmosphereLabel}</span>
-            </>
-          )}
         </div>
 
         {/* Top-Right: Mute & Exit */}
@@ -145,15 +123,14 @@ export default function ReplayOverlay({
             className="h-9 px-3 rounded-lg bg-[#B03A2E]/95 hover:bg-[#C64336] border border-[#E0A82E]/60 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
-            <span>Exit Replay</span>
+            <span>Exit</span>
           </button>
         </div>
       </div>
 
-      {/* BOTTOM AREA: Collapsible Cinema Dock + Compact Speed Readout */}
+      {/* BOTTOM AREA: Collapsible Cinema Dock */}
       <div className="flex flex-col items-center gap-2">
-        {/* Collapse Toggle Tab */}
-        <div className="pointer-events-auto flex items-center justify-center w-full relative">
+        <div className="pointer-events-auto flex items-center justify-center">
           <button
             type="button"
             onClick={() => setDockCollapsed((v) => !v)}
@@ -163,45 +140,20 @@ export default function ReplayOverlay({
             {dockCollapsed ? (
               <>
                 <ChevronUp className="w-3.5 h-3.5" />
-                <span>Show Controls</span>
+                <span>Controls</span>
               </>
             ) : (
               <>
                 <ChevronDown className="w-3.5 h-3.5" />
-                <span>Hide Controls</span>
+                <span>Hide</span>
               </>
             )}
           </button>
-
-          {/* Compact right-side live replay speed/gear readout */}
-          {!dockCollapsed && (
-            <div className="hidden md:flex items-baseline gap-3 bg-[#181412]/85 border border-white/12 rounded-lg px-3 py-1.5 text-[#F5EFEA] absolute right-0 bottom-0">
-              <div className="flex items-baseline gap-1">
-                <span className="font-display italic text-2xl font-extrabold leading-none font-mono-tabular text-white">
-                  {telemetry.speedKmh}
-                </span>
-                <span className="text-[10px] text-[#C8BEB5]">km/h</span>
-              </div>
-              <div className="flex items-baseline gap-1 font-mono-tabular text-[11px]">
-                <span className="text-[#E0A82E] font-bold">G{telemetry.gear}</span>
-                <span className="text-[#B5AAA2]">{telemetry.rpm}</span>
-              </div>
-              <div className="w-12 h-1.5 rounded-full bg-white/12 overflow-hidden self-center">
-                <div
-                  className="h-full"
-                  style={{
-                    width: `${rpmPct}%`,
-                    backgroundColor: rpmPct > 86 ? '#E0533C' : '#E0A82E',
-                  }}
-                />
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Unified Bottom Dock */}
         {!dockCollapsed && (
-          <div className="pointer-events-auto w-full max-w-4xl bg-[#181412]/90 border border-white/14 rounded-xl px-4 py-3 text-[#F5EFEA] shadow-2xl">
+          <div className="pointer-events-auto w-full max-w-4xl bg-[#181412]/90 border border-white/14 rounded-xl px-4 py-2.5 text-[#F5EFEA]">
             {/* Timeline Scrubber */}
             <div className="flex items-center gap-3 mb-2.5">
               <span className="font-mono-tabular text-[11px] font-semibold text-white w-14 text-right shrink-0">

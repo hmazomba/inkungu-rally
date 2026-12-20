@@ -182,6 +182,18 @@ export class ReplayRecorder {
     }
   }
 
+  truncateAfter(elapsedSec: number): void {
+    while (this.data.length >= REPLAY_STRIDE) {
+      const lastT = this.data[this.data.length - REPLAY_STRIDE];
+      if (lastT > elapsedSec + 1e-4) {
+        this.data.length -= REPLAY_STRIDE;
+      } else {
+        break;
+      }
+    }
+    this.nextSampleTime = Math.max(0, elapsedSec + REPLAY_SAMPLE_DT);
+  }
+
   finalize(
     totalTimeSec: number,
     topSpeedKmh: number,

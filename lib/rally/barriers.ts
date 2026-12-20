@@ -18,6 +18,7 @@ export interface DestructibleBarrier {
   obb?: BarrierObb;
   mesh: THREE.Object3D;
   broken: boolean;
+  brokenAtSec: number;
   velocity: THREE.Vector3;
   angularVel: THREE.Vector3;
   life: number;
@@ -49,6 +50,7 @@ export class DestructibleBarrierSystem {
       obb,
       mesh,
       broken: false,
+      brokenAtSec: -1,
       velocity: new THREE.Vector3(),
       angularVel: new THREE.Vector3(),
       life: 3.0,
@@ -64,12 +66,34 @@ export class DestructibleBarrierSystem {
     for (let i = 0; i < this.barriers.length; i++) {
       const b = this.barriers[i];
       b.broken = false;
+      b.brokenAtSec = -1;
       b.life = 3.0;
       b.velocity.set(0, 0, 0);
       b.angularVel.set(0, 0, 0);
       b.mesh.position.copy(b.initialPosition);
       b.mesh.rotation.copy(b.initialRotation);
       b.mesh.visible = true;
+    }
+  }
+
+  restoreAfter(timeSec: number) {
+    for (let i = 0; i < this.barriers.length; i++) {
+      const b = this.barriers[i];
+      if (b.broken && b.brokenAtSec > timeSec) {
+        b.broken = false;
+        b.brokenAtSec = -1;
+        b.life = 3.0;
+        b.velocity.set(0, 0, 0);
+        b.angularVel.set(0, 0, 0);
+        b.mesh.position.copy(b.initialPosition);
+        b.mesh.rotation.copy(b.initialRotation);
+        b.mesh.visible = true;
+      }
+    }
+    for (let i = this.activeDebris.length - 1; i >= 0; i--) {
+      if (!this.activeDebris[i].broken) {
+        this.activeDebris.splice(i, 1);
+      }
     }
   }
 
@@ -82,7 +106,8 @@ export class DestructibleBarrierSystem {
     carFwdX = 0,
     carFwdZ = -1,
     carHalfW = DEFAULT_CAR_HALF_W,
-    carHalfL = DEFAULT_CAR_HALF_L
+    carHalfL = DEFAULT_CAR_HALF_L,
+    elapsedSec = 0
   ) {
     const carSpeed = carVelocity.length();
     const hit = this.contactScratch;
@@ -131,6 +156,7 @@ export class DestructibleBarrierSystem {
 
       if (collided) {
         b.broken = true;
+        b.brokenAtSec = elapsedSec;
         this.activeDebris.push(b);
 
         // Launch segment outward + upward with car momentum
