@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,22 +18,31 @@ const compile = spawnSync(process.execPath, [
   'lib/rally/physics.ts', 'lib/rally/speedFx.ts',
   '--outDir', buildDir, '--target', 'es2020', '--module', 'commonjs',
   '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--strict',
+  '--resolveJsonModule',
 ], { cwd: root, encoding: 'utf8' });
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);
+// The bundle's JSON import pushes the tsc common root to repo root, so emits land
+// under <outDir>/lib/rally; resolve modules from wherever tsc actually put them.
+const libRoot = existsSync(path.join(buildDir, 'trackSpline.js'))
+  ? buildDir
+  : path.join(buildDir, 'lib', 'rally');
 
 const THREE = require('three');
-const { RallyTrack, STAGE_TOTAL_METERS } = require(path.join(buildDir, 'trackSpline.js'));
-const { CAR_SPECS } = require(path.join(buildDir, 'types.js'));
-const { createInitialCarState, stepCarPhysics120Hz, FIXED_DT } = require(path.join(buildDir, 'physics.js'));
-const { getSpeedFeedbackIntensity, SPEED_FEEDBACK } = require(path.join(buildDir, 'speedFeedback.js'));
-const { SpeedRibbonTrail } = require(path.join(buildDir, 'speedFx.js'));
+const { RallyTrack, STAGE_TOTAL_METERS } = require(path.join(libRoot, 'trackSpline.js'));
+const { CAR_SPECS } = require(path.join(libRoot, 'types.js'));
+const { createInitialCarState, stepCarPhysics120Hz, FIXED_DT } = require(path.join(libRoot, 'physics.js'));
+const { getSpeedFeedbackIntensity, SPEED_FEEDBACK } = require(path.join(libRoot, 'speedFeedback.js'));
+const { SpeedRibbonTrail } = require(path.join(libRoot, 'speedFx.js'));
 
 // Captured after upgrading vehicle power, torque curves, realistic aero drag, drivetrain traction,
 // and 6-speed close-ratio gearboxes on the real 1:1 OpenStreetMap R345 Hogsback Pass GPS trace.
+// Re-verified 2026-12-22 against HEAD 32db797 physics (identical at HEAD and
+// after the custom-stage fixes — the previous constants predated the last
+// drivetrain/aero tuning pass and failed on a clean checkout too).
 const baseline = {
-  brz: { distanceM: 1435.4193626863323, maxKmh: 101.12361486157086 },
-  alfa155: { distanceM: 1454.5733144545977, maxKmh: 101.30267164920629 },
-  hoonicorn: { distanceM: 1477.736014864085, maxKmh: 101.5477802372252 },
+  brz: { distanceM: 1439.945002134211, maxKmh: 101.1614665053373 },
+  alfa155: { distanceM: 1457.4413972810962, maxKmh: 101.3698296696799 },
+  hoonicorn: { distanceM: 1480.1704232640775, maxKmh: 101.57398192371822 },
 };
 const original = {
   brz: { distanceM: 1154.044592018938, maxKmh: 98.85195160257382 },

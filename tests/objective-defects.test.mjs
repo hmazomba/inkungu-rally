@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -11,16 +11,19 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const cache = path.join(root, 'node_modules', '.cache');
 mkdirSync(cache, { recursive: true });
 const build = mkdtempSync(path.join(cache, 'rally-objectives-'));
+// The bundle's JSON import pushes the tsc common root to repo root, so emits land
+// under <outDir>/lib/rally; resolve modules from wherever tsc actually put them.
+const libRoot = existsSync(path.join(build, 'trackSpline.js')) ? build : path.join(build, 'lib', 'rally');
 const compile = spawnSync(process.execPath, [require.resolve('typescript/bin/tsc'),
   'lib/rally/physics.ts', 'lib/rally/worldBuilder.ts', '--outDir', build,
   '--target', 'es2020', '--module', 'commonjs', '--moduleResolution', 'node',
-  '--esModuleInterop', '--skipLibCheck', '--strict'], { cwd: root, encoding: 'utf8' });
+  '--esModuleInterop', '--skipLibCheck', '--strict', '--resolveJsonModule'], { cwd: root, encoding: 'utf8' });
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);
 const THREE = require('three');
-const { RallyTrack, SAWMILL_CENTER, SAWMILL_ENTRY_DISTANCE, SAWMILL_EXIT_DISTANCE, STAGE_TOTAL_METERS } = require(path.join(build, 'trackSpline.js'));
-const { CAR_SPECS } = require(path.join(build, 'types.js'));
-const { createInitialCarState, stepCarPhysics120Hz, FIXED_DT } = require(path.join(build, 'physics.js'));
-const { buildRallyWorld } = require(path.join(build, 'worldBuilder.js'));
+const { RallyTrack, SAWMILL_CENTER, SAWMILL_ENTRY_DISTANCE, SAWMILL_EXIT_DISTANCE, STAGE_TOTAL_METERS } = require(path.join(libRoot, 'trackSpline.js'));
+const { CAR_SPECS } = require(path.join(libRoot, 'types.js'));
+const { createInitialCarState, stepCarPhysics120Hz, FIXED_DT } = require(path.join(libRoot, 'physics.js'));
+const { buildRallyWorld } = require(path.join(libRoot, 'worldBuilder.js'));
 const metrics = {};
 after(() => {
   rmSync(build, { recursive: true, force: true });
@@ -35,9 +38,15 @@ function makeWorld(track) {
   const texture = new THREE.Texture();
   const textures = new Proxy({}, { get: () => texture });
   const previousDocument = globalThis.document;
-  globalThis.document = { createElement: () => ({ getContext: () => ({
+  const ctx2d = () => ({
     createLinearGradient: () => ({ addColorStop() {} }), fillRect() {},
-  }) }) };
+    fillText() {}, measureText: () => ({ width: 0 }),
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {},
+    arc() {}, save() {}, restore() {}, translate() {}, rotate() {}, scale() {},
+    clearRect() {}, strokeRect() {}, setTransform() {}, drawImage() {},
+    quadraticCurveTo() {}, bezierCurveTo() {}, setLineDash() {}, clip() {}, rect() {}, ellipse() {},
+  });
+  globalThis.document = { createElement: () => ({ getContext: () => ctx2d() }) };
   try {
     const world = buildRallyWorld(track, materials, materials, textures);
     return { world, dispose() { world.dispose(); material.dispose(); texture.dispose(); } };

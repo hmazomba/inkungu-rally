@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -11,14 +11,17 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const cache = path.join(root, 'node_modules', '.cache');
 mkdirSync(cache, { recursive: true });
 const build = mkdtempSync(path.join(cache, 'plateau-route-cues-'));
+// The bundle's JSON import pushes the tsc common root to repo root, so emits land
+// under <outDir>/lib/rally; resolve modules from wherever tsc actually put them.
+const libRoot = existsSync(path.join(build, 'trackSpline.js')) ? build : path.join(build, 'lib', 'rally');
 const compile = spawnSync(process.execPath, [require.resolve('typescript/bin/tsc'),
   'lib/rally/worldBuilder.ts', '--outDir', build, '--target', 'es2020', '--module', 'commonjs',
-  '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--strict'], { cwd: root, encoding: 'utf8' });
+  '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--strict', '--resolveJsonModule'], { cwd: root, encoding: 'utf8' });
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);
 
 const THREE = require('three');
-const { PACE_NOTES, RallyTrack } = require(path.join(build, 'trackSpline.js'));
-const { buildPlateauRouteCues, buildRallyWorld, PLATEAU_ROUTE_CUE_CLEARANCE_RADIUS_M } = require(path.join(build, 'worldBuilder.js'));
+const { PACE_NOTES, RallyTrack } = require(path.join(libRoot, 'trackSpline.js'));
+const { buildPlateauRouteCues, buildRallyWorld, PLATEAU_ROUTE_CUE_CLEARANCE_RADIUS_M } = require(path.join(libRoot, 'worldBuilder.js'));
 after(() => rmSync(build, { recursive: true, force: true }));
 
 function makeWorld(track) {
@@ -27,9 +30,15 @@ function makeWorld(track) {
   const texture = new THREE.Texture();
   const textures = new Proxy({}, { get: () => texture });
   const previousDocument = globalThis.document;
-  globalThis.document = { createElement: () => ({ getContext: () => ({
+  const ctx2d = () => ({
     createLinearGradient: () => ({ addColorStop() {} }), fillRect() {},
-  }) }) };
+    fillText() {}, measureText: () => ({ width: 0 }),
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {},
+    arc() {}, save() {}, restore() {}, translate() {}, rotate() {}, scale() {},
+    clearRect() {}, strokeRect() {}, setTransform() {}, drawImage() {},
+    quadraticCurveTo() {}, bezierCurveTo() {}, setLineDash() {}, clip() {}, rect() {}, ellipse() {},
+  });
+  globalThis.document = { createElement: () => ({ getContext: () => ctx2d() }) };
   try {
     const world = buildRallyWorld(track, materials, materials, textures);
     return { world, dispose() { world.dispose(); material.dispose(); texture.dispose(); } };

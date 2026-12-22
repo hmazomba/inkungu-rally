@@ -97,9 +97,9 @@ export default function RallyHud({
             {formatTime(telemetry.elapsedSec)}
           </div>
           <div className="mt-1 flex items-center justify-between text-[11px] text-[#C8BEB5] font-mono-tabular">
-            <span>{telemetry.distanceM} / {telemetry.totalDistanceM}m</span>
+            <span>{telemetry.distanceM} / {Math.round(telemetry.totalDistanceM)}m</span>
             {telemetry.stageId && telemetry.stageId !== 'alice-hogsback' && (
-              <span>{telemetry.elevationM}m</span>
+              <span>{telemetry.elevationM}m ASL</span>
             )}
           </div>
           {telemetry.stageId && telemetry.stageId !== 'alice-hogsback' && (

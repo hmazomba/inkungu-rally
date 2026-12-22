@@ -266,7 +266,8 @@ export function createRoadLineMesh(
 ): { mesh: THREE.Mesh; disposables: (THREE.BufferGeometry | THREE.Material | THREE.Texture)[] } {
   const s = track.getSampleAtDistance(distanceM);
   const tex = createStartFinishLineTexture(label);
-  const geo = new THREE.PlaneGeometry(halfWidth * 1.92, 2.35);
+  // Decal spans ~90% of the road width, hugging the ribbon surface
+  const geo = new THREE.PlaneGeometry(halfWidth * 1.8, 2.35);
   geo.rotateX(-Math.PI / 2);
   // Orient so label reads right-side up when driving forward along s.tangent
   const mat = new THREE.MeshBasicMaterial({
@@ -275,12 +276,12 @@ export function createRoadLineMesh(
     transparent: Boolean(tex),
     depthWrite: false,
     polygonOffset: true,
-    polygonOffsetFactor: -4,
-    polygonOffsetUnits: -4,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = label === 'START' ? 'rally-start-line' : 'rally-finish-line';
-  mesh.position.set(s.position.x, s.position.y + surfaceOffset + 0.025, s.position.z);
+  mesh.position.set(s.position.x, s.position.y + surfaceOffset + 0.035, s.position.z);
   const yaw = Math.atan2(-s.tangent.x, -s.tangent.z);
   const slopePitch = Math.asin(THREE.MathUtils.clamp(s.tangent.y, -0.35, 0.35));
   mesh.rotation.order = 'YXZ';
@@ -422,7 +423,7 @@ export function addStartFinishFlankProps(
 
   for (const [dOff, side, color] of offsets) {
     const sample = track.getSampleAtDistance(Math.max(0, Math.min(track.samples[track.samples.length - 1].distance, distanceM + dOff)));
-    const lat = side * (halfWidth + 1.55);
+    const lat = side * (halfWidth + 2.25);
     const fx = sample.position.x + sample.right.x * lat;
     const fz = sample.position.z + sample.right.z * lat;
     const fy = track.getTerrainHeight(fx, fz, false).height;

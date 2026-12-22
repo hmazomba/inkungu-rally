@@ -993,15 +993,28 @@ export default function RallyViewport({
       syncCarMeshes();
       radarRenderer.resetSmoothing();
       renderRadarFrame(0);
-      const startSample = track.getSampleAtDistance(12);
       cameraViewBlend = getCameraViewTarget(cameraModeRef.current, 0);
       hoodBlend = phaseRef.current === 'playing' && isHoodCameraMode(cameraModeRef.current) ? 1 : 0;
-      _camCurrentPos
-        .copy(carState.pos)
-        .addScaledVector(startSample.tangent, -10.5)
-        .addScaledVector(startSample.right, katbergTrack?.reversed ? 5.0 : -5.0);
-      _camCurrentPos.y += 10.5;
-      _camCurrentLook.set(carState.pos.x, carState.pos.y + 1.2, carState.pos.z);
+      // Launch camera: hard snap to chase pose behind the car (never the old overhead preview).
+      const sinY = Math.sin(carState.yaw);
+      const cosY = Math.cos(carState.yaw);
+      _fwdDir.set(-sinY, 0, -cosY);
+      _camCurrentPos.set(
+        carState.pos.x - _fwdDir.x * 8.5,
+        carState.pos.y + 2.55,
+        carState.pos.z - _fwdDir.z * 8.5
+      );
+      _camCurrentLook.set(
+        carState.pos.x + _fwdDir.x * 12.0,
+        carState.pos.y + 1.1,
+        carState.pos.z + _fwdDir.z * 12.0
+      );
+      // Floor-clamp audit: keep the camera out of the terrain using samples within 3m.
+      // Deliberately NEVER clamps against the START gantry (posts are not occluders).
+      _camCurrentPos.y = Math.max(
+        _camCurrentPos.y,
+        track.getTerrainHeight(_camCurrentPos.x, _camCurrentPos.z, false).height + 0.6
+      );
       camera.position.copy(_camCurrentPos);
       camera.lookAt(_camCurrentLook);
 
@@ -1706,7 +1719,14 @@ export default function RallyViewport({
         const camLookDamp = THREE.MathUtils.lerp(12.0, 18.0, cameraViewBlend);
 
         _camCurrentPos.x = THREE.MathUtils.damp(_camCurrentPos.x, _camGoal.x, camPosDamp, dt);
-        _camCurrentPos.y = THREE.MathUtils.damp(_camCurrentPos.y, _camGoal.y, camPosDamp, dt);
+        // Chase-camera Y runs on its own soft low-pass (1 - exp(-8*dt)) anchored to the
+        // smooth physics root — never raw chassis suspension jitter, so gravel chatter
+        // never telegraphs into the camera's vertical axis.
+        _camCurrentPos.y = THREE.MathUtils.lerp(
+          _camCurrentPos.y,
+          _camGoal.y,
+          1 - Math.exp(-8 * dt)
+        );
         _camCurrentPos.z = THREE.MathUtils.damp(_camCurrentPos.z, _camGoal.z, camPosDamp, dt);
 
         _camCurrentLook.x = THREE.MathUtils.damp(_camCurrentLook.x, _camLookGoal.x, camLookDamp, dt);
@@ -1717,9 +1737,19 @@ export default function RallyViewport({
         const hoodEased = activePlayerRig ? easeCameraBlend(hoodBlend) : 0;
 
         const shakeAmp = carState.impactShake * 0.12;
-        const shakeX = shakeAmp * Math.sin(totalTime * 58.0);
-        const shakeY = shakeAmp * Math.cos(totalTime * 71.0) * 0.85;
-        const shakeZ = shakeAmp * Math.sin(totalTime * 47.0 + 1.3);
+        let shakeX = shakeAmp * Math.sin(totalTime * 58.0);
+        let shakeY = shakeAmp * Math.cos(totalTime * 71.0) * 0.85;
+        let shakeZ = shakeAmp * Math.sin(totalTime * 47.0 + 1.3);
+
+        // Gravel micro-shake: the physics-side arc-length sine driver (carState.gravelShake,
+        // capped ~1.2cm) rides on top of impact shake as low-amplitude camera vibration —
+        // gravel texture lives HERE (plus dust/audio), never in the car body's Y.
+        if (Math.abs(carState.gravelShake) > 0.0004) {
+          const gPhase = carState.distanceM * 6.1;
+          shakeX += carState.gravelShake * Math.sin(gPhase);
+          shakeY += carState.gravelShake * 0.75 * Math.sin(gPhase * 1.31 + 1.9);
+          shakeZ += carState.gravelShake * 0.55 * Math.sin(gPhase * 0.77 + 3.7);
+        }
         if (hoodEased >= 1 && activePlayerRig) {
           // The anchor is parented under bodyPivot and root, inheriting steering
           // orientation, suspension pitch/roll, and recovery transforms.
@@ -2158,6 +2188,14 @@ export default function RallyViewport({
         }
         if (!loggedStageSummary && customWorld) {
           loggedStageSummary = true;
+          const camOffset = _camCurrentPos.distanceTo(carState.pos);
+          console.info(
+            '[CustomStageVerify] ' +
+              JSON.stringify({
+                ...customWorld.verification,
+                camOffsetFromCar: Number(camOffset.toFixed(2)),
+              })
+          );
           console.info('[RaceBuilderVerification]', {
             ...customWorld.summary,
             drawCalls: renderer.info.render.calls,

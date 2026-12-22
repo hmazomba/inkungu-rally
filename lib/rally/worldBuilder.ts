@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { NatureMaterialSet, SharedCarMaterials, WorldTextures } from './materials';
+import type { NatureMaterialSet, SharedCarMaterials, WorldTextures } from './materials';
 import {
   fbm2D,
   getMossyStoneWeight,
@@ -14,7 +14,7 @@ import { DestructibleBarrierSystem } from './barriers';
 import { StaticObstacleGrid } from './obstacles';
 import { FORD, fordWeight } from './water';
 import { VisualGround } from './visualGround';
-import { AmatholeAtmosphereState } from './atmosphere';
+import type { AmatholeAtmosphereState } from './atmosphere';
 import { HOGSBACK_OSM_PEAKS } from './hogsbackOsmData';
 import {
   addStartFinishFlankProps,
@@ -23,8 +23,8 @@ import {
   createStartLightTree,
   populateRallySignage,
   RALLY_START_LINE_DIST_M,
-  StartLightsController,
 } from './rallySignage';
+import type { StartLightsController } from './rallySignage';
 
 export type SolidCollider =
   | { kind: 'circle'; x: number; z: number; radius: number }

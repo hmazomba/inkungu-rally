@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -28,15 +28,21 @@ const compile = spawnSync(
     '--esModuleInterop',
     '--skipLibCheck',
     '--strict',
+    '--resolveJsonModule',
   ],
   { cwd: root, encoding: 'utf8' }
 );
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);
+// The bundle's JSON import pushes the tsc common root to repo root, so emits land
+// under <outDir>/lib/rally; resolve modules from wherever tsc actually put them.
+const libRoot = existsSync(path.join(build, 'trackSpline.js'))
+  ? build
+  : path.join(build, 'lib', 'rally');
 
 const THREE = require('three');
-const { RallyTrack } = require(path.join(build, 'trackSpline.js'));
-const { CAR_SPECS } = require(path.join(build, 'types.js'));
-const { createInitialCarState, stepCarPhysics120Hz, FIXED_DT } = require(path.join(build, 'physics.js'));
+const { RallyTrack } = require(path.join(libRoot, 'trackSpline.js'));
+const { CAR_SPECS } = require(path.join(libRoot, 'types.js'));
+const { createInitialCarState, stepCarPhysics120Hz, FIXED_DT } = require(path.join(libRoot, 'physics.js'));
 const {
   REPLAY_SAMPLE_DT,
   REPLAY_STRIDE,
@@ -48,7 +54,7 @@ const {
   isValidReplay,
   resolveReplayShot,
   sampleReplayAt,
-} = require(path.join(build, 'replay.js'));
+} = require(path.join(libRoot, 'replay.js'));
 
 after(() => {
   rmSync(build, { recursive: true, force: true });

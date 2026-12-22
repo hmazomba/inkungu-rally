@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { PaceNote, StageZone, SurfaceType } from './types';
-import { FORD, fordWeight, LocalWater } from './water';
+import type { PaceNote, StageZone, SurfaceType } from './types';
+import type { LocalWater } from './water';
+import { FORD, fordWeight } from './water';
 import { HOGSBACK_STAGE_CONTROL_POINTS } from './hogsbackOsmData';
 
 export interface TrackSample {

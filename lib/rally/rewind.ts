@@ -20,6 +20,7 @@ export interface RewindFrame {
   isGrounded: boolean;
   chassisBounceY: number;
   chassisBounceVel: number;
+  gravelShake: number;
   yaw: number;
   yawRate: number;
   steerAngle: number;
@@ -70,6 +71,7 @@ export function createEmptyRewindFrame(): RewindFrame {
     isGrounded: true,
     chassisBounceY: 0,
     chassisBounceVel: 0,
+    gravelShake: 0,
     yaw: 0,
     yawRate: 0,
     steerAngle: 0,
@@ -201,6 +203,7 @@ export class RewindBuffer {
     slot.isGrounded = carState.isGrounded;
     slot.chassisBounceY = carState.chassisBounceY;
     slot.chassisBounceVel = carState.chassisBounceVel;
+    slot.gravelShake = carState.gravelShake;
     slot.yaw = carState.yaw;
     slot.yawRate = carState.yawRate;
     slot.steerAngle = carState.steerAngle;
@@ -276,6 +279,7 @@ export class RewindBuffer {
     out.isGrounded = pick.isGrounded;
     out.chassisBounceY = THREE.MathUtils.lerp(a.chassisBounceY, b.chassisBounceY, f);
     out.chassisBounceVel = THREE.MathUtils.lerp(a.chassisBounceVel, b.chassisBounceVel, f);
+    out.gravelShake = THREE.MathUtils.lerp(a.gravelShake, b.gravelShake, f);
     out.yaw = lerpAngle(a.yaw, b.yaw, f);
     out.yawRate = THREE.MathUtils.lerp(a.yawRate, b.yawRate, f);
     out.steerAngle = THREE.MathUtils.lerp(a.steerAngle, b.steerAngle, f);
@@ -336,6 +340,7 @@ export class RewindBuffer {
     carState.chassisBounceY = frame.chassisBounceY;
     carState.prevChassisBounceY = frame.chassisBounceY;
     carState.chassisBounceVel = frame.chassisBounceVel;
+    carState.gravelShake = frame.gravelShake;
     carState.yaw = frame.yaw;
     carState.prevYaw = frame.yaw;
     carState.yawRate = frame.yawRate;

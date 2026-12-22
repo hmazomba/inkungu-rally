@@ -1,10 +1,9 @@
-import {
-  autoNameBuiltStage,
+import type {
   BundleEdge as GraphEdge,
   BundleNode as GraphNode,
   GraphSurface,
-  HOGSBACK_WORLD_BUNDLE,
 } from '../hogsbackWorldBundle';
+import { autoNameBuiltStage, HOGSBACK_WORLD_BUNDLE } from '../hogsbackWorldBundle';
 
 const HOGSBACK_GRAPH_NODES = HOGSBACK_WORLD_BUNDLE.nodes;
 const HOGSBACK_GRAPH_EDGES = HOGSBACK_WORLD_BUNDLE.edges;

@@ -5,7 +5,8 @@ import {
   RallyTrack,
   STAGE_TOTAL_METERS,
 } from './trackSpline';
-import { CAR_SPECS, CarSpec, ControlInputs, PaceNote, StageZone, SurfaceType } from './types';
+import type { CarSpec, ControlInputs, PaceNote, StageZone, SurfaceType } from './types';
+import { CAR_SPECS } from './types';
 import type { StaticObstacleGrid } from './obstacles';
 import { FORD, fordWeight } from './water';
 import type { KatbergTrack } from './stages/katbergTimberRun';
@@ -15,10 +16,24 @@ export type AnyRallyTrack = RallyTrack | KatbergTrack | CustomStageTrack;
 
 export const FIXED_DT = 1 / 120;
 const GROUND_SNAP_HYSTERESIS = 0.04; // 0.04m ground-snap hysteresis
+// Max per-frame ground drop a grounded car follows while staying glued (crest drop-off).
+// ~0.5m at 120Hz covers road gradient transitions without ever "jumping" the car.
+const GROUND_FOLLOW_MAX_DROP_M = 0.5;
+// Hard cap on procedural gravel vertical chatter (visual chassis suspension travel).
+// Gravel texture belongs in camera shake/dust/audio — the car body itself must never
+// bounce more than this.
+const GRAVEL_CHATTER_CAP_M = 0.015;
+// Cap on the gravel camera/steering micro-shake driver (smaller band than the body).
+const GRAVEL_SHAKE_CAP_M = 0.012;
 const GRAVITY = 18.0;
 const ROAD_SURFACE_OFFSET = FORD.roadOffsetM;
 const KATBERG_ROAD_CROWN_M = 0.06;
 const SHOULDER_BLEND_WIDTH_M = 1.4;
+
+// Custom OSM builder stages crown their road ribbon +0.06m at the centerline
+// (stageAssetDresser road ribbon), unlike R345 (+0.112) and Katberg (+0.06 parabola).
+// Ground snap must match the ribbon or the car hovers ~6cm and never grounds.
+const CUSTOM_RIBBON_CROWN_M = 0.06;
 
 // Zero-GC scratch objects reused by sampleDrivableGroundY()
 const _groundNormScratch = new THREE.Vector3(0, 1, 0);
@@ -74,6 +89,7 @@ export function sampleDrivableGroundY(
   const u = Math.min(1, Math.abs(clampedLat) / Math.max(0.1, halfRoad));
 
   const isKatberg = 'stageId' in track;
+  const isCustomOsm = !isKatberg && 'suspensionStiffness' in track;
   const bankAngle = 'getBankAngleAt' in track ? track.getBankAngleAt(proj.sample.distance) : 0;
 
   let roadY: number;
@@ -81,6 +97,10 @@ export function sampleDrivableGroundY(
     // Matches katbergWorldBuilder.ts ribbon crown (0.06 center, 0.04 at u=0.45, 0.0 edges) + bankY
     const crown = KATBERG_ROAD_CROWN_M * (1 - u * u);
     roadY = proj.sample.position.y + crown + Math.sin(bankAngle) * clampedLat;
+  } else if (isCustomOsm) {
+    // Matches stageAssetDresser.ts custom road ribbon: flat +0.06 deck across the
+    // full road width (edge columns sit at +0.06, matching the centerline)
+    roadY = proj.sample.position.y + CUSTOM_RIBBON_CROWN_M;
   } else {
     // Matches worldBuilder.ts ribbon crown (0.112 center, lerp(0.06, 0.112, fordW) edges)
     const fw = fordWeight(proj.sample.distance);
@@ -120,6 +140,8 @@ export interface CarPhysicsState {
   chassisBounceY: number;
   prevChassisBounceY: number;
   chassisBounceVel: number;
+  /** Gravel camera/steering micro-shake driver (meters; rendered, never physics). */
+  gravelShake: number;
   yaw: number;
   prevYaw: number;
   yawRate: number;
@@ -243,6 +265,7 @@ export function createInitialCarState(track: AnyRallyTrack): CarPhysicsState {
     chassisBounceY: 0,
     prevChassisBounceY: 0,
     chassisBounceVel: 0,
+    gravelShake: 0,
     yaw: startYaw,
     prevYaw: startYaw,
     yawRate: 0,
@@ -525,8 +548,19 @@ export function stepCarPhysics120Hz(
     state.vel.z += state.terrainNormal.z * GRAVITY * 0.55 * offRoadBlend * clampedDt;
   }
 
-  // 0.04m ground-snap hysteresis & zero bounce velocity reversal on landing
-  if (state.isGrounded && state.pos.y - groundY <= GROUND_SNAP_HYSTERESIS) {
+  // Ground follow & landing. The grounded branch snaps pos.y to the sampled ground
+  // UNCONDITIONALLY while the snap gap stays small — the old `pos.y - groundY <= 0.04`
+  // guard made a grounded car go airborne on any 4cm+ dip (crest → downhill transition),
+  // and GRAVITY=18 compounded it into a 2m+ per-second drop the car never re-grounded
+  // from. True airborne only when the ground falls away faster than the car can follow.
+  const snapGap = state.pos.y - groundY;
+  if (state.isGrounded && snapGap <= GROUND_FOLLOW_MAX_DROP_M) {
+    // Glued follow: crest drop-offs within range stay on the surface. A visible chassis
+    // kick is fed only on genuine crest departures (>4cm) so normal micro-undulation
+    // never excites the suspension spring.
+    if (snapGap > GROUND_SNAP_HYSTERESIS) {
+      state.chassisBounceVel -= Math.min(0.12, (snapGap - GROUND_SNAP_HYSTERESIS) * 1.6);
+    }
     state.pos.y = groundY;
     state.verticalVelocity = 0;
     state.isGrounded = true;
@@ -545,18 +579,48 @@ export function stepCarPhysics120Hz(
     }
   }
 
-  // Critically damped visual chassis suspension (higher roughness off-road over grass/dirt)
+  // Critically damped visual chassis suspension (damping ratio 1.0: c = 2*sqrt(k)).
+  // Surface texture is a SUM OF LOW-frequency sines (~0.05-0.25 Hz) driven by arc length
+  // only — never world x/z, which snaps when the nearest sample index jumps and reads as
+  // per-frame buzz. Amplitude is capped at <=1.5cm: gravel texture lives in camera
+  // micro-shake, dust and audio, NOT in whole-body vertical chatter. Events (crests,
+  // landings, solid impacts) may still kick the spring; the clamp absorbs them.
   const springK = 'suspensionStiffness' in track ? track.suspensionStiffness : CHASSIS_SPRING_K;
   const springDamping = 2 * Math.sqrt(springK);
   const speedRatio = THREE.MathUtils.clamp(state.speedMs / 24, 0, 1);
+  // visualRoughness spans two scales (R345/Katberg 0.004-0.022, custom builder 0.1-0.5);
+  // map both onto a subtle amplitude capped at GRAVEL_CHATTER_CAP_M (1.5cm).
+  const roughScale = THREE.MathUtils.clamp(surf.visualRoughness * 2.5, 0, 1);
+  const roughAmp =
+    GRAVEL_CHATTER_CAP_M * roughScale * THREE.MathUtils.lerp(0.25, 1, speedRatio);
   const surfaceRoughTarget = state.isGrounded
-    ? Math.sin(state.distanceM * 0.75 + state.pos.x * 0.9) * surf.visualRoughness * speedRatio
+    ? roughAmp *
+      (0.5 * Math.sin(state.distanceM * 0.23) +
+        0.32 * Math.sin(state.distanceM * 0.61 + 1.7) +
+        0.18 * Math.sin(state.distanceM * 1.13 + 4.1))
     : 0;
   const chassisAccel =
     (surfaceRoughTarget - state.chassisBounceY) * springK -
     state.chassisBounceVel * springDamping;
   state.chassisBounceVel += chassisAccel * clampedDt;
-  state.chassisBounceY = THREE.MathUtils.clamp(state.chassisBounceY + state.chassisBounceVel * clampedDt, -0.09, 0.04);
+  state.chassisBounceY = THREE.MathUtils.clamp(
+    state.chassisBounceY + state.chassisBounceVel * clampedDt,
+    -GRAVEL_CHATTER_CAP_M,
+    GRAVEL_CHATTER_CAP_M * 0.7
+  );
+
+  // Gravel camera/steering micro-shake driver (rendered by the chase camera, never the
+  // physics root): a second sum of higher-frequency arc-length sines in the 0.3-2.5cm
+  // band. Zero when grounded-or-not transitions or at rest, so it settles to silence.
+  const gravelShakeTarget = state.isGrounded
+    ? GRAVEL_SHAKE_CAP_M *
+      roughScale *
+      speedRatio *
+      (0.5 * Math.sin(state.distanceM * 2.9 + 0.7) +
+        0.3 * Math.sin(state.distanceM * 5.3 + 2.3) +
+        0.2 * Math.sin(state.distanceM * 8.1 + 5.1))
+    : 0;
+  state.gravelShake = THREE.MathUtils.damp(state.gravelShake, gravelShakeTarget, 14, clampedDt);
 
   // Wheel rotation & critically damped attitude springs aligned with road/terrain slope
   state.wheelSpin += (vFwd / Math.max(0.22, wheelRadius)) * clampedDt;

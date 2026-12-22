@@ -82,7 +82,7 @@ export default function GameShell() {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [customStages, setCustomStages] = useState<CustomStageRecipe[]>([]);
   const [activeCustomRecipe, setActiveCustomRecipe] = useState<CustomStageRecipe | null>(null);
-  const [cameraMode, setCameraMode] = useState<CameraMode>('auto');
+  const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
   const [selectedVehicle, setSelectedVehicle] = useState<VehicleId>('brz');
   const [vehicleLoading, setVehicleLoading] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -650,6 +650,7 @@ export default function GameShell() {
           onLaunchRecipe={(recipe) => {
             setActiveCustomRecipe(recipe);
             setSelectedStage('custom-osm-stage');
+            setCameraMode('chase');
             setBuilderOpen(false);
             setFinishStats(null);
             setResetToken((n) => n + 1);

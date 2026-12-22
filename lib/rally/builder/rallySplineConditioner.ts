@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { GraphSurface, queryBiomeAt } from '../hogsbackWorldBundle';
-import { PaceNote } from '../types';
-import { RallyRouteResult, RoutedSpurStub } from './rallyPathRouter';
+import type { GraphSurface } from '../hogsbackWorldBundle';
+import { queryBiomeAt } from '../hogsbackWorldBundle';
+import type { PaceNote } from '../types';
+import type { RallyRouteResult, RoutedSpurStub } from './rallyPathRouter';
 
 export interface ConditionedSample {
   distanceM: number;
@@ -394,9 +395,9 @@ export function conditionRallySpline(
     const tx = tdx / tLen;
     const ty = tdy / tLen;
     const tz = tdz / tLen;
-    const hLen = Math.max(1e-4, Math.hypot(tx, tz));
-    const rx = -tz / hLen;
-    const rz = tx / hLen;
+    const hLen = Math.hypot(tx, tz);
+    const rx = hLen < 1e-4 ? 1 : -tz / hLen;
+    const rz = hLen < 1e-4 ? 0 : tx / hLen;
 
     // Signed curvature over +/-3 samples for smooth corner detection
     const aIdx = Math.max(0, i - 3);

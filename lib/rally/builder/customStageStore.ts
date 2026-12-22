@@ -1,4 +1,4 @@
-import { RouteAnchorPin, RouteProfile } from './rallyPathRouter';
+import type { RouteAnchorPin, RouteProfile } from './rallyPathRouter';
 
 export type StageStylePreset = 'golden_clay' | 'dawn_mist' | 'heavy_inkungu' | 'dry_hardpack';
 export type AssetDensity = 'minimal' | 'club' | 'wrc';

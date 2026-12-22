@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { PaceNote, StageId, StageZone, SurfaceType } from '../types';
-import { fbm2D, TrackSample } from '../trackSpline';
+import type { PaceNote, StageId, StageZone, SurfaceType } from '../types';
+import type { TrackSample } from '../trackSpline';
+import { fbm2D } from '../trackSpline';
 import type { LocalWater } from '../water';
 
 export type KatbergSurfaceKey = 'gravel' | 'rocky_gravel' | 'clay' | 'wet_mud';

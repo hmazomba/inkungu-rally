@@ -1,14 +1,12 @@
 import * as THREE from 'three';
-import {
-  BiomeKind,
-  GraphSurface,
-  queryBiomeAt,
-} from '../hogsbackWorldBundle';
+import type { BiomeKind, GraphSurface } from '../hogsbackWorldBundle';
+import { queryBiomeAt } from '../hogsbackWorldBundle';
 import type { TrackSample } from '../trackSpline';
 import type { PaceNote, StageId } from '../types';
 import type { KatbergBlendedSurface, KatbergSectorSpec, BlindCrestSpec } from '../stages/katbergTimberRun';
 import type { ConditionedStageSpline, ConditionedSample } from './rallySplineConditioner';
-import { CustomStageRecipe, STYLE_PRESETS } from './customStageStore';
+import type { CustomStageRecipe } from './customStageStore';
+import { STYLE_PRESETS } from './customStageStore';
 import { computeRallyRoute } from './rallyPathRouter';
 import { conditionRallySpline } from './rallySplineConditioner';
 
@@ -22,7 +20,8 @@ function surfaceToBlended(surface: GraphSurface, roadRoughMin: number): KatbergB
       return {
         lateralGrip: 1.18,
         rollingDrag: 0.008,
-        visualRoughness: Math.max(roadRoughMin, 0.72),
+        // Small suspension-visual amplitude (physics chassis spring reads this; ~5mm heave band)
+        visualRoughness: 0.1,
         roughnessMapValue: 0.72,
         bumpScale: 0.025,
         activeKey: 'gravel',
@@ -34,7 +33,7 @@ function surfaceToBlended(surface: GraphSurface, roadRoughMin: number): KatbergB
       return {
         lateralGrip: 0.96,
         rollingDrag: 0.015,
-        visualRoughness: Math.max(roadRoughMin, 0.88),
+        visualRoughness: 0.42,
         roughnessMapValue: 0.88,
         bumpScale: 0.06,
         activeKey: 'gravel',
@@ -58,7 +57,7 @@ function surfaceToBlended(surface: GraphSurface, roadRoughMin: number): KatbergB
       return {
         lateralGrip: 0.88,
         rollingDrag: 0.021,
-        visualRoughness: Math.max(roadRoughMin, 0.94),
+        visualRoughness: 0.5,
         roughnessMapValue: 0.94,
         bumpScale: 0.08,
         activeKey: 'clay',
@@ -83,7 +82,9 @@ export class CustomStageTrack {
   readonly totalDistanceM: number;
   readonly totalWorldLength: number;
   readonly splitDistancesM: readonly number[];
-  readonly suspensionStiffness = 1.0;
+  // Must match the physics chassis spring scale (CHASSIS_SPRING_K = 180); a value of
+  // 1.0 made the visual suspension so soft it pinned against its travel clamps.
+  readonly suspensionStiffness = 180.0;
   readonly includeBuildingsOrHouses = false as const;
 
   readonly curve: THREE.CatmullRomCurve3;
@@ -254,7 +255,7 @@ export class CustomStageTrack {
       return {
         lateralGrip: 1.08,
         rollingDrag: 0.01,
-        visualRoughness: Math.max(this.roadRoughMin, 0.78),
+        visualRoughness: 0.14,
         roughnessMapValue: 0.78,
         bumpScale: 0.03,
         activeKey: 'gravel',
@@ -403,16 +404,25 @@ export class CustomStageTrack {
     const halfW = s.halfWidth;
     const roadDist = nearest.dist;
 
-    // Gentle rolling Amathole hillside undulation strictly outside the shoulder
+    // Gentle rolling Amathole hillside undulation strictly outside the shoulder.
+    // Long-wavelength dominant; the 0.041 ripples read as terrain noise up close,
+    // so they are attenuated hard (was 1.15 full-weight — the "polygonal weirdness").
     const noise =
-      Math.sin(x * 0.017 + 0.4) * Math.cos(z * 0.015 - 0.3) * 4.2 +
-      Math.sin((x + z) * 0.041) * 1.15 +
-      Math.cos((x - z) * 0.008) * 11.5;
+      Math.sin(x * 0.017 + 0.4) * Math.cos(z * 0.015 - 0.3) * 3.4 +
+      Math.sin((x + z) * 0.041) * 0.32 +
+      Math.cos((x - z) * 0.008) * 9.5;
 
-    // Cross-slope mountain tilt (rise on +right side slightly, fall into valley on -right)
-    const crossSlope = THREE.MathUtils.clamp((nearest.lat - halfW * Math.sign(nearest.lat)) * 0.14, -22, 24);
-    const blend = THREE.MathUtils.smoothstep(roadDist, halfW + 0.6, halfW + 18.0);
-    let h = s.y + blend * (crossSlope + noise * 0.65);
+    // Cross-slope mountain tilt (rise on +right side slightly, fall into valley on -right).
+    // Softened from 0.14: a 0.085 gradient stays mountainous but stops reading as a
+    // cliff lip right at the shoulder. Cubic knee keeps the first metres off the
+    // road feather-soft, then it linearizes into the hillside.
+    const latOff = Math.max(0, Math.abs(nearest.lat) - halfW);
+    const slopeMag = Math.min(1, latOff / 26);
+    const crossSlopeRaw = latOff * (0.02 + 0.065 * slopeMag * slopeMag * (3 - 2 * slopeMag));
+    const crossSlope =
+      Math.sign(nearest.lat) * THREE.MathUtils.clamp(crossSlopeRaw, 0, 22);
+    const blend = THREE.MathUtils.smoothstep(roadDist, halfW + 0.1, halfW + 0.75);
+    let h = s.y + blend * (crossSlope + noise * 0.65 * THREE.MathUtils.smoothstep(roadDist, halfW + 1.5, halfW + 14));
 
     if (includeRoadTrench) {
       // Skip riverbed trench under bridge decks so elevated bridges never dip
