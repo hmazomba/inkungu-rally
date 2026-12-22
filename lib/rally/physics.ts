@@ -7,18 +7,109 @@ import {
 } from './trackSpline';
 import { CAR_SPECS, CarSpec, ControlInputs, PaceNote, StageZone, SurfaceType } from './types';
 import type { StaticObstacleGrid } from './obstacles';
-import { FORD } from './water';
+import { FORD, fordWeight } from './water';
+import type { KatbergTrack } from './stages/katbergTimberRun';
+import type { CustomStageTrack } from './builder/customStageTrack';
+
+export type AnyRallyTrack = RallyTrack | KatbergTrack | CustomStageTrack;
 
 export const FIXED_DT = 1 / 120;
 const GROUND_SNAP_HYSTERESIS = 0.04; // 0.04m ground-snap hysteresis
 const GRAVITY = 18.0;
 const ROAD_SURFACE_OFFSET = FORD.roadOffsetM;
+const KATBERG_ROAD_CROWN_M = 0.06;
+const SHOULDER_BLEND_WIDTH_M = 1.4;
+
+// Zero-GC scratch objects reused by sampleDrivableGroundY()
+const _groundNormScratch = new THREE.Vector3(0, 1, 0);
+const _roadNormScratch = new THREE.Vector3(0, 1, 0);
 
 // Critically damped suspension constants: damping = 2 * sqrt(stiffness)
 const CHASSIS_SPRING_K = 180;
 const CHASSIS_SPRING_DAMPING = 2 * Math.sqrt(CHASSIS_SPRING_K);
 const ATTITUDE_SPRING_K = 90;
 const ATTITUDE_SPRING_DAMPING = 2 * Math.sqrt(ATTITUDE_SPRING_K);
+
+/**
+ * Matches the rendered road ribbon half-width exactly on both R345 Classic and Katberg
+ * (fixing the 3.6m visual vs 5.2m spline-width mismatch in Into Tyhume Drift).
+ */
+export function getVisualRoadHalfWidth(
+  track: AnyRallyTrack,
+  distanceM: number,
+  sampleWidth: number
+): number {
+  if ('stageId' in track) {
+    return sampleWidth * 0.5;
+  }
+  const fw = fordWeight(distanceM);
+  return fw > 0.01 ? THREE.MathUtils.lerp(3.6, sampleWidth * 0.5, fw) : 3.6;
+}
+
+/**
+ * Continuous, skirt-free, trench-free drivable ground height across road crown, banked
+ * sections, shoulder transition, and off-road hillside terrain. Shared by both physics
+ * and 4-wheel visual grounding so the car never drops into recessed trenches or hops
+ * across road ↔ grass boundaries.
+ */
+export function sampleDrivableGroundY(
+  track: AnyRallyTrack,
+  x: number,
+  z: number,
+  hintIdx = 0,
+  outNormal?: THREE.Vector3
+): {
+  height: number;
+  halfRoad: number;
+  absLat: number;
+  lateral: number;
+  offRoadBlend: number;
+  bankAngle: number;
+  proj: ReturnType<AnyRallyTrack['projectXZ']>;
+} {
+  const proj = track.projectXZ(x, z, hintIdx);
+  const halfRoad = getVisualRoadHalfWidth(track, proj.sample.distance, proj.sample.width);
+  const absLat = Math.abs(proj.lateral);
+  const clampedLat = THREE.MathUtils.clamp(proj.lateral, -halfRoad, halfRoad);
+  const u = Math.min(1, Math.abs(clampedLat) / Math.max(0.1, halfRoad));
+
+  const isKatberg = 'stageId' in track;
+  const bankAngle = 'getBankAngleAt' in track ? track.getBankAngleAt(proj.sample.distance) : 0;
+
+  let roadY: number;
+  if (isKatberg) {
+    // Matches katbergWorldBuilder.ts ribbon crown (0.06 center, 0.04 at u=0.45, 0.0 edges) + bankY
+    const crown = KATBERG_ROAD_CROWN_M * (1 - u * u);
+    roadY = proj.sample.position.y + crown + Math.sin(bankAngle) * clampedLat;
+  } else {
+    // Matches worldBuilder.ts ribbon crown (0.112 center, lerp(0.06, 0.112, fordW) edges)
+    const fw = fordWeight(proj.sample.distance);
+    const edgeOff = THREE.MathUtils.lerp(0.06, FORD.roadOffsetM, fw);
+    roadY = proj.sample.position.y + THREE.MathUtils.lerp(FORD.roadOffsetM, edgeOff, u);
+  }
+
+  const offRoadBlend = THREE.MathUtils.smoothstep(absLat, halfRoad, halfRoad + SHOULDER_BLEND_WIDTH_M);
+
+  const normTarget = outNormal ?? _groundNormScratch;
+  _roadNormScratch.set(
+    -proj.sample.tangent.x * proj.sample.tangent.y - proj.sample.right.x * Math.sin(bankAngle),
+    Math.cos(bankAngle),
+    -proj.sample.tangent.z * proj.sample.tangent.y - proj.sample.right.z * Math.sin(bankAngle)
+  ).normalize();
+
+  let height = roadY;
+  if (offRoadBlend > 0.001) {
+    const terrainY = track.getTerrainSurface(x, z, normTarget, proj.index);
+    height = THREE.MathUtils.lerp(roadY, terrainY, offRoadBlend);
+    if (outNormal) {
+      outNormal.lerp(_roadNormScratch, 1 - offRoadBlend).normalize();
+    }
+  } else if (outNormal) {
+    outNormal.copy(_roadNormScratch);
+  }
+
+  return { height, halfRoad, absLat, lateral: proj.lateral, offRoadBlend, bankAngle, proj };
+}
 
 export interface CarPhysicsState {
   pos: THREE.Vector3;
@@ -138,10 +229,10 @@ function sampleBlendedSurface(distanceM: number, waterWeight: number): BlendedSu
   return { lateralGrip: grip, rollingDrag: drag, visualRoughness: rough };
 }
 
-export function createInitialCarState(track: RallyTrack): CarPhysicsState {
+export function createInitialCarState(track: AnyRallyTrack): CarPhysicsState {
   const start = track.getSampleAtDistance(12);
   const startPos = start.position.clone();
-  startPos.y += ROAD_SURFACE_OFFSET;
+  startPos.y = sampleDrivableGroundY(track, startPos.x, startPos.z, 2).height;
   const startYaw = Math.atan2(-start.tangent.x, -start.tangent.z);
   return {
     pos: startPos,
@@ -185,10 +276,10 @@ export function createInitialCarState(track: RallyTrack): CarPhysicsState {
   };
 }
 
-export function createInitialRivalState(track: RallyTrack): RivalState {
+export function createInitialRivalState(track: AnyRallyTrack): RivalState {
   const start = track.getSampleAtDistance(28);
   const pos = start.position.clone().addScaledVector(start.right, 1.8);
-  pos.y += ROAD_SURFACE_OFFSET;
+  pos.y = sampleDrivableGroundY(track, pos.x, pos.z, 4).height;
   const yaw = Math.atan2(-start.tangent.x, -start.tangent.z);
   return {
     pos,
@@ -213,7 +304,7 @@ export function createInitialRivalState(track: RallyTrack): RivalState {
 export function stepCarPhysics120Hz(
   state: CarPhysicsState,
   inputs: ControlInputs,
-  track: RallyTrack,
+  track: AnyRallyTrack,
   dt: number,
   spec: CarSpec = CAR_SPECS.brz,
   wheelRadius = 0.31,
@@ -250,9 +341,16 @@ export function stepCarPhysics120Hz(
   const water = track.getLocalWater(state.pos.x, state.pos.z);
   const waterWeight = water.coverage * THREE.MathUtils.clamp(water.depth / FORD.waterDepthM, 0, 1);
   if (state.zone === 'drift') state.surface = waterWeight > 0.03 ? 'water_drift' : 'dry_clay';
-  const roadSurf = sampleBlendedSurface(state.distanceM, waterWeight);
-  const preHalfRoad = proj.sample.width * 0.5;
-  const preOffRoadBlend = THREE.MathUtils.smoothstep(Math.abs(proj.lateral), preHalfRoad, preHalfRoad + 1.4);
+  const katbergSurface = 'getBlendedSurfaceAt' in track ? track.getBlendedSurfaceAt(state.distanceM) : null;
+  const roadSurf = katbergSurface
+    ? {
+        lateralGrip: katbergSurface.lateralGrip,
+        rollingDrag: katbergSurface.rollingDrag,
+        visualRoughness: katbergSurface.visualRoughness,
+      }
+    : sampleBlendedSurface(state.distanceM, waterWeight);
+  const preHalfRoad = getVisualRoadHalfWidth(track, state.distanceM, proj.sample.width);
+  const preOffRoadBlend = THREE.MathUtils.smoothstep(Math.abs(proj.lateral), preHalfRoad, preHalfRoad + SHOULDER_BLEND_WIDTH_M);
   const surf: BlendedSurfaceProps = {
     lateralGrip: THREE.MathUtils.lerp(roadSurf.lateralGrip, 0.80, preOffRoadBlend),
     rollingDrag: THREE.MathUtils.lerp(roadSurf.rollingDrag, 2.4, preOffRoadBlend),
@@ -389,9 +487,10 @@ export function stepCarPhysics120Hz(
   state.pos.z += state.vel.z * clampedDt;
 
   // Continuous CatmullRomCurve3 + off-road terrain sampling (zero lateral boundary clamp)
-  const postProj = track.projectXZ(state.pos.x, state.pos.z, state.trackHintIdx);
-  const halfRoad = postProj.sample.width * 0.5;
-  const absLat = Math.abs(postProj.lateral);
+  const postSample = sampleDrivableGroundY(track, state.pos.x, state.pos.z, state.trackHintIdx, state.terrainNormal);
+  const postProj = postSample.proj;
+  const halfRoad = postSample.halfRoad;
+  const absLat = postSample.absLat;
 
   state.offTrackWarning = absLat > halfRoad + 1.2;
   state.isOffRoad = state.offTrackWarning;
@@ -412,25 +511,18 @@ export function stepCarPhysics120Hz(
     state.chassisBounceVel -= Math.min(0.38, impact * 0.025);
   }
 
-  // Continuous groundY & terrain normal: road spline inside roadHalfWidth, getTerrainSurface() off-road
-  const curveGroundY = postProj.sample.position.y + ROAD_SURFACE_OFFSET;
-  const offRoadBlend = THREE.MathUtils.smoothstep(absLat, halfRoad, halfRoad + 1.4);
+  // Re-sample smoothly if solid collision nudged car laterally
+  const groundSample =
+    impact > 0
+      ? sampleDrivableGroundY(track, state.pos.x, state.pos.z, state.trackHintIdx, state.terrainNormal)
+      : postSample;
+  const offRoadBlend = groundSample.offRoadBlend;
+  const groundY = groundSample.height;
 
-  let groundY = curveGroundY;
-  if (offRoadBlend > 0.001) {
-    const terrainY = track.getTerrainSurface(state.pos.x, state.pos.z, state.terrainNormal, state.trackHintIdx) + 0.08;
-    groundY = THREE.MathUtils.lerp(groundY, terrainY, offRoadBlend);
-    if (state.isGrounded) {
-      // Slope gravity pull downhill when driving off-road on embankments/valleys
-      state.vel.x += state.terrainNormal.x * GRAVITY * 0.55 * offRoadBlend * clampedDt;
-      state.vel.z += state.terrainNormal.z * GRAVITY * 0.55 * offRoadBlend * clampedDt;
-    }
-  } else {
-    state.terrainNormal.set(
-      -postProj.sample.tangent.x * postProj.sample.tangent.y,
-      1,
-      -postProj.sample.tangent.z * postProj.sample.tangent.y
-    ).normalize();
+  if (offRoadBlend > 0.001 && state.isGrounded) {
+    // Slope gravity pull downhill when driving off-road on embankments/valleys
+    state.vel.x += state.terrainNormal.x * GRAVITY * 0.55 * offRoadBlend * clampedDt;
+    state.vel.z += state.terrainNormal.z * GRAVITY * 0.55 * offRoadBlend * clampedDt;
   }
 
   // 0.04m ground-snap hysteresis & zero bounce velocity reversal on landing
@@ -454,13 +546,15 @@ export function stepCarPhysics120Hz(
   }
 
   // Critically damped visual chassis suspension (higher roughness off-road over grass/dirt)
+  const springK = 'suspensionStiffness' in track ? track.suspensionStiffness : CHASSIS_SPRING_K;
+  const springDamping = 2 * Math.sqrt(springK);
   const speedRatio = THREE.MathUtils.clamp(state.speedMs / 24, 0, 1);
   const surfaceRoughTarget = state.isGrounded
     ? Math.sin(state.distanceM * 0.75 + state.pos.x * 0.9) * surf.visualRoughness * speedRatio
     : 0;
   const chassisAccel =
-    (surfaceRoughTarget - state.chassisBounceY) * CHASSIS_SPRING_K -
-    state.chassisBounceVel * CHASSIS_SPRING_DAMPING;
+    (surfaceRoughTarget - state.chassisBounceY) * springK -
+    state.chassisBounceVel * springDamping;
   state.chassisBounceVel += chassisAccel * clampedDt;
   state.chassisBounceY = THREE.MathUtils.clamp(state.chassisBounceY + state.chassisBounceVel * clampedDt, -0.09, 0.04);
 
@@ -482,7 +576,7 @@ export function stepCarPhysics120Hz(
   );
 
   const basePitch = THREE.MathUtils.lerp(roadSlopePitch, terrainSlopePitch, offRoadBlend);
-  const baseRoll = THREE.MathUtils.lerp(0, terrainSlopeRoll, offRoadBlend);
+  const baseRoll = terrainSlopeRoll;
 
   const targetPitch = basePitch + THREE.MathUtils.clamp(-longAccel * 0.0024, -0.055, 0.055);
   const targetRoll = baseRoll + THREE.MathUtils.clamp(state.yawRate * vFwd * 0.0022, -0.085, 0.085);
@@ -521,7 +615,7 @@ export function stepCarPhysics120Hz(
 export function stepRivalAI(
   rival: RivalState,
   _playerDistanceM: number,
-  track: RallyTrack,
+  track: AnyRallyTrack,
   dt: number
 ): void {
   const clampedDt = Math.min(dt, 1 / 30);
@@ -534,8 +628,9 @@ export function stepRivalAI(
   rival.prevPitch = rival.pitch;
   rival.prevRoll = rival.roll;
 
+  const totalDistM = 'totalDistanceM' in track ? track.totalDistanceM : STAGE_TOTAL_METERS;
   // Plan ahead for corners; speed changes are bounded so Slate does not rubber-band.
-  const stageScale = STAGE_TOTAL_METERS / Math.max(1, track.totalWorldLength);
+  const stageScale = totalDistM / Math.max(1, track.totalWorldLength);
   const lookAhead = Math.max(25, rival.speedMs * 2.2 * stageScale);
   let maxCurvature = 0;
   for (let i = 0; i <= 4; i++) {
@@ -547,14 +642,14 @@ export function stepRivalAI(
   const targetSpeed = Math.min(28 - localWater.coverage * 3, Math.max(9, cornerSpeed));
   const acceleration = targetSpeed < rival.speedMs ? 11 : 5;
   rival.speedMs = THREE.MathUtils.clamp(targetSpeed, rival.speedMs - acceleration * clampedDt, rival.speedMs + acceleration * clampedDt);
-  if (rival.distanceM >= STAGE_TOTAL_METERS) rival.speedMs = 0;
+  if (rival.distanceM >= totalDistM) rival.speedMs = 0;
   const speedMs = rival.speedMs;
-  rival.distanceM = Math.min(STAGE_TOTAL_METERS, rival.distanceM + speedMs * stageScale * clampedDt);
-  const tCont = THREE.MathUtils.clamp(rival.distanceM / STAGE_TOTAL_METERS, 0, 1);
+  rival.distanceM = Math.min(totalDistM, rival.distanceM + speedMs * stageScale * clampedDt);
+  const tCont = THREE.MathUtils.clamp(rival.distanceM / totalDistM, 0, 1);
   const curvePos = track.curve.getPointAt(tCont);
   const curveTan = track.curve.getTangentAt(tCont).normalize();
   const profile = track.getSampleAtDistance(rival.distanceM);
-  if (Math.abs(rival.distanceM - FORD.distanceM) < FORD.flatHalfLengthM + FORD.rampLengthM) {
+  if (!('stageId' in track) && Math.abs(rival.distanceM - FORD.distanceM) < FORD.flatHalfLengthM + FORD.rampLengthM) {
     curvePos.y = profile.position.y;
     curveTan.copy(profile.tangent);
   }
@@ -564,7 +659,7 @@ export function stepRivalAI(
   rival.lateralOffset = THREE.MathUtils.damp(rival.lateralOffset, desiredLat, 3, clampedDt);
 
   rival.pos.copy(curvePos).addScaledVector(curveRight, rival.lateralOffset);
-  rival.pos.y += ROAD_SURFACE_OFFSET;
+  rival.pos.y = sampleDrivableGroundY(track, rival.pos.x, rival.pos.z, Math.floor(rival.distanceM / 4)).height || rival.pos.y + ROAD_SURFACE_OFFSET;
   const desiredYaw = Math.atan2(-curveTan.x, -curveTan.z);
 
   let diff = desiredYaw - rival.yaw;
@@ -579,11 +674,11 @@ export function stepRivalAI(
   rival.roll = THREE.MathUtils.damp(rival.roll, -diff * 0.18, 8, clampedDt);
 }
 
-export function getActivePaceNote(distanceM: number): PaceNote {
-  let active = PACE_NOTES[0];
-  for (let i = 0; i < PACE_NOTES.length; i++) {
-    if (distanceM >= PACE_NOTES[i].triggerDist) {
-      active = PACE_NOTES[i];
+export function getActivePaceNote(distanceM: number, notes: readonly PaceNote[] = PACE_NOTES): PaceNote {
+  let active = notes[0];
+  for (let i = 0; i < notes.length; i++) {
+    if (distanceM >= notes[i].triggerDist) {
+      active = notes[i];
     }
   }
   return active;

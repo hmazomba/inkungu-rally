@@ -599,51 +599,86 @@ export class RallyTrack {
       }
     }
 
-    const s = this.samples[bestIdx];
-    const dx = x - s.position.x;
-    const dz = z - s.position.z;
-    const lateral = dx * s.right.x + dz * s.right.z;
+    // Continuous projection onto adjacent spline segments [bestIdx-1, bestIdx] and [bestIdx, bestIdx+1]
+    // (eliminates discrete 7.2m sample-seam staircase jumps of 37-80cm along shoulders & slopes).
+    const projectSeg = (iA: number, iB: number) => {
+      const a = this.samples[iA].position;
+      const b = this.samples[iB].position;
+      const abx = b.x - a.x;
+      const abz = b.z - a.z;
+      const lenSq = abx * abx + abz * abz || 1;
+      const u = THREE.MathUtils.clamp(((x - a.x) * abx + (z - a.z) * abz) / lenSq, 0, 1);
+      const px = a.x + abx * u;
+      const pz = a.z + abz * u;
+      const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+      return { iA, iB, u, d2 };
+    };
+
+    const segPrev = bestIdx > 0 ? projectSeg(bestIdx - 1, bestIdx) : null;
+    const segNext = bestIdx < SAMPLE_COUNT ? projectSeg(bestIdx, bestIdx + 1) : null;
+    const chosen =
+      segPrev && segNext
+        ? segPrev.d2 <= segNext.d2
+          ? segPrev
+          : segNext
+        : segPrev || segNext || { iA: bestIdx, iB: bestIdx, u: 0, d2: bestDistSq };
+
+    const sA = this.samples[chosen.iA];
+    const sB = this.samples[chosen.iB];
+    const u = chosen.u;
+    const interpX = THREE.MathUtils.lerp(sA.position.x, sB.position.x, u);
+    const interpY = THREE.MathUtils.lerp(sA.position.y, sB.position.y, u);
+    const interpZ = THREE.MathUtils.lerp(sA.position.z, sB.position.z, u);
+    const interpDist = THREE.MathUtils.lerp(sA.distance, sB.distance, u);
+    const interpWidth = THREE.MathUtils.lerp(sA.width, sB.width, u);
+
+    let rX = THREE.MathUtils.lerp(sA.right.x, sB.right.x, u);
+    let rZ = THREE.MathUtils.lerp(sA.right.z, sB.right.z, u);
+    const rLen = Math.hypot(rX, rZ) || 1;
+    rX /= rLen;
+    rZ /= rLen;
+
+    const s = u < 0.5 ? sA : sB;
+    const dx = x - interpX;
+    const dz = z - interpZ;
+    const lateral = dx * rX + dz * rZ;
     const absLat = Math.abs(lateral);
-    const halfW = s.width * 0.5;
+    const halfW = interpWidth * 0.5;
 
     const ridgeNoise =
       Math.sin(x * 0.032) * Math.cos(z * 0.028) * 3.8 +
       Math.sin(x * 0.075 + z * 0.06) * 1.2;
 
-    let height = s.position.y;
-    const visualHalfW =
-      fordWeight(s.distance) > 0.01
-        ? THREE.MathUtils.lerp(3.6, halfW, fordWeight(s.distance))
-        : 3.6;
+    let height = interpY;
+    const fw = fordWeight(interpDist);
+    const visualHalfW = fw > 0.01 ? THREE.MathUtils.lerp(3.6, halfW, fw) : 3.6;
     const trenchWidth = visualHalfW + 1.15;
     const alongStart =
-      bestIdx === 0
-        ? (x - s.position.x) * s.tangent.x + (z - s.position.z) * s.tangent.z
+      chosen.iA === 0 && u < 0.001
+        ? (x - sA.position.x) * sA.tangent.x + (z - sA.position.z) * sA.tangent.z
         : 0;
-    const inRoadTrench = includeRoadTrench && absLat <= trenchWidth && (bestIdx > 0 || alongStart >= -28);
+    const inRoadTrench = includeRoadTrench && absLat <= trenchWidth && (chosen.iA > 0 || u >= 0.001 || alongStart >= -28);
 
     if (inRoadTrench) {
       // Deep enough below road ribbon (+0.08..0.11m) that coarse terrain triangles never poke through
-      height = s.position.y - 0.95;
+      height = interpY - 0.95;
     } else {
       const refEdge = includeRoadTrench ? trenchWidth : visualHalfW;
       const outside =
-        bestIdx === 0 && alongStart < -28
+        chosen.iA === 0 && u < 0.001 && alongStart < -28
           ? Math.max(absLat - refEdge, -28 - alongStart)
           : Math.max(0, absLat - refEdge);
       const blend = THREE.MathUtils.smoothstep(outside, 0, 14);
       const sideBlend = THREE.MathUtils.smoothstep(lateral, -6, 6);
       const shoulderDrop = includeRoadTrench ? 1 : THREE.MathUtils.smoothstep(outside, 0, 3.6);
-      const baseY = s.position.y - 0.06 * shoulderDrop;
+      const baseY = interpY - 0.06 * shoulderDrop;
       const gullyNoise = fbm2D(x * 0.014, z * 0.014, 3);
       const gullyCrease = 1 - THREE.MathUtils.smoothstep(Math.abs(gullyNoise - 0.5), 0.02, 0.14);
 
-      if (s.zone === 'drift') {
+      const evalDriftH = () => {
         const upH = Math.min(18, outside * 0.38);
         const downH = -Math.min(6, outside * 0.12);
-        height = baseY + THREE.MathUtils.lerp(downH, upH, sideBlend) * blend + ridgeNoise * 0.35 * blend;
-
-        // Carve smooth sunken Tyhume river channel flanked by raised earthen banks so water never floats
+        let h = baseY + THREE.MathUtils.lerp(downH, upH, sideBlend) * blend + ridgeNoise * 0.35 * blend;
         const distFromFord = Math.hypot(x - this.driftOrigin.x, z - this.driftOrigin.z);
         if (distFromFord < 68) {
           const rInfo = this.getRiverDistance(x, z);
@@ -655,28 +690,50 @@ export class RallyTrack {
             (1 - THREE.MathUtils.smoothstep(rInfo.dist, this.riverSpec.halfWidth + 4.5, bankOuter)) *
             endFade;
           if (bankMask > 0.001) {
-            const minBankHeight = Math.max(height, this.riverSpec.waterY + 0.78);
-            const bankedHeight = THREE.MathUtils.lerp(height, minBankHeight, bankMask);
+            const minBankHeight = Math.max(h, this.riverSpec.waterY + 0.78);
+            const bankedHeight = THREE.MathUtils.lerp(h, minBankHeight, bankMask);
             const carvedHeight = carveRiverChannel(bankedHeight, rInfo.dist, this.riverSpec);
-            height = THREE.MathUtils.lerp(height, carvedHeight, endFade);
+            h = THREE.MathUtils.lerp(h, carvedHeight, endFade);
           }
         }
-      } else if (s.zone === 'switchbacks' || s.zone === 'sawmill') {
+        return h;
+      };
+
+      const evalSwitchbacksH = () => {
         const upH = Math.min(36, Math.pow(outside, 1.1) * 0.58);
-        const downH = -Math.min(s.position.y - 1.5, Math.pow(outside, 1.05) * 0.44);
-        height =
+        const downH = -Math.min(interpY - 1.5, Math.pow(outside, 1.05) * 0.44);
+        return (
           baseY +
           THREE.MathUtils.lerp(downH, upH, sideBlend) * blend +
           ridgeNoise * 0.52 * blend -
-          gullyCrease * 2.4 * THREE.MathUtils.smoothstep(outside, 3, 22);
-      } else {
+          gullyCrease * 2.4 * THREE.MathUtils.smoothstep(outside, 3, 22)
+        );
+      };
+
+      const evalForestH = () => {
         const upH = Math.min(26, outside * 0.44);
         const downH = Math.min(14, outside * 0.24) * (Math.sin(z * 0.015) > -0.2 ? 1 : -0.6);
-        height =
+        return (
           baseY +
           THREE.MathUtils.lerp(downH, upH, sideBlend) * blend +
           ridgeNoise * 0.65 * blend -
-          gullyCrease * 2.1 * THREE.MathUtils.smoothstep(outside, 3, 22);
+          gullyCrease * 2.1 * THREE.MathUtils.smoothstep(outside, 3, 22)
+        );
+      };
+
+      // Smooth 40m transitions across sector boundaries (265m drift->switchbacks, 1265m sawmill->forest)
+      const wSwitch = THREE.MathUtils.smoothstep(interpDist, 245, 285);
+      const wForest = THREE.MathUtils.smoothstep(interpDist, 1245, 1285);
+      if (wSwitch <= 0.001) {
+        height = evalDriftH();
+      } else if (wSwitch < 0.999) {
+        height = THREE.MathUtils.lerp(evalDriftH(), evalSwitchbacksH(), wSwitch);
+      } else if (wForest <= 0.001) {
+        height = evalSwitchbacksH();
+      } else if (wForest < 0.999) {
+        height = THREE.MathUtils.lerp(evalSwitchbacksH(), evalForestH(), wForest);
+      } else {
+        height = evalForestH();
       }
     }
 

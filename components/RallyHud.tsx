@@ -6,6 +6,8 @@ import {
   CornerUpLeft,
   CornerUpRight,
   Flag,
+  Mic,
+  MicOff,
   Mountain,
   Pause,
   Rewind,
@@ -15,10 +17,8 @@ import {
   Waves,
 } from 'lucide-react';
 import { getCameraModeLabel } from '@/lib/rally/cameraModes';
-import { getAltitudeGainM } from '@/lib/rally/elevationProfile';
 import { ControlInputs, TelemetrySnapshot } from '@/lib/rally/types';
-import ElevationProfileMiniMap from './ElevationProfileMiniMap';
-import OsmRouteMiniMap from './OsmRouteMiniMap';
+import RadarMiniMap from './RadarMiniMap';
 
 interface RallyHudProps {
   telemetry: TelemetrySnapshot;
@@ -31,6 +31,9 @@ interface RallyHudProps {
   onResetStage: () => void;
   touchInputsRef: React.MutableRefObject<ControlInputs>;
   rewindHeldRef: React.MutableRefObject<boolean>;
+  radarCanvasRef: React.MutableRefObject<HTMLCanvasElement | null>;
+  splitDistancesM?: readonly number[];
+  minimapLabel?: string;
 }
 
 function formatTime(sec: number): string {
@@ -69,6 +72,9 @@ export default function RallyHud({
   onResetStage,
   touchInputsRef,
   rewindHeldRef,
+  radarCanvasRef,
+  splitDistancesM,
+  minimapLabel,
 }: RallyHudProps) {
   const rpmPct = Math.min(100, Math.max(8, (telemetry.rpm / Math.max(5000, telemetry.redlineRpm || 7500)) * 100));
   const cameraModeLabel = getCameraModeLabel(telemetry.cameraMode);
@@ -85,15 +91,31 @@ export default function RallyHud({
     >
       {/* TOP BAR */}
       <div className="flex items-start justify-between gap-3">
-        {/* Top-Left: Map + Stage Clock & Distance */}
-        <div className="bg-[#181412]/80 border border-white/12 rounded-lg px-3 py-2 text-[#F5EFEA] w-40">
+        {/* Top-Left: Stage Clock, Telemetry & Heading-Up Radar Minimap */}
+        <div className="bg-[#181412]/80 border border-white/12 rounded-lg px-3 py-2.5 text-[#F5EFEA] w-[194px]">
           <div className="font-mono-tabular text-lg font-bold leading-none tracking-tight">
             {formatTime(telemetry.elapsedSec)}
           </div>
-          <div className="mt-1 text-[11px] text-[#C8BEB5] font-mono-tabular">
-            {telemetry.distanceM} / {telemetry.totalDistanceM}m
+          <div className="mt-1 flex items-center justify-between text-[11px] text-[#C8BEB5] font-mono-tabular">
+            <span>{telemetry.distanceM} / {telemetry.totalDistanceM}m</span>
+            {telemetry.stageId && telemetry.stageId !== 'alice-hogsback' && (
+              <span>{telemetry.elevationM}m</span>
+            )}
           </div>
-          <OsmRouteMiniMap progress={telemetry.progress} mistLevel={telemetry.mistLevel} />
+          {telemetry.stageId && telemetry.stageId !== 'alice-hogsback' && (
+            <div className="mt-0.5 text-[10px] font-bold tracking-wider text-[#E0A82E]">
+              {telemetry.surfaceLabel}
+            </div>
+          )}
+          <RadarMiniMap
+            canvasRef={radarCanvasRef}
+            progress={telemetry.progress}
+            mistLevel={telemetry.mistLevel}
+            totalDistanceM={telemetry.totalDistanceM}
+            splitDistancesM={splitDistancesM}
+            showProgressStrip
+            label={minimapLabel}
+          />
         </div>
 
         {/* Top-Center: Rally Pace Note */}
@@ -138,19 +160,32 @@ export default function RallyHud({
               Recovered
             </div>
           )}
+
+          {!isRewinding && telemetry.splitDelta && (
+            <div className="mt-2 px-3 py-1 rounded-md bg-[#181412]/88 border border-white/15 text-xs font-mono-tabular flex items-center gap-2">
+              <span className="text-[#C8BEB5]">S{telemetry.splitDelta.sector} {telemetry.splitDelta.distanceM}m</span>
+              {telemetry.splitDelta.deltaSec === null ? (
+                <span className="text-[#F5EFEA]">{formatTime(telemetry.splitDelta.elapsedSec)}</span>
+              ) : (
+                <span className={telemetry.splitDelta.deltaSec <= 0 ? 'text-[#6EE7B7] font-bold' : 'text-[#FCA5A5] font-bold'}>
+                  {telemetry.splitDelta.deltaSec <= 0 ? '' : '+'}
+                  {telemetry.splitDelta.deltaSec.toFixed(2)}s
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Top-Right: Minimal Functional Controls */}
-        <div className="pointer-events-auto flex items-center gap-1.5">
+        {/* Top-Right: Compact Icon-First Controls */}
+        <div className="pointer-events-auto flex items-center gap-1">
           <button
             type="button"
             onClick={onCycleCamera}
             aria-label={`Camera mode: ${cameraModeLabel}. Cycle camera (C)`}
-            title={`Camera mode: ${cameraModeLabel} (Cycle with C)`}
-            className="h-9 px-2.5 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/14 text-xs font-medium text-[#F5EFEA] flex items-center gap-1.5 transition-colors"
+            title={`Camera: ${cameraModeLabel} (C)`}
+            className="h-9 w-9 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/12 text-[#F5EFEA] flex items-center justify-center transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Camera className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{cameraModeLabel}</span>
           </button>
           <button
             type="button"
@@ -169,22 +204,21 @@ export default function RallyHud({
             title="Hold to Rewind (Z / Backspace)"
             aria-label="Hold to Rewind"
             aria-pressed={isRewinding}
-            className={`h-9 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1 transition-colors select-none touch-none ${
+            className={`h-9 w-9 rounded-lg border flex items-center justify-center transition-colors select-none touch-none shrink-0 ${
               isRewinding
                 ? 'bg-[#E0A82E] border-[#E0A82E] text-[#181412]'
                 : canRewind
-                  ? 'bg-[#181412]/80 hover:bg-[#2A221E] border-white/14 text-[#F5EFEA]'
-                  : 'bg-[#181412]/55 border-white/8 text-[#7C726B] cursor-not-allowed'
+                  ? 'bg-[#181412]/80 hover:bg-[#2A221E] border-white/12 text-[#F5EFEA] cursor-pointer'
+                  : 'bg-[#181412]/50 border-white/8 text-[#7C726B] cursor-not-allowed'
             }`}
           >
             <Rewind className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Rewind</span>
           </button>
           <button
             type="button"
             onClick={onResetStage}
             title="Reset Stage (R)"
-            className="h-9 w-9 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/14 text-[#F5EFEA] flex items-center justify-center transition-colors"
+            className="h-9 w-9 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/12 text-[#F5EFEA] flex items-center justify-center transition-colors cursor-pointer shrink-0"
             aria-label="Reset Stage"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -192,19 +226,20 @@ export default function RallyHud({
           <button
             type="button"
             onClick={onToggleCoDriver}
+            title={coDriverMuted ? 'Unmute co-driver notes' : 'Mute co-driver notes'}
             aria-label={coDriverMuted ? 'Unmute co-driver' : 'Mute co-driver'}
             aria-pressed={coDriverMuted}
-            className={`h-9 px-2.5 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/14 text-xs transition-colors ${
-              coDriverMuted ? 'text-[#8C8179] line-through' : 'text-[#F5EFEA]'
+            className={`h-9 w-9 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/12 flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+              coDriverMuted ? 'text-[#8C8179]' : 'text-[#F5EFEA]'
             }`}
           >
-            Notes
+            {coDriverMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
           </button>
           <button
             type="button"
             onClick={onToggleMute}
             title={muted ? 'Unmute Audio' : 'Mute Audio'}
-            className="h-9 w-9 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/14 text-[#F5EFEA] flex items-center justify-center transition-colors"
+            className="h-9 w-9 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/12 text-[#F5EFEA] flex items-center justify-center transition-colors cursor-pointer shrink-0"
             aria-label={muted ? 'Unmute Audio' : 'Mute Audio'}
           >
             {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
@@ -213,7 +248,7 @@ export default function RallyHud({
             type="button"
             onClick={onTogglePause}
             title="Pause (Esc)"
-            className="h-9 w-9 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/14 text-[#F5EFEA] flex items-center justify-center transition-colors"
+            className="h-9 w-9 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/12 text-[#F5EFEA] flex items-center justify-center transition-colors cursor-pointer shrink-0"
             aria-label="Pause Game"
           >
             <Pause className="w-3.5 h-3.5" />
@@ -221,25 +256,49 @@ export default function RallyHud({
         </div>
       </div>
 
-      {/* BOTTOM PERIMETER CLUSTERS */}
-      <div className="flex items-end justify-between gap-3">
-        {/* Bottom-Left: Surface, Elevation & Profile */}
-        <div className="bg-[#181412]/80 border border-white/12 rounded-lg px-3 py-2 w-56 sm:w-64 text-[#F5EFEA]">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="text-[#D4C8BE] font-medium truncate">
-              {telemetry.surfaceLabel}
-            </span>
-            <span className="font-mono-tabular whitespace-nowrap">
-              <span className="text-[#A89E95] mr-1.5">+{getAltitudeGainM(telemetry.elevationM)}m</span>
-              <span className="text-[#E0A82E] font-semibold">{telemetry.elevationM}m</span>
-            </span>
+      {/* CENTERED START COUNTDOWN LIGHT TREE */}
+      {!isRewinding && telemetry.countdown && (
+        <div
+          className="fixed inset-x-0 top-[28%] flex justify-center pointer-events-none"
+          aria-live="assertive"
+          aria-label={telemetry.countdown.isGo ? 'Go!' : `Countdown ${telemetry.countdown.label}`}
+        >
+          <div className="bg-[#181412]/84 border border-white/15 rounded-xl px-6 py-4 flex flex-col items-center gap-2.5 shadow-2xl">
+            <div className="flex items-center gap-3">
+              {[0, 1, 2].map((idx) => {
+                const lit = !telemetry.countdown!.isGo && idx < telemetry.countdown!.litCount;
+                return (
+                  <span
+                    key={idx}
+                    className={`w-5 h-5 rounded-full border transition-all duration-100 ${
+                      lit
+                        ? 'bg-[#EF4444] border-[#FCA5A5] shadow-[0_0_16px_rgba(239,68,68,0.85)]'
+                        : 'bg-[#3B1010]/90 border-white/15'
+                    }`}
+                  />
+                );
+              })}
+              <span
+                className={`w-5 h-5 rounded-full border transition-all duration-100 ${
+                  telemetry.countdown.isGo
+                    ? 'bg-[#10B981] border-[#6EE7B7] shadow-[0_0_18px_rgba(16,185,129,0.9)]'
+                    : 'bg-[#0F2D1B]/90 border-white/15'
+                }`}
+              />
+            </div>
+            <div
+              className={`font-display italic text-6xl font-black leading-none tracking-tight ${
+                telemetry.countdown.isGo ? 'text-[#34D399]' : 'text-[#F8FAFC]'
+              }`}
+            >
+              {telemetry.countdown.isGo ? 'GO!' : telemetry.countdown.label}
+            </div>
           </div>
-          <ElevationProfileMiniMap
-            progress={telemetry.progress}
-            elevationM={telemetry.elevationM}
-            mistLevel={telemetry.mistLevel}
-          />
         </div>
+      )}
+
+      {/* BOTTOM PERIMETER */}
+      <div className="flex items-end justify-between md:justify-end gap-3">
 
         {/* Touch Controls (visible on touch / small screens only) */}
         <div className="pointer-events-auto flex md:hidden items-center gap-2">
@@ -281,8 +340,8 @@ export default function RallyHud({
           </button>
         </div>
 
-        {/* Bottom-Right: Speedometer, Gear & Single Grip/Slip Indicator */}
-        <div className="bg-[#181412]/80 border border-white/12 rounded-lg px-3.5 py-2 min-w-[164px] text-[#F5EFEA]">
+        {/* Bottom-Right: Speedometer, Gear & Single Shift-Light Bar */}
+        <div className="bg-[#181412]/80 border border-white/12 rounded-lg px-3.5 py-2.5 min-w-[156px] text-[#F5EFEA]">
           <div className="flex items-baseline justify-between gap-3">
             <div className="flex items-baseline gap-1">
               <span className="font-display italic text-4xl font-extrabold leading-none font-mono-tabular text-white">
@@ -305,21 +364,11 @@ export default function RallyHud({
             />
           </div>
 
-          <div className="mt-1.5 flex items-center gap-2 text-[10px] text-[#B5AAA2] font-mono-tabular">
-            <span className="shrink-0">{telemetry.rpm}</span>
-            <div className="h-1 flex-1 rounded-full bg-white/12 overflow-hidden">
-              <div
-                className="h-full transition-[width] duration-75"
-                style={{
-                  width: `${Math.min(100, Math.max(12, Math.round((telemetry.gripFactor ?? (telemetry.driftAngleDeg > 8 ? 0.62 : 0.94)) * 84)))}%`,
-                  backgroundColor: (telemetry.gripFactor ?? 0.94) < 0.65 ? '#E0533C' : '#4CC982',
-                }}
-              />
+          {telemetry.driftAngleDeg > 8 && (
+            <div className="mt-1.5 text-right text-[11px] font-mono-tabular text-[#E0A82E]">
+              {telemetry.driftAngleDeg}°
             </div>
-            {telemetry.driftAngleDeg > 8 && (
-              <span className="text-[#E0A82E] shrink-0">{telemetry.driftAngleDeg}°</span>
-            )}
-          </div>
+          )}
         </div>
       </div>
     </div>

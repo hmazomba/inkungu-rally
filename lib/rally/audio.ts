@@ -195,6 +195,27 @@ export class RallyAudioEngine {
     }
   }
 
+  triggerCountdownBeep(isGo: boolean) {
+    if (this.muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = isGo ? 'triangle' : 'sine';
+    const freq = isGo ? 880 : 440;
+    const dur = isGo ? 0.34 : 0.16;
+    osc.frequency.setValueAtTime(freq, now);
+    if (isGo) {
+      osc.frequency.exponentialRampToValueAtTime(1046.5, now + 0.08);
+    }
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(isGo ? 0.14 : 0.095, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+
   resetNotes() {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
     this.lastNoteId = '';

@@ -266,7 +266,8 @@ export async function loadGlbRallyVehicle(
     const neutralAlign = new THREE.Group();
     steer.add(spin);
     spin.add(neutralAlign);
-    root.add(steer);
+    // Attach wheels to bodyPivot so tires stay seated cleanly inside wheel arches on steep cross-slopes
+    bodyPivot.add(steer);
 
     let radius = 0.32;
     const wNode = findWheelObject(model, names);

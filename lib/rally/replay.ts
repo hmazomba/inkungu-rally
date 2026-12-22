@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RallyTrack, STAGE_TOTAL_METERS } from './trackSpline';
 import { CAR_SPECS, ControlInputs, VehicleId } from './types';
-import type { CarPhysicsState } from './physics';
+import type { CarPhysicsState, AnyRallyTrack } from './physics';
 
 export type ReplayCameraAngle = 'director' | 'trackside' | 'heli' | 'low' | 'hood';
 export type ResolvedReplayShot = 'trackside' | 'heli' | 'low' | 'hood';
@@ -289,20 +289,20 @@ export function isValidReplay(raw: unknown): raw is ReplayRecording {
   return r.data.every((n) => typeof n === 'number' && Number.isFinite(n));
 }
 
-export function saveBestReplay(recording: ReplayRecording): boolean {
+export function saveBestReplay(recording: ReplayRecording, storageKey = BEST_REPLAY_STORAGE_KEY): boolean {
   if (typeof window === 'undefined') return false;
   try {
-    window.localStorage.setItem(BEST_REPLAY_STORAGE_KEY, JSON.stringify(recording));
+    window.localStorage.setItem(storageKey, JSON.stringify(recording));
     return true;
   } catch {
     return false;
   }
 }
 
-export function loadBestReplay(): ReplayRecording | null {
+export function loadBestReplay(storageKey = BEST_REPLAY_STORAGE_KEY): ReplayRecording | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(BEST_REPLAY_STORAGE_KEY);
+    const raw = window.localStorage.getItem(storageKey);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     return isValidReplay(parsed) ? parsed : null;
@@ -324,15 +324,16 @@ export function resolveReplayShot(
   mode: ReplayCameraAngle,
   timeSec: number,
   sample: ReplaySample,
-  track: RallyTrack
+  track: AnyRallyTrack
 ): { shot: ResolvedReplayShot; shotId: number } {
   if (mode !== 'director') {
     const blockSec = mode === 'trackside' ? 6.5 : 1000;
     return { shot: mode, shotId: mode === 'trackside' ? Math.floor(timeSec / blockSec) : 0 };
   }
+  const totalM = 'totalDistanceM' in track ? track.totalDistanceM : STAGE_TOTAL_METERS;
   // 7.5s broadcast cuts, favoring trackside pans at tight corners and helicopter sweeps on open ridges
   const cutIndex = Math.floor(timeSec / 7.5);
-  const trackSample = track.getSampleAtDistance(THREE.MathUtils.clamp(sample.distanceM + 20, 0, STAGE_TOTAL_METERS));
+  const trackSample = track.getSampleAtDistance(THREE.MathUtils.clamp(sample.distanceM + 20, 0, totalM));
   const isCorner = trackSample.curvature > 0.012;
   const mod = cutIndex % 4;
   if (mod === 0) return { shot: 'trackside', shotId: cutIndex };
@@ -357,11 +358,12 @@ export function computeReplayCameraPose(
   shotId: number,
   timeSec: number,
   sample: ReplaySample,
-  track: RallyTrack,
+  track: AnyRallyTrack,
   anchor: ReplayTracksideAnchor,
   outPos: THREE.Vector3,
   outLook: THREE.Vector3
 ): number {
+  const totalM = 'totalDistanceM' in track ? track.totalDistanceM : STAGE_TOTAL_METERS;
   _camCarPos.set(sample.x, sample.y, sample.z);
   const sinY = Math.sin(sample.yaw);
   const cosY = Math.cos(sample.yaw);
@@ -372,7 +374,7 @@ export function computeReplayCameraPose(
     if (anchor.shotId !== shotId) {
       // Position stationary TV camera ahead of the car along the upcoming road edge on the open valley side
       const leadDist = THREE.MathUtils.clamp(sample.speedMs * 2.1 + 14, 24, 64);
-      const anchorDist = THREE.MathUtils.clamp(sample.distanceM + leadDist, 6, STAGE_TOTAL_METERS - 8);
+      const anchorDist = THREE.MathUtils.clamp(sample.distanceM + leadDist, 6, totalM - 8);
       const s = track.getSampleAtDistance(anchorDist);
       const sideSign = shotId % 2 === 0 ? -1 : 1;
       const latOffset = (s.width * 0.5 + 8.5) * sideSign;

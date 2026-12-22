@@ -74,16 +74,19 @@ test('extracted Hogsback OSM dataset holds real R345, Tyhume River, peaks, and l
   }
 });
 
-test('OsmRouteMiniMap is clean static SVG and mounted in RallyHud', () => {
+test('RadarMiniMap is mounted in RallyHud and OSM stage geometry remains wired', () => {
   const mapSrc = readFileSync(path.join(root, 'components', 'OsmRouteMiniMap.tsx'), 'utf8');
+  const radarSrc = readFileSync(path.join(root, 'components', 'RadarMiniMap.tsx'), 'utf8');
   const hudSrc = readFileSync(path.join(root, 'components', 'RallyHud.tsx'), 'utf8');
   const worldSrc = readFileSync(path.join(root, 'lib', 'rally', 'worldBuilder.ts'), 'utf8');
   const splineSrc = readFileSync(path.join(root, 'lib', 'rally', 'trackSpline.ts'), 'utf8');
 
   assert.equal(mapSrc.includes('backdrop-blur'), false);
   assert.equal(mapSrc.includes('animate-pulse'), false);
+  assert.equal(radarSrc.includes('backdrop-blur'), false);
+  assert.equal(radarSrc.includes('<canvas'), true);
   assert.equal(mapSrc.includes('HOGSBACK_STAGE_CONTROL_POINTS'), true);
   assert.equal(splineSrc.includes('HOGSBACK_STAGE_CONTROL_POINTS'), true);
-  assert.equal(hudSrc.includes('OsmRouteMiniMap'), true);
+  assert.equal(hudSrc.includes('RadarMiniMap'), true);
   assert.equal(worldSrc.includes('HOGSBACK_OSM_PEAKS'), true);
 });

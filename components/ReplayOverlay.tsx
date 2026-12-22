@@ -2,12 +2,9 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ChevronDown,
-  ChevronUp,
+  Camera,
   Pause,
   Play,
-  RotateCcw,
-  RotateCw,
   Volume2,
   VolumeX,
   X,
@@ -30,7 +27,6 @@ interface ReplayOverlayProps {
   muted: boolean;
   onTogglePlay: () => void;
   onSeek: (timeSec: number) => void;
-  onJump: (deltaSec: number) => void;
   onSetSpeed: (speed: ReplayPlaybackSpeed) => void;
   onSetCameraAngle: (angle: ReplayCameraAngle) => void;
   onToggleMute: () => void;
@@ -54,7 +50,6 @@ export default function ReplayOverlay({
   muted,
   onTogglePlay,
   onSeek,
-  onJump,
   onSetSpeed,
   onSetCameraAngle,
   onToggleMute,
@@ -87,40 +82,55 @@ export default function ReplayOverlay({
     onSeek(frac * telemetry.durationSec);
   };
 
+  const handleCycleSpeed = () => {
+    const idx = REPLAY_SPEEDS.indexOf(speed);
+    const next = REPLAY_SPEEDS[(idx + 1) % REPLAY_SPEEDS.length];
+    onSetSpeed(next);
+  };
+
+  const handleCycleCamera = () => {
+    const idx = REPLAY_CAMERA_MODES.findIndex((m) => m.id === cameraAngle);
+    const next = REPLAY_CAMERA_MODES[(idx + 1) % REPLAY_CAMERA_MODES.length];
+    onSetCameraAngle(next.id);
+  };
+
+  const activeCameraLabel =
+    REPLAY_CAMERA_MODES.find((m) => m.id === cameraAngle)?.label ?? 'Auto TV';
+
   return (
     <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-4 sm:p-5">
-      {/* TOP BROADCAST STRIP */}
+      {/* TOP STRIP */}
       <div className="flex items-start justify-between gap-3">
-        {/* Top-Left: Replay Meta + Live Speed/Gear */}
-        <div className="bg-[#181412]/85 border border-white/14 rounded-lg px-3 py-2 text-[#F5EFEA]">
-          <div className="text-[10px] font-bold tracking-widest uppercase text-[#E0A82E]">
+        <div className="bg-[#181412]/80 border border-white/12 rounded-lg px-3 py-2 text-[#F5EFEA] flex items-center gap-2 text-xs whitespace-nowrap">
+          <span className="font-semibold text-[#E0A82E]">
             {meta.isBest ? 'Personal Best' : 'Last Run'}
-          </div>
-          <div className="mt-0.5 flex items-baseline gap-2.5">
-            <span className="font-display italic text-base font-bold text-white">
-              {meta.vehicleName}
-            </span>
-            <span className="font-mono-tabular text-[11px] text-[#C8BEB5]">
-              {telemetry.speedKmh} km/h · G{telemetry.gear} · {telemetry.distanceM}m
-            </span>
-          </div>
+          </span>
+          <span className="text-white/30" aria-hidden="true">·</span>
+          <span className="font-display italic font-bold text-white text-sm">
+            {meta.vehicleName}
+          </span>
+          <span className="hidden sm:inline text-white/30" aria-hidden="true">·</span>
+          <span className="hidden sm:inline font-mono-tabular text-[#C8BEB5]">
+            {telemetry.speedKmh} km/h G{telemetry.gear}
+          </span>
         </div>
 
-        {/* Top-Right: Mute & Exit */}
-        <div className="pointer-events-auto flex items-center gap-1.5">
+        <div className="pointer-events-auto flex items-center gap-1">
           <button
             type="button"
             onClick={onToggleMute}
             title={muted ? 'Unmute Audio' : 'Mute Audio'}
             aria-label={muted ? 'Unmute Audio' : 'Mute Audio'}
-            className="h-9 w-9 rounded-lg bg-[#181412]/85 hover:bg-[#2A221E] border border-white/14 text-[#F5EFEA] flex items-center justify-center transition-colors cursor-pointer"
+            className="h-9 w-9 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/12 text-[#F5EFEA] flex items-center justify-center transition-colors cursor-pointer shrink-0"
           >
             {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>
           <button
             type="button"
             onClick={onExit}
-            className="h-9 px-3 rounded-lg bg-[#B03A2E]/95 hover:bg-[#C64336] border border-[#E0A82E]/60 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+            title="Exit replay (Esc)"
+            aria-label="Exit replay"
+            className="h-9 px-3 rounded-lg bg-[#B03A2E] hover:bg-[#C64336] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <X className="w-3.5 h-3.5" />
             <span>Exit</span>
@@ -128,147 +138,94 @@ export default function ReplayOverlay({
         </div>
       </div>
 
-      {/* BOTTOM AREA: Collapsible Cinema Dock */}
-      <div className="flex flex-col items-center gap-2">
-        <div className="pointer-events-auto flex items-center justify-center">
+      {/* COMPACT BOTTOM DOCK */}
+      <div className="flex justify-center">
+        {dockCollapsed ? (
           <button
             type="button"
-            onClick={() => setDockCollapsed((v) => !v)}
-            className="px-3 py-1 rounded-t-md bg-[#181412]/85 hover:bg-[#2A221E] border border-b-0 border-white/14 text-[11px] font-medium text-[#D5CBC2] flex items-center gap-1 transition-colors cursor-pointer"
-            title="Toggle replay controls (H)"
+            onClick={() => setDockCollapsed(false)}
+            title="Show replay controls (H)"
+            aria-label="Show replay controls"
+            className="pointer-events-auto px-3 py-1.5 rounded-lg bg-[#181412]/80 hover:bg-[#2A221E] border border-white/12 text-[11px] font-medium text-[#D5CBC2] transition-colors cursor-pointer whitespace-nowrap"
           >
-            {dockCollapsed ? (
-              <>
-                <ChevronUp className="w-3.5 h-3.5" />
-                <span>Controls</span>
-              </>
-            ) : (
-              <>
-                <ChevronDown className="w-3.5 h-3.5" />
-                <span>Hide</span>
-              </>
-            )}
+            Controls
           </button>
-        </div>
+        ) : (
+          <div className="pointer-events-auto w-full max-w-3xl bg-[#181412]/88 border border-white/12 rounded-xl px-3 py-2 text-[#F5EFEA] flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onTogglePlay}
+              title={playing ? 'Pause (Space)' : 'Play (Space)'}
+              aria-label={playing ? 'Pause replay' : 'Play replay'}
+              className="h-9 w-9 rounded-lg bg-[#B03A2E] hover:bg-[#C64336] text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            >
+              {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-current" />}
+            </button>
 
-        {/* Unified Bottom Dock */}
-        {!dockCollapsed && (
-          <div className="pointer-events-auto w-full max-w-4xl bg-[#181412]/90 border border-white/14 rounded-xl px-4 py-2.5 text-[#F5EFEA]">
-            {/* Timeline Scrubber */}
-            <div className="flex items-center gap-3 mb-2.5">
-              <span className="font-mono-tabular text-[11px] font-semibold text-white w-14 text-right shrink-0">
-                {formatTime(telemetry.timeSec)}
-              </span>
-              <div
-                ref={scrubberRef}
-                role="slider"
-                aria-label="Replay timeline"
-                aria-valuemin={0}
-                aria-valuemax={Math.round(telemetry.durationSec)}
-                aria-valuenow={Math.round(telemetry.timeSec)}
-                tabIndex={0}
-                onPointerDown={(e) => {
-                  draggingRef.current = true;
-                  (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
-                  seekFromClientX(e.clientX);
-                }}
-                onPointerMove={(e) => {
-                  if (draggingRef.current) seekFromClientX(e.clientX);
-                }}
-                onPointerUp={() => {
-                  draggingRef.current = false;
-                }}
-                onPointerCancel={() => {
-                  draggingRef.current = false;
-                }}
-                className="relative flex-1 h-4 flex items-center cursor-pointer select-none"
-              >
-                <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
-                  <div
-                    className="h-full bg-[#E0A82E]"
-                    style={{ width: `${progressPct}%` }}
-                  />
-                </div>
+            <span className="font-mono-tabular text-[11px] font-semibold text-white w-14 text-right shrink-0">
+              {formatTime(telemetry.timeSec)}
+            </span>
+
+            <div
+              ref={scrubberRef}
+              role="slider"
+              aria-label="Replay timeline"
+              aria-valuemin={0}
+              aria-valuemax={Math.round(telemetry.durationSec)}
+              aria-valuenow={Math.round(telemetry.timeSec)}
+              tabIndex={0}
+              onPointerDown={(e) => {
+                draggingRef.current = true;
+                (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+                seekFromClientX(e.clientX);
+              }}
+              onPointerMove={(e) => {
+                if (draggingRef.current) seekFromClientX(e.clientX);
+              }}
+              onPointerUp={() => {
+                draggingRef.current = false;
+              }}
+              onPointerCancel={() => {
+                draggingRef.current = false;
+              }}
+              className="relative flex-1 h-5 flex items-center cursor-pointer select-none min-w-[80px]"
+            >
+              <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
                 <div
-                  className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#B03A2E] shadow"
-                  style={{ left: `${progressPct}%` }}
+                  className="h-full bg-[#E0A82E]"
+                  style={{ width: `${progressPct}%` }}
                 />
               </div>
-              <span className="font-mono-tabular text-[11px] text-[#B5AAA2] w-14 shrink-0">
-                {formatTime(telemetry.durationSec)}
-              </span>
+              <div
+                className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#B03A2E]"
+                style={{ left: `${progressPct}%` }}
+              />
             </div>
 
-            {/* Playback Controls & Camera Angle Switcher */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              {/* Left: Transport */}
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onJump(-10)}
-                  title="Back 10s (Left Arrow)"
-                  aria-label="Rewind 10 seconds"
-                  className="h-8 px-2 rounded-md bg-white/8 hover:bg-white/15 text-[#F5EFEA] text-[11px] font-mono-tabular flex items-center gap-1 transition-colors cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>10</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onTogglePlay}
-                  title={playing ? 'Pause (Space)' : 'Play (Space)'}
-                  aria-label={playing ? 'Pause replay' : 'Play replay'}
-                  className="h-8 w-9 rounded-md bg-[#B03A2E] hover:bg-[#C64336] text-white flex items-center justify-center transition-colors cursor-pointer"
-                >
-                  {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-current" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onJump(10)}
-                  title="Forward 10s (Right Arrow)"
-                  aria-label="Forward 10 seconds"
-                  className="h-8 px-2 rounded-md bg-white/8 hover:bg-white/15 text-[#F5EFEA] text-[11px] font-mono-tabular flex items-center gap-1 transition-colors cursor-pointer"
-                >
-                  <span>10</span>
-                  <RotateCw className="w-3.5 h-3.5" />
-                </button>
+            <span className="hidden sm:inline font-mono-tabular text-[11px] text-[#B5AAA2] w-14 shrink-0">
+              {formatTime(telemetry.durationSec)}
+            </span>
 
-                <div className="ml-2 flex items-center rounded-md bg-white/6 border border-white/10 overflow-hidden">
-                  {REPLAY_SPEEDS.map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => onSetSpeed(s)}
-                      className={`px-2 h-7 text-[11px] font-mono-tabular font-semibold transition-colors cursor-pointer ${
-                        speed === s
-                          ? 'bg-[#E0A82E] text-[#181412]'
-                          : 'text-[#C8BEB5] hover:text-white hover:bg-white/10'
-                      }`}
-                    >
-                      {s}x
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <button
+              type="button"
+              onClick={handleCycleSpeed}
+              title="Cycle playback speed"
+              aria-label={`Playback speed ${speed}x. Click to change`}
+              className="h-9 px-2.5 rounded-lg bg-white/8 hover:bg-white/14 text-[#E0A82E] text-xs font-mono-tabular font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {speed}x
+            </button>
 
-              {/* Right: Camera Angles */}
-              <div className="flex flex-wrap items-center gap-1">
-                {REPLAY_CAMERA_MODES.map((mode) => (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    onClick={() => onSetCameraAngle(mode.id)}
-                    className={`h-7 px-2.5 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
-                      cameraAngle === mode.id
-                        ? 'bg-[#B03A2E] border-[#E0A82E] text-white'
-                        : 'bg-white/6 border-white/10 text-[#C8BEB5] hover:text-white hover:bg-white/12'
-                    }`}
-                  >
-                    {mode.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={handleCycleCamera}
+              title="Cycle replay camera"
+              aria-label={`Replay camera ${activeCameraLabel}. Click to change`}
+              className="h-9 px-2.5 rounded-lg bg-white/8 hover:bg-white/14 text-[#F5EFEA] text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{activeCameraLabel}</span>
+            </button>
           </div>
         )}
       </div>

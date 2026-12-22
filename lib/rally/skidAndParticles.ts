@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { SurfaceType } from './types';
 import { WheelWaterEmitter } from './water';
 import type { RallyTrack } from './trackSpline';
+import type { KatbergTrack } from './stages/katbergTimberRun';
+import type { CustomStageTrack } from './builder/customStageTrack';
 
 const MAX_SKID_QUADS = 1200;
 const MAX_PARTICLES = 480;
@@ -196,6 +198,7 @@ export class SkidAndParticleSystem {
         uTime: { value: 0.0 },
         uFogColor: { value: new THREE.Color(0xc9d6d2) },
         uFogDensity: { value: 0.0014 },
+        uCameraPos: { value: new THREE.Vector3(0, 1000, 0) },
       },
       vertexShader: `
         attribute vec3 aVelocity;
@@ -209,6 +212,7 @@ export class SkidAndParticleSystem {
         varying float vViewDepth;
         uniform float uScale;
         uniform float uTime;
+        uniform vec3 uCameraPos;
 
         void main() {
           float age = max(uTime - aTiming.x, 0.0);
@@ -222,9 +226,11 @@ export class SkidAndParticleSystem {
           vec3 q = position * 0.22 + vec3(aTiming.w, uTime * 0.7, aTiming.w * 0.7);
           vec3 curl = vec3(cos(q.y) - cos(q.z), cos(q.z) - cos(q.x), cos(q.x) - cos(q.y));
           p += curl * (0.22 * age * (1.0 - t * 0.4));
-          vAlpha = aShape.z * min(t * 10.0, 1.0) * (1.0 - pow(t, 1.55)) * puffAlive;
+          vec4 worldPos = modelMatrix * vec4(p, 1.0);
+          float camFade = smoothstep(7.0, 11.5, distance(worldPos.xyz, uCameraPos));
+          vAlpha = aShape.z * min(t * 10.0, 1.0) * (1.0 - pow(t, 1.55)) * puffAlive * camFade;
           vColor = aColor;
-          vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+          vec4 mvPosition = viewMatrix * worldPos;
           vViewDepth = -mvPosition.z;
           gl_PointSize = vAlpha > 0.002 ? mix(aShape.x, aShape.y, sqrt(t)) * (uScale / max(1.0, vViewDepth)) : 0.0;
           gl_Position = projectionMatrix * mvPosition;
@@ -503,7 +509,7 @@ export class SkidAndParticleSystem {
     frontR?: THREE.Vector3,
     dt = 1 / 60,
     contact?: {
-      track?: RallyTrack;
+      track?: RallyTrack | KatbergTrack | CustomStageTrack;
       grounded: boolean;
       ripple?: (x: number, z: number, strength: number) => void;
       isWet?: boolean;
@@ -514,7 +520,7 @@ export class SkidAndParticleSystem {
     const backX = -right.z;
     const backZ = right.x;
     let wet = false;
-    if (contact.track && contact.ripple) {
+    if (contact.track && contact.ripple && !('stageId' in contact.track)) {
       wet = this.waterEmitter.update(contact.track, [rearL, rearR, frontL ?? rearL, frontR ?? rearR],
         contact.grounded, speedMs, dt, (wheel, sideSign, waterY, entry) => {
           const speedFrac = THREE.MathUtils.clamp(speedMs / 25, 0.14, 1.0);
@@ -693,6 +699,7 @@ export class SkidAndParticleSystem {
   update(dt: number, cameraPos?: THREE.Vector3) {
     if (cameraPos) {
       this._lastCamPos.copy(cameraPos);
+      (this.puffMat.uniforms.uCameraPos.value as THREE.Vector3).copy(cameraPos);
       this.hasCamPos = true;
     }
 

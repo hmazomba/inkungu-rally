@@ -16,6 +16,15 @@ import { FORD, fordWeight } from './water';
 import { VisualGround } from './visualGround';
 import { AmatholeAtmosphereState } from './atmosphere';
 import { HOGSBACK_OSM_PEAKS } from './hogsbackOsmData';
+import {
+  addStartFinishFlankProps,
+  createRallyBannerTexture,
+  createRoadLineMesh,
+  createStartLightTree,
+  populateRallySignage,
+  RALLY_START_LINE_DIST_M,
+  StartLightsController,
+} from './rallySignage';
 
 export type SolidCollider =
   | { kind: 'circle'; x: number; z: number; radius: number }
@@ -28,6 +37,7 @@ export interface WorldHandles {
   occluders: THREE.Object3D[];
   barriers: DestructibleBarrierSystem;
   solidColliders: StaticObstacleGrid;
+  startLights?: StartLightsController;
   windsockMesh: THREE.Mesh;
   mistMesh: THREE.Mesh;
   sunbeamMeshes: THREE.Mesh[];
@@ -1055,20 +1065,26 @@ export function buildRallyWorld(
       fordW > 0.01
         ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordW)
         : 3.6;
-    const skirtW = halfW + 0.85;
+    const skirtW = halfW + 0.35;
     const leftSkirt = basePos.clone().addScaledVector(s.right, -skirtW);
     const leftPt = basePos.clone().addScaledVector(s.right, -halfW);
     const rightPt = basePos.clone().addScaledVector(s.right, halfW);
     const rightSkirt = basePos.clone().addScaledVector(s.right, skirtW);
 
-    // 5-vertex skirted profile seats road flush into terrain trench with narrow 0.75m shoulder
+    // 5-vertex smoothly tapered profile meets the grass shoulder apron flush (zero vertical cliff lip)
     const endTaper = idx === 0 ? -0.45 : 0;
-    roadVerts.push(leftSkirt.x, leftSkirt.y - 0.52, leftSkirt.z);
     const edgeOffset = THREE.MathUtils.lerp(0.06, FORD.roadOffsetM, fordW) + endTaper;
+    const skirtBlend = THREE.MathUtils.smoothstep(0.35, 0, 1.4);
+    const leftSkirtTerrainY = track.getTerrainHeight(leftSkirt.x, leftSkirt.z, false).height;
+    const rightSkirtTerrainY = track.getTerrainHeight(rightSkirt.x, rightSkirt.z, false).height;
+    const leftSkirtY = THREE.MathUtils.lerp(leftSkirt.y + edgeOffset, leftSkirtTerrainY + endTaper, skirtBlend) - 0.006;
+    const rightSkirtY = THREE.MathUtils.lerp(rightSkirt.y + edgeOffset, rightSkirtTerrainY + endTaper, skirtBlend) - 0.006;
+
+    roadVerts.push(leftSkirt.x, leftSkirtY, leftSkirt.z);
     roadVerts.push(leftPt.x, leftPt.y + edgeOffset, leftPt.z);
     roadVerts.push(basePos.x, basePos.y + FORD.roadOffsetM + endTaper, basePos.z);
     roadVerts.push(rightPt.x, rightPt.y + edgeOffset, rightPt.z);
-    roadVerts.push(rightSkirt.x, rightSkirt.y - 0.52, rightSkirt.z);
+    roadVerts.push(rightSkirt.x, rightSkirtY, rightSkirt.z);
 
     const vCoord = distVal * 0.14;
     roadUvs.push(0, vCoord, 0.05, vCoord, 0.5, vCoord, 0.95, vCoord, 1, vCoord);
@@ -1160,6 +1176,107 @@ export function buildRallyWorld(
   roadMesh.name = 'road-ribbon';
   roadMesh.receiveShadow = true;
   root.add(roadMesh);
+
+  // Seamless flat-shaded grass shoulder apron bridging ±halfW flush across the terrain trench transition
+  // so cars straddling the road/grass edge never clip into a raised dirt lip or sunken moat.
+  const apronVerts: number[] = [];
+  const apronColors: number[] = [];
+  const apronIndices: number[] = [];
+  const apronCols = 6; // inner tucked -> edge verge -> mid blend -> shoulder -> outer bridge -> tucked skirt
+  const apronLatOffsets = [-0.18, 0.08, 0.72, 1.45, 4.4, 5.6];
+  const apronVertTucks = [-0.05, -0.014, -0.008, 0, -0.03, -0.55];
+  const apronColColor = new THREE.Color();
+
+  const appendApronSide = (side: -1 | 1) => {
+    const baseVertex = apronVerts.length / 3;
+    for (let idx = 0; idx < totalRoadRows; idx++) {
+      const isExt = idx < extStartCount;
+      const s = isExt ? s0 : samples[idx - extStartCount];
+      const backOffset = isExt ? (extStartCount - idx) * (28 / extStartCount) : 0;
+      const basePos = isExt
+        ? s0.position.clone().addScaledVector(s0.tangent, -backOffset)
+        : s.position;
+      const distVal = isExt ? -backOffset : s.distance;
+      const fordW = fordWeight(distVal);
+      const halfW = fordW > 0.01 ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordW) : 3.6;
+      const endTaper = idx === 0 ? -0.45 : 0;
+      const edgeOffset = THREE.MathUtils.lerp(0.06, FORD.roadOffsetM, fordW) + endTaper;
+      const roadEdgeY = basePos.y + edgeOffset;
+
+      // Keep left side ordered outer->inner and right side inner->outer for upward (+Y) CCW normals
+      for (let step = 0; step < apronCols; step++) {
+        const k = side === -1 ? apronCols - 1 - step : step;
+        const off = apronLatOffsets[k];
+        const lat = side * (halfW + off);
+        const px = basePos.x + s.right.x * lat;
+        const pz = basePos.z + s.right.z * lat;
+        const terrainY = track.getTerrainHeight(px, pz, false).height + endTaper;
+        let py: number;
+        if (k === 0) {
+          py = roadEdgeY + apronVertTucks[k];
+        } else if (k === 1) {
+          py = THREE.MathUtils.lerp(roadEdgeY, terrainY, THREE.MathUtils.smoothstep(off, 0, 1.4)) + apronVertTucks[k];
+        } else if (k === 2) {
+          py = THREE.MathUtils.lerp(roadEdgeY, terrainY, THREE.MathUtils.smoothstep(off, 0, 1.4)) + apronVertTucks[k];
+        } else {
+          py = terrainY + apronVertTucks[k];
+        }
+
+        apronVerts.push(px, py, pz);
+
+        const grassVar = fbm2D(px * 0.022, pz * 0.022, 3);
+        apronColColor.copy(cRichGrass).lerp(cSunlitGrass, THREE.MathUtils.clamp(grassVar * 0.75 + 0.18, 0, 1));
+        const dirtBlend = 1 - THREE.MathUtils.smoothstep(off, 0.08, 0.92);
+        if (dirtBlend > 0.001) apronColColor.lerp(cRoadShoulder, dirtBlend * 0.9);
+        const distFromFord = Math.hypot(px - track.driftOrigin.x, pz - track.driftOrigin.z);
+        if (distFromFord < 62) {
+          const rInfo = track.getRiverDistance(px, pz);
+          const riverMask =
+            (1 - THREE.MathUtils.smoothstep(rInfo.dist, track.riverSpec.halfWidth * 0.8, track.riverSpec.halfWidth + 8.5)) *
+            THREE.MathUtils.smoothstep(rInfo.t, 0.04, 0.16) *
+            (1 - THREE.MathUtils.smoothstep(rInfo.t, 0.84, 0.96));
+          if (riverMask > 0.001) {
+            const wetness = 1 - THREE.MathUtils.smoothstep(py - track.riverSpec.waterY, -0.08, 0.45);
+            apronColColor.lerp(cWetMud, wetness * riverMask * 0.94);
+            const submerged = 1 - THREE.MathUtils.smoothstep(py - track.riverSpec.waterY, -0.55, -0.1);
+            apronColColor.lerp(cRiverBed, submerged * riverMask * 0.68);
+          }
+        }
+        apronColors.push(apronColColor.r, apronColColor.g, apronColColor.b);
+      }
+
+      if (idx < totalRoadRows - 1) {
+        const row = baseVertex + idx * apronCols;
+        const next = baseVertex + (idx + 1) * apronCols;
+        for (let strip = 0; strip < apronCols - 1; strip++) {
+          apronIndices.push(
+            row + strip,
+            row + strip + 1,
+            next + strip,
+            row + strip + 1,
+            next + strip + 1,
+            next + strip
+          );
+        }
+      }
+    }
+  };
+
+  appendApronSide(-1);
+  appendApronSide(1);
+
+  const shoulderApronGeo = new THREE.BufferGeometry();
+  shoulderApronGeo.setAttribute('position', new THREE.Float32BufferAttribute(apronVerts, 3));
+  shoulderApronGeo.setAttribute('color', new THREE.Float32BufferAttribute(apronColors, 3));
+  shoulderApronGeo.setIndex(apronIndices);
+  shoulderApronGeo.computeVertexNormals();
+  disposables.push(shoulderApronGeo);
+
+  const shoulderApronMesh = new THREE.Mesh(shoulderApronGeo, terrainMat);
+  shoulderApronMesh.name = 'grass-shoulder-apron';
+  shoulderApronMesh.receiveShadow = true;
+  root.add(shoulderApronMesh);
+  occluders.push(shoulderApronMesh);
 
   // 3. TYHUME LOW-WATER RIVER DRIFT, FEATHERED CURVED WATER RIBBON & SKIRTED FORD (~178m)
   const driftOrigin = track.driftOrigin;
@@ -1373,7 +1490,7 @@ export function buildRallyWorld(
   // 4. HOGSBACK SAWMILL ROADSIDE LUMBER YARD (authentic forestry rally landmark alongside S-curve)
   const sawmillGroup = new THREE.Group();
   root.add(sawmillGroup);
-  const visualGround = new VisualGround([terrainMesh, roadMesh]);
+  const visualGround = new VisualGround([terrainMesh, shoulderApronMesh, roadMesh]);
   const yardFootprints: { x: number; z: number; r: number }[] = [];
 
   const isClearOfSawmillYards = (x: number, z: number, pad = 1.5) => {
@@ -1455,15 +1572,26 @@ export function buildRallyWorld(
   windsockMesh.position.set(sockSpot.x, sockSpot.y + 7.8, sockSpot.z);
   sawmillGroup.add(windsockMesh);
 
-  // Two Timber Gantry Arches at Sawmill Entry & Exit + Summit Finish Banner
-  const buildTimberGantry = (pos: THREE.Vector3, tangent: THREE.Vector3, bannerColor: number) => {
+  // Two Timber Gantry Arches at Start, Checkpoints, Sawmill Entry/Exit & Summit Finish
+  const buildTimberGantry = (
+    pos: THREE.Vector3,
+    tangent: THREE.Vector3,
+    bannerColor: number,
+    bannerTex?: THREE.CanvasTexture | null,
+    attachLights = false
+  ): StartLightsController | undefined => {
     const g = new THREE.Group();
     const postGeo = new THREE.BoxGeometry(0.55, 6.2, 0.55);
     const beamGeo = new THREE.BoxGeometry(12.4, 0.65, 0.65);
     const braceGeo = new THREE.BoxGeometry(0.35, 2.4, 0.35);
-    const signGeo = new THREE.BoxGeometry(6.4, 1.1, 0.16);
-    const signMat = new THREE.MeshStandardMaterial({ color: bannerColor, roughness: 0.7 });
+    const signGeo = new THREE.BoxGeometry(6.8, 1.25, 0.16);
+    const signMat = new THREE.MeshStandardMaterial({
+      map: bannerTex ?? undefined,
+      color: bannerTex ? 0xffffff : bannerColor,
+      roughness: 0.68,
+    });
     disposables.push(postGeo, beamGeo, braceGeo, signGeo, signMat);
+    if (bannerTex) disposables.push(bannerTex);
 
     const pL = new THREE.Mesh(postGeo, nature.pineBark);
     pL.position.set(-5.6, 3.1, 0);
@@ -1493,24 +1621,86 @@ export function buildRallyWorld(
     sign.position.set(0, 5.2, 0);
     g.add(sign);
 
+    let lightsCtrl: StartLightsController | undefined;
+    if (attachLights) {
+      const tree = createStartLightTree();
+      tree.group.position.set(0, 4.1, 0);
+      g.add(tree.group);
+      disposables.push(...tree.disposables);
+      lightsCtrl = tree.controller;
+    }
+
     g.position.copy(pos);
     g.lookAt(pos.x + tangent.x, pos.y + tangent.y, pos.z + tangent.z);
     root.add(g);
+    return lightsCtrl;
   };
+
+  // Rally START gantry, live 4-lamp countdown lights, painted START line & flanking flags
+  const r345Start = track.getSampleAtDistance(RALLY_START_LINE_DIST_M);
+  const startLights = buildTimberGantry(
+    r345Start.position,
+    r345Start.tangent,
+    0xb03a2e,
+    createRallyBannerTexture('R345 CLASSIC', 'STAGE START · 5.2 KM', '#E0A82E'),
+    true
+  );
+  const startLineStrip = createRoadLineMesh(track, RALLY_START_LINE_DIST_M, 3.6, 'START', FORD.roadOffsetM);
+  root.add(startLineStrip.mesh);
+  disposables.push(...startLineStrip.disposables);
+  addStartFinishFlankProps(track, RALLY_START_LINE_DIST_M, 3.6, root, disposables, false);
+  solidColliders.push(
+    {
+      kind: 'circle',
+      x: r345Start.position.x - r345Start.right.x * 5.6,
+      z: r345Start.position.z - r345Start.right.z * 5.6,
+      radius: 0.42,
+    },
+    {
+      kind: 'circle',
+      x: r345Start.position.x + r345Start.right.x * 5.6,
+      z: r345Start.position.z + r345Start.right.z * 5.6,
+      radius: 0.42,
+    }
+  );
 
   // Mark the valley, pass and plateau sector boundaries as visible stage checkpoints.
   for (const sector of STAGE_SECTORS.slice(0, -1)) {
     if (sector.zone === 'switchbacks' || sector.zone === 'sawmill') continue;
     const checkpoint = track.getSampleAtDistance(sector.endM);
-    buildTimberGantry(checkpoint.position, checkpoint.tangent, 0x62726b);
+    buildTimberGantry(
+      checkpoint.position,
+      checkpoint.tangent,
+      0x62726b,
+      createRallyBannerTexture(sector.zone.toUpperCase(), `${Math.round(sector.endM)}M CHECKPOINT`, '#6EE7B7')
+    );
   }
 
   const sEntry = track.getSampleAtDistance(SAWMILL_ENTRY_DISTANCE);
-  buildTimberGantry(sEntry.position, sEntry.tangent, 0xb03a2e);
+  buildTimberGantry(
+    sEntry.position,
+    sEntry.tangent,
+    0xb03a2e,
+    createRallyBannerTexture('SAWMILL PASS', 'CAUTION · NARROW', '#E0A82E')
+  );
   const sExit = track.getSampleAtDistance(SAWMILL_EXIT_DISTANCE);
-  buildTimberGantry(sExit.position, sExit.tangent, 0xd89c36);
+  buildTimberGantry(
+    sExit.position,
+    sExit.tangent,
+    0xd89c36,
+    createRallyBannerTexture('FOREST ENTRY', 'SLIPPERY CLAY', '#E0A82E')
+  );
   const sFinish = track.getSampleAtDistance(STAGE_TOTAL_METERS - 12);
-  buildTimberGantry(sFinish.position, sFinish.tangent, 0xe6b432);
+  buildTimberGantry(
+    sFinish.position,
+    sFinish.tangent,
+    0xe6b432,
+    createRallyBannerTexture('STAGE FINISH', 'R345 HOGSBACK SUMMIT', '#B03A2E')
+  );
+  const finishLineStrip = createRoadLineMesh(track, STAGE_TOTAL_METERS - 12, 3.6, 'FINISH', FORD.roadOffsetM);
+  root.add(finishLineStrip.mesh);
+  disposables.push(...finishLineStrip.disposables);
+  addStartFinishFlankProps(track, STAGE_TOTAL_METERS - 12, 3.6, root, disposables, true);
 
   // Red & white striped oil drums + stacked tires along Sawmill Pass shoulders (outside driving edge)
   const drumGeo = new THREE.CylinderGeometry(0.42, 0.42, 1.15, 10);
@@ -2396,6 +2586,27 @@ export function buildRallyWorld(
   }
   root.add(plateauRouteCueGroup);
 
+  // Full-stage rally directional signage (chevrons, hairpin warnings, ford warning, splits, distance boards, delineators)
+  populateRallySignage(track, root, barriers, disposables, {
+    totalDistanceM: STAGE_TOTAL_METERS,
+    roadHalfWidthAt: (dist, width) => {
+      const fw = fordWeight(dist);
+      return fw > 0.01 ? THREE.MathUtils.lerp(3.6, width * 0.5, fw) : 3.6;
+    },
+    splitDistancesM: [1300, 2600, 3900],
+    startDistanceM: RALLY_START_LINE_DIST_M,
+    finishDistanceM: STAGE_TOTAL_METERS - 12,
+    waterDriftDistanceM: FORD.distanceM,
+    culledZonesM: [
+      [FORD.distanceM - 16, FORD.distanceM + 16],
+      [SAWMILL_ENTRY_DISTANCE - 18, SAWMILL_ENTRY_DISTANCE + 18],
+      [SAWMILL_EXIT_DISTANCE - 18, SAWMILL_EXIT_DISTANCE + 18],
+      [405, 475],
+      [685, 755],
+      [1005, 1095],
+    ],
+  });
+
   // 7. VOLUMETRIC AMATHOLE MIST BANKS, RAVINE WISPS & DRIFTING LOCAL VEIL
   const createAmatholeMistRibbonTexture = (): THREE.CanvasTexture => {
     const canvas = document.createElement('canvas');
@@ -2792,6 +3003,7 @@ export function buildRallyWorld(
     occluders,
     barriers,
     solidColliders: new StaticObstacleGrid(solidColliders),
+    startLights,
     windsockMesh,
     mistMesh,
     sunbeamMeshes,

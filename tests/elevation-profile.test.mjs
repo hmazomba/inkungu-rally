@@ -90,14 +90,11 @@ test('sampleElevationProfileAtProgress interpolates cleanly and getAltitudeGainM
   assert.equal(getAltitudeGainM(1300), 780);
 });
 
-test('ElevationProfileMiniMap renders clean static SVG without backdrop-filter or pulsing dots', () => {
-  const comp = readFileSync(path.join(root, 'components', 'ElevationProfileMiniMap.tsx'), 'utf8');
+test('RallyHud omits ElevationProfileMiniMap and redundant altitude gain readout', () => {
   const hud = readFileSync(path.join(root, 'components', 'RallyHud.tsx'), 'utf8');
 
-  assert.equal(comp.includes('backdrop-blur'), false);
-  assert.equal(comp.includes('backdrop-filter'), false);
-  assert.equal(comp.includes('animate-pulse'), false);
-  assert.equal(comp.includes('MIST FOREST'), true);
-  assert.equal(hud.includes('ElevationProfileMiniMap'), true);
-  assert.equal(hud.includes('getAltitudeGainM'), true);
+  assert.equal(hud.includes('ElevationProfileMiniMap'), false);
+  assert.equal(hud.includes('getAltitudeGainM'), false);
+  assert.equal(hud.includes('backdrop-blur'), false);
+  assert.equal(hud.includes('animate-pulse'), false);
 });

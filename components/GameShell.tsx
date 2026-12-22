@@ -1,10 +1,18 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Play, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeftRight, Map, Play, Trash2, Volume2, VolumeX } from 'lucide-react';
 import RallyViewport from './RallyViewport';
 import RallyHud from './RallyHud';
 import ReplayOverlay from './ReplayOverlay';
+import RaceBuilderOverlay from './builder/RaceBuilderOverlay';
+import {
+  CustomStageRecipe,
+  deleteCustomStage,
+  loadCustomStages,
+  reverseCustomStageRecipe,
+  saveCustomStage,
+} from '@/lib/rally/builder/customStageStore';
 import { PACE_NOTES, STAGE_TOTAL_METERS } from '@/lib/rally/trackSpline';
 import { getNextCameraMode } from '@/lib/rally/cameraModes';
 import {
@@ -18,10 +26,16 @@ import {
   saveBestReplay,
 } from '@/lib/rally/replay';
 import {
+  getStageMeta,
+  KATBERG_SPLIT_DISTANCES_M,
+  STAGE_CATALOG,
+} from '@/lib/rally/stages/katbergTimberRun';
+import {
   CAR_SPECS,
   CameraMode,
   ControlInputs,
   GamePhase,
+  StageId,
   TelemetrySnapshot,
   VEHICLE_CATALOG,
   VehicleId,
@@ -64,6 +78,10 @@ function formatTime(sec: number): string {
 
 export default function GameShell() {
   const [phase, setPhase] = useState<GamePhase>('title');
+  const [selectedStage, setSelectedStage] = useState<StageId>('alice-hogsback');
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [customStages, setCustomStages] = useState<CustomStageRecipe[]>([]);
+  const [activeCustomRecipe, setActiveCustomRecipe] = useState<CustomStageRecipe | null>(null);
   const [cameraMode, setCameraMode] = useState<CameraMode>('auto');
   const [selectedVehicle, setSelectedVehicle] = useState<VehicleId>('brz');
   const [vehicleLoading, setVehicleLoading] = useState(false);
@@ -103,17 +121,24 @@ export default function GameShell() {
   const replaySeekCounterRef = useRef(0);
   const replayTimeRef = useRef(0);
 
+  const stageMeta = getStageMeta(selectedStage);
+  const radarCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageSplitDistances =
+    selectedStage === 'alice-hogsback' ? ([1300, 2600, 3900] as const) : KATBERG_SPLIT_DISTANCES_M;
+
   useEffect(() => {
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
-      const saved = loadBestReplay();
-      if (saved) setBestReplay(saved);
+      const saved = loadBestReplay(stageMeta.bestReplayKey);
+      setBestReplay(saved);
+      setLastReplay(null);
+      setCustomStages(loadCustomStages());
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [stageMeta.bestReplayKey]);
 
   const touchInputsRef = useRef<ControlInputs>({
     throttle: 0,
@@ -152,12 +177,12 @@ export default function GameShell() {
     setLastReplay(recording);
     setBestReplay((prev) => {
       if (!prev || recording.totalTimeSec <= prev.totalTimeSec) {
-        saveBestReplay(recording);
+        saveBestReplay(recording, stageMeta.bestReplayKey);
         return recording;
       }
       return prev;
     });
-  }, []);
+  }, [stageMeta.bestReplayKey]);
 
   const handleStartReplay = useCallback(
     (recording: ReplayRecording, isBest: boolean, returnTo: 'title' | 'paused' | 'finished') => {
@@ -222,6 +247,8 @@ export default function GameShell() {
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#181412]">
       <RallyViewport
+        stageId={selectedStage}
+        customRecipe={activeCustomRecipe}
         phase={phase}
         cameraMode={cameraMode}
         selectedVehicle={selectedVehicle}
@@ -230,6 +257,7 @@ export default function GameShell() {
         resetToken={resetToken}
         touchInputsRef={touchInputsRef}
         rewindHeldRef={rewindHeldRef}
+        radarCanvasRef={radarCanvasRef}
         onTelemetry={setTelemetry}
         onFinishStage={handleFinishStage}
         onTogglePause={handleTogglePause}
@@ -264,9 +292,9 @@ export default function GameShell() {
 
           <div className="max-w-xl my-auto">
             <svg
-              viewBox="0 0 540 96"
+              viewBox="0 0 560 96"
               className="w-full max-w-[460px] h-auto mb-4"
-              aria-label="Alice to Hogsback: Inkungu Rally"
+              aria-label={`${stageMeta.name}: Inkungu Rally`}
             >
               <text
                 x="2"
@@ -275,10 +303,14 @@ export default function GameShell() {
                 fontFamily="var(--font-display), sans-serif"
                 fontWeight="800"
                 fontStyle="italic"
-                fontSize="50"
+                fontSize="48"
                 letterSpacing="1"
               >
-                ALICE TO HOGSBACK
+                {selectedStage === 'katberg-timber-run'
+                  ? 'KATBERG TIMBER RUN'
+                  : selectedStage === 'katberg-timber-run-rev'
+                    ? 'KATBERG REVERSE'
+                    : 'ALICE TO HOGSBACK'}
               </text>
               <text
                 x="4"
@@ -294,11 +326,117 @@ export default function GameShell() {
               </text>
             </svg>
 
+            {/* Stage Selector Strip (+ 4th Builder Tab) */}
+            <div className="mb-3 max-w-xl">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {STAGE_CATALOG.map((stage) => {
+                  const active = selectedStage === stage.id;
+                  return (
+                    <button
+                      key={stage.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedStage(stage.id);
+                        setActiveCustomRecipe(null);
+                      }}
+                      className={`text-left px-3 py-2 rounded-md border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#E0A82E] border-[#F7E3A6] text-[#181412]'
+                          : 'bg-[#1C1714]/85 border-white/12 text-[#D5CBC2] hover:bg-[#2A221E] hover:text-white'
+                      }`}
+                    >
+                      <div className="text-xs font-bold truncate">{stage.shortName}</div>
+                      <div className="text-[10px] opacity-85 font-mono-tabular">
+                        {(stage.distanceM / 1000).toFixed(1)} km · {stage.elevationLabel}
+                      </div>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setBuilderOpen(true)}
+                  className={`text-left px-3 py-2 rounded-md border transition-colors cursor-pointer ${
+                    selectedStage === 'custom-osm-stage'
+                      ? 'bg-[#E0A82E] border-[#F7E3A6] text-[#181412]'
+                      : 'bg-[#1C1714]/85 border-[#E0A82E]/45 text-[#F5EFEA] hover:bg-[#2A221E]'
+                  }`}
+                >
+                  <div className="text-xs font-bold flex items-center gap-1 truncate">
+                    <Map className="w-3 h-3 shrink-0" />
+                    <span>Builder</span>
+                  </div>
+                  <div className="text-[10px] opacity-85 font-mono-tabular">
+                    2-Point OSM
+                  </div>
+                </button>
+              </div>
+
+              {customStages.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {customStages.slice(0, 4).map((cs) => {
+                    const isSelected = selectedStage === 'custom-osm-stage' && activeCustomRecipe?.id === cs.id;
+                    return (
+                      <div
+                        key={cs.id}
+                        className={`flex items-center rounded-md border text-[11px] ${
+                          isSelected
+                            ? 'bg-[#E0A82E] border-[#F7E3A6] text-[#181412]'
+                            : 'bg-[#1C1714]/85 border-white/12 text-[#EAE2DA]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveCustomRecipe(cs);
+                            setSelectedStage('custom-osm-stage');
+                          }}
+                          className="px-2.5 py-1 flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <span className="text-[9px] font-bold px-1 rounded bg-black/25">CUSTOM</span>
+                          <span className="font-semibold max-w-[120px] truncate">{cs.name}</span>
+                          <span className="font-mono-tabular opacity-80">{(cs.distanceM / 1000).toFixed(1)}k</span>
+                        </button>
+                        <button
+                          type="button"
+                          title="Reverse stage"
+                          onClick={() => {
+                            const rev = reverseCustomStageRecipe(cs);
+                            const next = saveCustomStage(rev);
+                            setCustomStages(next);
+                            setActiveCustomRecipe(rev);
+                            setSelectedStage('custom-osm-stage');
+                          }}
+                          className="px-1.5 py-1 opacity-75 hover:opacity-100 cursor-pointer"
+                        >
+                          <ArrowLeftRight className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Delete custom stage"
+                          onClick={() => {
+                            const next = deleteCustomStage(cs.id);
+                            setCustomStages(next);
+                            if (activeCustomRecipe?.id === cs.id) {
+                              setActiveCustomRecipe(null);
+                              setSelectedStage('alice-hogsback');
+                            }
+                          }}
+                          className="pr-2 pl-1 py-1 opacity-75 hover:opacity-100 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {/* Vehicle Selector Strip */}
             <div className="mb-4 max-w-xl">
-              <div className="text-[11px] font-semibold tracking-wider text-[#C8BEB5] mb-1.5">
-                CAR{vehicleLoading ? ' · Loading...' : ''}
-              </div>
+              {vehicleLoading && (
+                <div className="text-[11px] text-[#C8BEB5] mb-1.5">Loading vehicle...</div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                 {VEHICLE_CATALOG.map((car) => {
                   const active = selectedVehicle === car.id;
@@ -345,7 +483,7 @@ export default function GameShell() {
           </div>
 
           <div className="pl-12 sm:pl-14 text-[11px] text-[#C8BEB5] tracking-wide">
-            WASD Drive · Space Handbrake · Z Rewind · C Cam · R Reset · Esc Pause
+            WASD · Space Handbrake · Z Rewind · C Cam · R Reset · Esc
           </div>
         </div>
       )}
@@ -363,6 +501,9 @@ export default function GameShell() {
           onResetStage={() => setResetToken((n) => n + 1)}
           touchInputsRef={touchInputsRef}
           rewindHeldRef={rewindHeldRef}
+          radarCanvasRef={radarCanvasRef}
+          splitDistancesM={stageSplitDistances}
+          minimapLabel={stageMeta.name}
         />
       )}
 
@@ -377,7 +518,6 @@ export default function GameShell() {
           muted={muted}
           onTogglePlay={handleToggleReplayPlay}
           onSeek={handleSeekReplay}
-          onJump={handleJumpReplay}
           onSetSpeed={setReplaySpeed}
           onSetCameraAngle={setReplayCameraAngle}
           onToggleMute={() => setMuted((m) => !m)}
@@ -390,28 +530,6 @@ export default function GameShell() {
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4">
           <div className="w-full max-w-sm rounded-xl bg-[#1A1614] border border-white/15 p-5 text-[#F5EFEA]">
             <h2 className="font-display italic text-2xl font-bold text-white">Paused</h2>
-
-            <div className="mt-3">
-              <div className="text-[11px] font-semibold tracking-wider text-[#B5AAA2] mb-1">
-                CAR
-              </div>
-              <div className="grid grid-cols-1 gap-1">
-                {VEHICLE_CATALOG.map((car) => (
-                  <button
-                    key={car.id}
-                    type="button"
-                    onClick={() => setSelectedVehicle(car.id)}
-                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium text-left truncate border transition-colors cursor-pointer ${
-                      selectedVehicle === car.id
-                        ? 'bg-[#B03A2E] border-[#E0A82E] text-white'
-                        : 'bg-white/6 border-white/10 text-[#D5CBC2] hover:bg-white/12'
-                    }`}
-                  >
-                    {car.name}
-                  </button>
-                ))}
-              </div>
-            </div>
 
             <div className="mt-4 flex flex-col gap-2">
               <button
@@ -522,6 +640,22 @@ export default function GameShell() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* 2-POINT OSM RACE BUILDER OVERLAY */}
+      {builderOpen && (
+        <RaceBuilderOverlay
+          onClose={() => setBuilderOpen(false)}
+          onSavedStagesChange={setCustomStages}
+          onLaunchRecipe={(recipe) => {
+            setActiveCustomRecipe(recipe);
+            setSelectedStage('custom-osm-stage');
+            setBuilderOpen(false);
+            setFinishStats(null);
+            setResetToken((n) => n + 1);
+            setPhase('playing');
+          }}
+        />
       )}
     </main>
   );

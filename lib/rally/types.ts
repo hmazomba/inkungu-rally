@@ -1,5 +1,11 @@
 export type GamePhase = 'title' | 'playing' | 'paused' | 'finished' | 'replay';
 
+export type StageId =
+  | 'alice-hogsback'
+  | 'katberg-timber-run'
+  | 'katberg-timber-run-rev'
+  | 'custom-osm-stage';
+
 export type StageZone = 'drift' | 'switchbacks' | 'sawmill' | 'forest' | 'plateau';
 
 export type SurfaceType = 'dry_clay' | 'water_drift' | 'pine_needles' | 'mossy_stone';
@@ -199,6 +205,18 @@ export interface TelemetrySnapshot {
   gripFactor?: number;
   isRewinding?: boolean;
   rewindAvailableSec?: number;
+  stageId?: StageId;
+  splitDelta?: {
+    sector: number;
+    distanceM: number;
+    deltaSec: number | null;
+    elapsedSec: number;
+  } | null;
+  countdown?: {
+    label: '3' | '2' | '1' | 'GO';
+    litCount: number; // 1, 2, 3 during countdown, 4 on GO
+    isGo: boolean;
+  } | null;
 }
 
 export interface ControlInputs {
