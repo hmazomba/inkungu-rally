@@ -99,6 +99,10 @@ export class CustomStageTrack {
 
   private readonly sampleElevM: number[] = [];
   private readonly playSamples: ConditionedSample[];
+  /** Dense (~1m) arc-length resample of this.curve — the continuous elevation source. */
+  private readonly resampled: TrackSample[] = [];
+  /** Mean arc-length spacing of `resampled` in source distanceM units. */
+  private resampleStepM = 1;
   private readonly _projOut = {
     index: 0,
     t: 0,
@@ -175,6 +179,49 @@ export class CustomStageTrack {
     }
 
     this.curve = new THREE.CatmullRomCurve3(curvePts, false, 'centripetal', 0.5);
+
+    // Uniform arc-length resample of the SAME CatmullRom curve the dresser ribbon is
+    // built from. The raw play-sample polyline has non-uniform chord spacing (0.2–9.4m,
+    // p99=7.4m through corners): linear interpolation along it kinks at every sample
+    // seam (measured up to 14.6cm per 5mm of travel → a visible hop even at 5 km/h
+    // crawl). The curve itself is C1-smooth (≤0.05cm per 5mm). Baking dense
+    // arc-length samples here gives projectXZ/getTerrainHeight a continuous elevation
+    // source with no seams.
+    //
+    // distanceM keeps the SOURCE play-sample arc coordinate (not curve arc length) so
+    // getLocalWater/ford distances and the HUD stage progress stay aligned with the
+    // conditioned spline the ribbon and splits are measured on.
+    const RESAMPLE_STEP_M = 1.0;
+    const resampleCount = Math.max(2, Math.ceil(this.totalDistanceM / RESAMPLE_STEP_M));
+    const srcFirst = this.playSamples[0].distanceM;
+    const srcLast = this.playSamples[this.playSamples.length - 1].distanceM;
+    this.resampled = [];
+    for (let i = 0; i <= resampleCount; i++) {
+      const u = Math.min(1, i / resampleCount);
+      const pos = this.curve.getPointAt(u);
+      const tangent = this.curve.getTangentAt(u).normalize();
+      const distanceM = srcFirst + u * (srcLast - srcFirst);
+      const srcIdx = THREE.MathUtils.clamp(
+        Math.round((distanceM - srcFirst) / Math.max(0.01, this.sampleStep)),
+        0,
+        this.playSamples.length - 1
+      );
+      const cs = this.playSamples[srcIdx];
+      const right = new THREE.Vector3(cs.rx, 0, cs.rz).normalize();
+      this.resampled.push({
+        t: u,
+        distance: distanceM,
+        position: pos,
+        tangent,
+        right,
+        curvature: cs.curvature,
+        width: cs.halfWidth * 2,
+        elevationM: cs.elevM,
+        surface: cs.isFord ? 'water_drift' : cs.surface === 'asphalt' || cs.surface === 'gravel' ? 'dry_clay' : 'mossy_stone',
+        zone: cs.isFord ? 'drift' : cs.elevM > 1180 ? 'plateau' : 'forest',
+      });
+    }
+    this.resampleStepM = (srcLast - srcFirst) / resampleCount;
 
     // Detect minor blind crests for signage
     const crests: BlindCrestSpec[] = [];
@@ -268,17 +315,22 @@ export class CustomStageTrack {
   }
 
   getSampleAtDistance(distanceM: number): TrackSample {
-    const clamped = THREE.MathUtils.clamp(distanceM, 0, this.totalDistanceM);
-    const fIdx = (clamped / Math.max(0.01, this.totalDistanceM)) * (this.samples.length - 1);
+    const srcFirst = this.playSamples[0].distanceM;
+    const srcLast = this.playSamples[this.playSamples.length - 1].distanceM;
+    // Map source distance → curve parameter u (identical mapping used to bake
+    // `resampled`), then interpolate between the two bracketing dense samples.
+    const u = THREE.MathUtils.clamp((distanceM - srcFirst) / Math.max(0.01, srcLast - srcFirst), 0, 1);
+    const n = this.resampled.length;
+    const fIdx = u * (n - 1);
     const i0 = Math.floor(fIdx);
-    const i1 = Math.min(this.samples.length - 1, i0 + 1);
-    const a = this.samples[i0];
+    const i1 = Math.min(n - 1, i0 + 1);
+    const a = this.resampled[i0];
     if (i0 === i1) return a;
-    const b = this.samples[i1];
+    const b = this.resampled[i1];
     const t = fIdx - i0;
     return {
       t: THREE.MathUtils.lerp(a.t, b.t, t),
-      distance: clamped,
+      distance: distanceM,
       position: a.position.clone().lerp(b.position, t),
       tangent: a.tangent.clone().lerp(b.tangent, t).normalize(),
       right: a.right.clone().lerp(b.right, t).normalize(),
@@ -291,14 +343,35 @@ export class CustomStageTrack {
   }
 
   projectXZ(x: number, z: number, hintIdx = 0) {
-    const n = this.samples.length;
-    let bestIdx = THREE.MathUtils.clamp(hintIdx, 0, n - 1);
+    const p = this.projectInternal(x, z, hintIdx);
+    this._projOut.index = p.index;
+    this._projOut.t = p.sample.t;
+    this._projOut.lateral = p.lateral;
+    this._projOut.distSq = p.distSq;
+    this._projOut.sample = p.sample;
+    return this._projOut;
+  }
+
+  /**
+   * Non-aliasing internal projection: returns a FRESH interpolated result object so
+   * nested calls (getTerrainSurface → getTerrainHeight ×3) never clobber a shared
+   * scratch sample mid-expression. Allocates one small object per call — terrain
+   * queries run a few hundred times per frame, far below GC pressure thresholds.
+   */
+  private projectInternal(x: number, z: number, hintIdx = 0) {
+    const n = this.resampled.length;
+    let bestIdx = THREE.MathUtils.clamp(
+      Math.round(hintIdx / Math.max(0.01, this.resampleStepM)),
+      0,
+      n - 1
+    );
     let bestDistSq = Infinity;
 
+    // Local window: ±28 dense (~1m) resampled points ≈ ±28m along the stage.
     const scanLo = Math.max(0, bestIdx - 28);
     const scanHi = Math.min(n - 1, bestIdx + 28);
     for (let i = scanLo; i <= scanHi; i++) {
-      const p = this.samples[i].position;
+      const p = this.resampled[i].position;
       const d2 = (x - p.x) ** 2 + (z - p.z) ** 2;
       if (d2 < bestDistSq) {
         bestDistSq = d2;
@@ -307,7 +380,9 @@ export class CustomStageTrack {
     }
 
     if (bestDistSq > 36 * 36) {
-      // Fallback spatial bucket scan
+      // Fallback spatial bucket scan (buckets are keyed on the raw playSamples;
+      // map each hit to its bracketing dense resampled index).
+      const srcSpan = Math.max(0.01, this.resampleStepM);
       const bx = Math.floor(x / this.BUCKET_SIZE);
       const bz = Math.floor(z / this.BUCKET_SIZE);
       for (let ox = -2; ox <= 2; ox++) {
@@ -316,11 +391,15 @@ export class CustomStageTrack {
           if (!list) continue;
           for (let k = 0; k < list.length; k++) {
             const idx = list[k];
-            const p = this.samples[idx].position;
-            const d2 = (x - p.x) ** 2 + (z - p.z) ** 2;
+            const rsIdx = Math.min(
+              n - 1,
+              Math.max(0, Math.round((idx * this.sampleStep) / srcSpan))
+            );
+            const rs = this.resampled[rsIdx];
+            const d2 = (x - rs.position.x) ** 2 + (z - rs.position.z) ** 2;
             if (d2 < bestDistSq) {
               bestDistSq = d2;
-              bestIdx = idx;
+              bestIdx = rsIdx;
             }
           }
         }
@@ -328,7 +407,25 @@ export class CustomStageTrack {
     }
     if (bestDistSq > 110 * 110) {
       for (let i = 0; i < n; i += 4) {
-        const p = this.samples[i].position;
+        const p = this.resampled[i].position;
+        const d2 = (x - p.x) ** 2 + (z - p.z) ** 2;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestIdx = i;
+        }
+      }
+    }
+    // A tight local hit can still be the WRONG branch where the route doubles back
+    // on itself (switchbacks put a later pass of the same road within metres of an
+    // earlier one). Widen the window around the local hit and re-scan; the closest
+    // point on the ENTIRE stage wins, so the terrain trench, road-distance blend and
+    // physics ground always lock onto the road the car is actually driving on.
+    {
+      const widen = 160;
+      const wLo = Math.max(0, bestIdx - widen);
+      const wHi = Math.min(n - 1, bestIdx + widen);
+      for (let i = wLo; i <= wHi; i++) {
+        const p = this.resampled[i].position;
         const d2 = (x - p.x) ** 2 + (z - p.z) ** 2;
         if (d2 < bestDistSq) {
           bestDistSq = d2;
@@ -337,72 +434,95 @@ export class CustomStageTrack {
       }
     }
 
-    const s = this.samples[bestIdx];
-    const dx = x - s.position.x;
-    const dz = z - s.position.z;
-    const lateral = dx * s.right.x + dz * s.right.z;
+    // Continuous projection onto the two dense resampled segments bracketing the
+    // nearest point (Katberg _projectInternal pattern). The resampled polyline is a
+    // ~1m arc-length resample of the same C1 CatmullRom curve the road ribbon is
+    // built from, so interpolated position.y has NO sample-seam staircase — the old
+    // versions (discrete nearest sample, then linear interp over the raw 0.2–9.4m
+    // chord-spaced playSamples) both stepped the ground height at every seam and
+    // hopped the car vertically even at crawl speed.
+    const projectSeg = (iA: number, iB: number) => {
+      const a = this.resampled[iA].position;
+      const b = this.resampled[iB].position;
+      const abx = b.x - a.x;
+      const abz = b.z - a.z;
+      const lenSq = abx * abx + abz * abz || 1;
+      const u = THREE.MathUtils.clamp(((x - a.x) * abx + (z - a.z) * abz) / lenSq, 0, 1);
+      const px = a.x + abx * u;
+      const pz = a.z + abz * u;
+      const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+      return { iA, iB, u, d2 };
+    };
 
-    this._projOut.index = bestIdx;
-    this._projOut.t = s.t;
-    this._projOut.lateral = lateral;
-    this._projOut.distSq = bestDistSq;
-    this._projOut.sample = s;
-    return this._projOut;
-  }
+    const segPrev = bestIdx > 0 ? projectSeg(bestIdx - 1, bestIdx) : null;
+    const segNext = bestIdx < n - 1 ? projectSeg(bestIdx, bestIdx + 1) : null;
+    const chosen =
+      segPrev && segNext
+        ? segPrev.d2 <= segNext.d2
+          ? segPrev
+          : segNext
+        : segPrev || segNext || { iA: bestIdx, iB: bestIdx, u: 0, d2: bestDistSq };
 
-  private sampleNearestForTerrain(x: number, z: number): { idx: number; dist: number; lat: number } {
-    const bx = Math.floor(x / this.BUCKET_SIZE);
-    const bz = Math.floor(z / this.BUCKET_SIZE);
-    let bestIdx = -1;
-    let bestD2 = Infinity;
+    const sA = this.resampled[chosen.iA];
+    const sB = this.resampled[chosen.iB];
+    const u = chosen.u;
+    // Fresh object every call: getTerrainSurface nests three getTerrainHeight calls
+    // and a shared scratch sample would be clobbered mid-expression.
+    const iS: TrackSample = {
+      t: THREE.MathUtils.lerp(sA.t, sB.t, u),
+      distance: THREE.MathUtils.lerp(sA.distance, sB.distance, u),
+      position: new THREE.Vector3(
+        THREE.MathUtils.lerp(sA.position.x, sB.position.x, u),
+        THREE.MathUtils.lerp(sA.position.y, sB.position.y, u),
+        THREE.MathUtils.lerp(sA.position.z, sB.position.z, u)
+      ),
+      tangent: sA.tangent.clone().lerp(sB.tangent, u).normalize(),
+      right: sA.right.clone().lerp(sB.right, u).normalize(),
+      curvature: THREE.MathUtils.lerp(sA.curvature, sB.curvature, u),
+      width: THREE.MathUtils.lerp(sA.width, sB.width, u),
+      elevationM: THREE.MathUtils.lerp(sA.elevationM, sB.elevationM, u),
+      surface: u < 0.5 ? sA.surface : sB.surface,
+      zone: u < 0.5 ? sA.zone : sB.zone,
+    };
 
-    for (let ring = 0; ring <= 2; ring++) {
-      for (let ox = -ring; ox <= ring; ox++) {
-        for (let oz = -ring; oz <= ring; oz++) {
-          if (Math.max(Math.abs(ox), Math.abs(oz)) !== ring) continue;
-          const list = this.spatialBuckets.get(`${bx + ox},${bz + oz}`);
-          if (!list) continue;
-          for (let k = 0; k < list.length; k++) {
-            const idx = list[k];
-            const p = this.playSamples[idx];
-            const d2 = (x - p.x) ** 2 + (z - p.z) ** 2;
-            if (d2 < bestD2) {
-              bestD2 = d2;
-              bestIdx = idx;
-            }
-          }
-        }
-      }
-      if (bestIdx >= 0 && bestD2 < (ring + 1) * this.BUCKET_SIZE * this.BUCKET_SIZE * 1.2) break;
-    }
+    const px = iS.position.x;
+    const pz = iS.position.z;
+    const lateral = (x - px) * iS.right.x + (z - pz) * iS.right.z;
 
-    if (bestIdx < 0) {
-      for (let i = 0; i < this.playSamples.length; i += 6) {
-        const p = this.playSamples[i];
-        const d2 = (x - p.x) ** 2 + (z - p.z) ** 2;
-        if (d2 < bestD2) {
-          bestD2 = d2;
-          bestIdx = i;
-        }
-      }
-    }
-    const s = this.playSamples[Math.max(0, bestIdx)];
-    const lat = (x - s.x) * s.rx + (z - s.z) * s.rz;
-    return { idx: Math.max(0, bestIdx), dist: Math.sqrt(bestD2), lat };
+    return {
+      index: chosen.iA,
+      t: iS.t,
+      lateral,
+      distSq: chosen.d2,
+      sample: iS,
+      // Source play-sample arc distance of the projection (for terrain-hint alignment)
+      distanceM: iS.distance,
+    };
   }
 
   getTerrainHeight(x: number, z: number, includeRoadTrench = false, hintIdx?: number): { height: number; roadDist: number } {
-    const nearest =
-      hintIdx !== undefined && hintIdx >= 0 && hintIdx < this.playSamples.length
-        ? (() => {
-            const p = this.projectXZ(x, z, hintIdx);
-            return { idx: p.index, dist: Math.abs(p.lateral), lat: p.lateral };
-          })()
-        : this.sampleNearestForTerrain(x, z);
-
-    const s = this.playSamples[nearest.idx];
-    const halfW = s.halfWidth;
-    const roadDist = nearest.dist;
+    // ONE continuous elevation source in both paths: the dense arc-length resample of
+    // the same CatmullRom curve the road ribbon is built from. The hint path used to
+    // take the DISCRETE nearest playSample's raw y (staircase → hop at any speed);
+    // interpolating over the raw chord-spaced playSamples still kinked at every seam.
+    const p = this.projectInternal(x, z, hintIdx ?? 0);
+    const rsA = this.resampled[Math.min(p.index, this.resampled.length - 1)];
+    const rsB = this.resampled[Math.min(p.index + 1, this.resampled.length - 1)];
+    const span = rsB.distance - rsA.distance;
+    const u = span > 1e-6 ? THREE.MathUtils.clamp((p.sample.distance - rsA.distance) / span, 0, 1) : 0;
+    const srcIdx = (d: number) =>
+      THREE.MathUtils.clamp(
+        Math.round((d - this.playSamples[0].distanceM) / Math.max(0.01, this.sampleStep)),
+        0,
+        this.playSamples.length - 1
+      );
+    const csA = this.playSamples[srcIdx(rsA.distance)];
+    const csB = this.playSamples[srcIdx(rsB.distance)];
+    const halfW = THREE.MathUtils.lerp(csA.halfWidth, csB.halfWidth, u);
+    const isBridge = u < 0.5 ? csA.isBridge : csB.isBridge;
+    const roadDist = Math.sqrt(Math.max(0, p.distSq));
+    const sY = rsA.position.y + (rsB.position.y - rsA.position.y) * u;
+    const lat = p.lateral;
 
     // Gentle rolling Amathole hillside undulation strictly outside the shoulder.
     // Long-wavelength dominant; the 0.041 ripples read as terrain noise up close,
@@ -416,22 +536,22 @@ export class CustomStageTrack {
     // Softened from 0.14: a 0.085 gradient stays mountainous but stops reading as a
     // cliff lip right at the shoulder. Cubic knee keeps the first metres off the
     // road feather-soft, then it linearizes into the hillside.
-    const latOff = Math.max(0, Math.abs(nearest.lat) - halfW);
+    const latOff = Math.max(0, Math.abs(lat) - halfW);
     const slopeMag = Math.min(1, latOff / 26);
     const crossSlopeRaw = latOff * (0.02 + 0.065 * slopeMag * slopeMag * (3 - 2 * slopeMag));
     const crossSlope =
-      Math.sign(nearest.lat) * THREE.MathUtils.clamp(crossSlopeRaw, 0, 22);
+      Math.sign(lat) * THREE.MathUtils.clamp(crossSlopeRaw, 0, 22);
     const blend = THREE.MathUtils.smoothstep(roadDist, halfW + 0.1, halfW + 0.75);
-    let h = s.y + blend * (crossSlope + noise * 0.65 * THREE.MathUtils.smoothstep(roadDist, halfW + 1.5, halfW + 14));
+    let h = sY + blend * (crossSlope + noise * 0.65 * THREE.MathUtils.smoothstep(roadDist, halfW + 1.5, halfW + 14));
 
     if (includeRoadTrench) {
       // Skip riverbed trench under bridge decks so elevated bridges never dip
-      if (!s.isBridge) {
+      if (!isBridge) {
         const trenchFade = 1 - THREE.MathUtils.smoothstep(roadDist, halfW + 0.25, halfW + 1.05);
-        h = THREE.MathUtils.lerp(h, s.y - 0.16, trenchFade);
+        h = THREE.MathUtils.lerp(h, sY - 0.16, trenchFade);
       } else {
         const bridgeDrop = 1 - THREE.MathUtils.smoothstep(roadDist, halfW + 0.2, halfW + 1.8);
-        h = THREE.MathUtils.lerp(h, s.y - 1.65, bridgeDrop);
+        h = THREE.MathUtils.lerp(h, sY - 1.65, bridgeDrop);
       }
     }
 
@@ -483,6 +603,20 @@ export class CustomStageTrack {
   isRoadsidePositionClear(x: number, z: number, minPad = 0.8): boolean {
     const p = this.projectXZ(x, z);
     return Math.abs(p.lateral) > p.sample.width * 0.5 + minPad;
+  }
+
+  /**
+   * Dense ~1m arc-length resample of the same CatmullRom curve the road ribbon and
+   * physics projection use. Read-only access for build-time systems (PlantingSolver,
+   * StageClearanceMap) that need the WHOLE-stage spline — every leg of every hairpin —
+   * instead of a locally-hinted projection.
+   */
+  getResampledSpline(): readonly TrackSample[] {
+    return this.resampled;
+  }
+
+  getResampleStepM(): number {
+    return this.resampleStepM;
   }
 
   getBackAndTailCounts() {

@@ -117,7 +117,8 @@ export function buildPlateauRouteCues(track: RallyTrack): PlateauRouteCue[] {
 }
 
 // World-space variation keeps the long road and repeated rock meshes from tiling visibly.
-function applySurfaceDetail(
+// Exported so the custom stage builder's road ribbon gets the SAME gravel detail as R345.
+export function applySurfaceDetail(
   material: THREE.MeshStandardMaterial,
   scale: number,
   strength: number,

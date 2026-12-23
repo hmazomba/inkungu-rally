@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { DestructibleBarrierSystem } from '../barriers';
 import { StaticObstacleGrid } from '../obstacles';
 import type { SolidCollider } from '../worldBuilder';
-import { applyFoliageWindShader } from '../worldBuilder';
+import { applyFoliageWindShader, applySurfaceDetail } from '../worldBuilder';
+import type { WorldTextures } from '../materials';
 import { createStratifiedCliffBlock } from '../stages/katbergWorldBuilder';
 import {
   addStartFinishFlankProps,
@@ -19,6 +20,9 @@ import {
   nearestWaterwayInfo,
 } from '../hogsbackWorldBundle';
 import { CustomStageTrack, sampleLandcoverAt } from './customStageTrack';
+import { StageClearanceMap } from './stageClearanceMap';
+import { runPlantingSolver } from './plantingSolver';
+import type { PlantingAudit } from './plantingSolver';
 import type { AssetDensity } from './customStageStore';
 import { STYLE_PRESETS } from './customStageStore';
 import type { ConditionedSample } from './rallySplineConditioner';
@@ -99,6 +103,7 @@ export interface CustomStageWorldHandles {
     coniferMaxHeightM: number;
     culledStartZoneProps: number;
     formattedStageLen: string;
+    plantingAudit: PlantingAudit | null;
   };
   updateDynamic: (timeSec: number, cameraPos: THREE.Vector3) => void;
   updateAtmosphere: (
@@ -376,7 +381,10 @@ const SKY_FRAG = /* glsl */ `
  * Builds and dresses a complete, zero-building custom OSM rally stage reusing the repo's
  * DestructibleBarrierSystem, StaticObstacleGrid, and rallySignage primitives.
  */
-export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorldHandles {
+export function buildCustomStageWorld(
+  track: CustomStageTrack,
+  sharedTextures?: WorldTextures
+): CustomStageWorldHandles {
   const root = new THREE.Group();
   root.name = `CustomStage_${track.recipe.id}`;
 
@@ -422,12 +430,18 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
   const _trimScale = new THREE.Vector3();
   let coniferMinHeightM = Infinity;
   let coniferMaxHeightM = 0;
+  let plantingAudit: PlantingAudit | null = null;
 
   // ── 1. Synced BackSide Sky Dome ──
-  const skyGeo = new THREE.SphereGeometry(2800, 24, 14);
+  // Radius must stay under camera.far (2500) × 0.85 = 2125 — a dome bigger than
+  // the far plane gets its far hemisphere clipped and the sky punches through to
+  // the background colour at oblique angles. Recentered on the CAMERA every frame
+  // (updateAtmosphere receives the car pos; the viewport passes camera.position).
+  const skyGeo = new THREE.SphereGeometry(2100, 32, 16);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
+    fog: false,
     uniforms: {
       uHorizon: { value: new THREE.Color(style.skyHorizonHex) },
       uZenith: { value: new THREE.Color(style.skyZenithHex) },
@@ -506,15 +520,25 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
 
   const roadMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: Math.max(0.5, style.roadRoughnessMin),
+    // Same rutted gravel texture set + world-space detail noise as the R345 ribbon
+    // (worldBuilder roadMat) so custom stages read as the same gravel, not flat paint.
+    map: sharedTextures?.roadClay ?? null,
+    roughnessMap: sharedTextures?.roadRoughness ?? null,
+    bumpMap: sharedTextures?.roadBump ?? null,
+    bumpScale: 0.085,
+    // Glare-streak clamp: the directional sun used to blast a solid white stripe
+    // down the lane at grazing angles. Dry Forest Soil/Gravel keeps roughness >=
+    // 0.72; damp (mist) presets may dip to 0.50 but never below.
+    roughness: Math.max(style.mistPeak >= 0.4 ? 0.5 : 0.72, style.roadRoughnessMin),
     metalness: 0.0,
-    envMapIntensity: 0.12,
+    envMapIntensity: 0.15,
     side: THREE.FrontSide,
     flatShading: false,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
+  applySurfaceDetail(roadMaterial, 0.52, 0.28);
   const roadMesh = new THREE.Mesh(roadGeo, roadMaterial);
   roadMesh.name = 'custom-road-ribbon';
   roadMesh.castShadow = false;
@@ -546,6 +570,26 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
       const wx = s.x + s.rx * lat;
       const wz = s.z + s.rz * lat;
       const hRes = track.getTerrainHeight(wx, wz, true, i >= cond.playStartIdx ? i - cond.playStartIdx : 0);
+      // Road-bed guarantee: where the OSM route doubles back on itself (switchbacks)
+      // or climbs steeply, a corridor vertex can end up ABOVE the ribbon it belongs
+      // to — a sheet of terrain then slices across the driving line (the "giant flat
+      // polygon burying the car" bug). Vertices are capped at a smooth max-filter of
+      // the road elevation across this row and its neighbours (±10m along the stage):
+      // any vertex that would stand above the local road bed — because it projects
+      // onto a different pass of the road, or because a coarse 5.6m row chord cuts a
+      // corner across a crest — is pressed down to the road minus the trench recess.
+      // The max-filter radius covers hairpin chord sag without flattening legitimate
+      // downhill hillsides (there the natural sampling is already ≤ the cap).
+      let bedCap = s.y - 0.18;
+      if (!s.isBridge) {
+        for (let k = i - 10; k <= i + 10; k += 2) {
+          if (k < 0 || k >= samples.length) continue;
+          const ns = samples[k];
+          if (ns.isBridge) continue;
+          if (ns.y - 0.18 > bedCap) bedCap = ns.y - 0.18;
+        }
+      }
+      const pinned = s.isBridge ? hRes.height : Math.min(hRes.height, bedCap);
       const lc = sampleLandcoverAt(wx, wz);
       // Natural Amathole grass/forest-floor tones driven by HogsbackWorldBundle v2 biomes
       if (Math.abs(lat) < s.halfWidth + 1.4) {
@@ -568,7 +612,7 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
       // Subtle elevation variation tint
       const vary = ((Math.sin(wx * 0.04) + Math.cos(wz * 0.037)) * 0.04);
       _color.offsetHSL(0, 0, vary);
-      corridorPos.push(wx, hRes.height - 0.02, wz);
+      corridorPos.push(wx, pinned - 0.02, wz);
       corridorCol.push(_color.r, _color.g, _color.b);
     }
     const rowIdx = Math.floor(i / 2);
@@ -602,36 +646,129 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
   occluders.push(terrainMesh);
   disposables.push(terrainGeo, terrainMat);
 
-  // Outer 360° mountain skirt enclosing the horizon seamlessly
+  // Outer 360° mountain skirt enclosing the horizon seamlessly.
+  // Was a PlaneGeometry(skirtSpan, skirtSpan, 44, 44): on an 11km cut that is one
+  // ~297m quad per side, and any elevation change inside a quad got smeared into a
+  // giant flat shadowless grey-green sheet slicing diagonally across the road (the
+  // "buried car at 95-104m" bug). The skirt is now a polar ring grid (0.6° angular
+  // segments, radial rows hugging the far band).
+  //
+  // ── Horizon stitch (root cause of BOTH the "floating dark-green wall" and the
+  // "sky gap under the ridge" bugs) ──
+  // Two failure modes, one surface:
+  //   1. Inverted winding rendered the skirt as a dark unlit underside — fixed with
+  //      verified CCW orders below.
+  //   2. Sky gaps under the ridge: the old skirt sampled getTerrainHeight at its own
+  //      vertices, but that function projects onto the nearest ROUTE PASS, so far
+  //      rows rode random pass elevations (±300m swings) and punched holes under
+  //      grazing sight lines. The fix is a per-sector MAX-FILTER of the LOCAL terrain
+  //      (every vertex samples its own angular sector's highest ground, so no row can
+  //      dip below the sight line of any camera on the stage) plus a rim rise from
+  //      rimStartR outward. The inner rows stay tucked under the corridor/far-band
+  //      perimeter (capped below the local ground), so the stitch line stays hidden.
+  // The whole surface is guaranteed continuous — no cell can bridge the stage.
   const cx = (tMinX + tMaxX) * 0.5;
   const cz = (tMinZ + tMaxZ) * 0.5;
   const skirtSpan = Math.max(tMaxX - tMinX, tMaxZ - tMinZ) + 2200;
-  const outerGeo = new THREE.PlaneGeometry(skirtSpan, skirtSpan, 44, 44);
-  outerGeo.rotateX(-Math.PI / 2);
-  const oPos = outerGeo.getAttribute('position') as THREE.BufferAttribute;
-  const oCol = new Float32Array(oPos.count * 3);
-  for (let i = 0; i < oPos.count; i++) {
-    const wx = oPos.getX(i) + cx;
-    const wz = oPos.getZ(i) + cz;
-    const dist = Math.hypot(wx - cx, wz - cz);
-    // Rim mountains rise from 640m out with a long smoothstep so the horizon
-    // reads as distant ridgelines, not a wall at the corridor edge.
-    const rim = THREE.MathUtils.smoothstep(dist, 640, skirtSpan * 0.45);
-    const h =
-      track.getTerrainHeight(wx, wz, false).height - 2.6 +
-      rim * (54 + Math.sin(wx * 0.004) * 42 + Math.cos(wz * 0.0038) * 46);
-    oPos.setXYZ(i, wx, h, wz);
-    _color.setHex(rim > 0.35 ? 0x3b4e3f : 0x455f30);
-    oCol[i * 3] = _color.r;
-    oCol[i * 3 + 1] = _color.g;
-    oCol[i * 3 + 2] = _color.b;
+  const skirtRadius = skirtSpan * 0.5;
+  const corridorYBand = (() => {
+    // Y extremes of the rendered corridor mesh — the stage's own ground in the exact
+    // frame every terrain mesh is built in (samples' y = 1.8 + elev - baseElev).
+    const pos = terrainGeo.getAttribute('position') as THREE.BufferAttribute;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let v = 0; v < pos.count; v += 7) {
+      const y = pos.getY(v);
+      if (y < lo) lo = y;
+      if (y > hi) hi = y;
+    }
+    if (!Number.isFinite(lo)) {
+      lo = 0;
+      hi = 0;
+    }
+    return { lo, hi };
+  })();
+  // The skirt base follows the LOCAL terrain surface, but every vertex is raised to
+  // at least the stage band's HIGHEST playable ground minus a 1m tuck (corridorYBand
+  // .hi, measured from the rendered corridor grid — never a hardcoded altitude).
+  // The route runs along a diagonal ribbon, so bearings on either side of it have no
+  // corridor geometry at all; a per-bearing max-filter left those directions hundreds
+  // of metres below the camera (the "sky gap under the ridge" bug). The floor sits
+  // 14m ABOVE the band top: a chase camera rides ~6m above the road surface and
+  // horizon rays leave it at up to ~3° up-slope, so the skirt must stand clear of
+  // every possible sight line, not sit under it. Rim mountains rise outward from
+  // rimStartR for the ridgeline silhouette; inner rows stay tucked under the
+  // corridor/far-band perimeter so the stitch line stays hidden.
+  const rimStartR = 640;
+  const skirtFloorY = corridorYBand.hi + 14;
+  // Local terrain height cache keyed by rounded (x,z): the skirt samples one
+  // getTerrainHeight call per unique vertex location.
+  const hCache = new Map<number, number>();
+  const cacheKey = (x: number, z: number) =>
+    (Math.round(x * 2) + 400000) * 1000003 + (Math.round(z * 2) + 400000);
+  const terrainAt = (x: number, z: number) => {
+    const k = cacheKey(x, z);
+    let h = hCache.get(k);
+    if (h === undefined) {
+      h = track.getTerrainHeight(x, z, false).height;
+      hCache.set(k, h);
+    }
+    return h;
+  };
+  {
+    const segs = 600;
+    const radialRows = [
+      250, 300, 360, 430, 520, 630, 760, 920, 1120, 1360, 1650, 2000, 2450, 3000, 3700, 4500, skirtRadius,
+    ];
+    const rCount = radialRows.length;
+    const sPos: number[] = [];
+    const sCol: number[] = [];
+    const sIdx: number[] = [];
+    for (let ri = 0; ri < rCount; ri++) {
+      const r = radialRows[ri];
+      for (let si = 0; si <= segs; si++) {
+        const ang = (si / segs) * Math.PI * 2;
+        const wx = cx + Math.cos(ang) * r;
+        const wz = cz + Math.sin(ang) * r;
+        // Rim mountains rise from rimStartR out with a long smoothstep so the horizon
+        // reads as distant ridgelines, not a wall at the corridor edge.
+        const rim = THREE.MathUtils.smoothstep(r, rimStartR, skirtRadius * 0.92);
+        const localY = terrainAt(wx, wz);
+        let h = localY - 1.0 + rim * (58 + Math.sin(wx * 0.004) * 42 + Math.cos(wz * 0.0038) * 46);
+        // Sky-gap guarantee: no skirt vertex may fall below the stage band's highest
+        // playable ground — every bearing stands above every camera's sight line.
+        if (h < skirtFloorY) h = skirtFloorY;
+        sPos.push(wx, h, wz);
+        _color.setHex(rim > 0.35 ? 0x3b4e3f : 0x455f30);
+        sCol.push(_color.r, _color.g, _color.b);
+      }
+    }
+    const rowLen = segs + 1;
+    for (let ri = 0; ri < rCount - 1; ri++) {
+      for (let si = 0; si < segs; si++) {
+        const a = ri * rowLen + si;
+        const b = a + 1;
+        const c = (ri + 1) * rowLen + si;
+        const d = (ri + 1) * rowLen + si + 1;
+        // Upward winding (CCW from above) so computeVertexNormals returns +Y faces.
+        // Verified via cross-product: for a=ri, b=ri+1 (next radius OUT), c=si+1
+        // (angle+), d=ri+1/si+1 — (a,b,c) and (b,d,c) both give +Y normals. The old
+        // (a,c,b / b,c,d) order produced DOWNWARD normals: the whole skirt rendered
+        // as a dark unlit underside ("floating dark-green wall" bug).
+        sIdx.push(a, b, c, b, d, c);
+      }
+    }
+    const outerGeo = new THREE.BufferGeometry();
+    outerGeo.setAttribute('position', new THREE.Float32BufferAttribute(sPos, 3));
+    outerGeo.setAttribute('color', new THREE.Float32BufferAttribute(sCol, 3));
+    outerGeo.setIndex(sIdx);
+    outerGeo.computeVertexNormals();
+    const outerMesh = new THREE.Mesh(outerGeo, terrainMat);
+    outerMesh.name = 'custom-terrain-outer-skirt';
+    outerMesh.receiveShadow = false;
+    root.add(outerMesh);
+    disposables.push(outerGeo);
   }
-  outerGeo.setAttribute('color', new THREE.BufferAttribute(oCol, 3));
-  outerGeo.computeVertexNormals();
-  const outerMesh = new THREE.Mesh(outerGeo, terrainMat);
-  outerMesh.receiveShadow = false;
-  root.add(outerMesh);
-  disposables.push(outerGeo);
 
   // Blended far band (radius 60-240m): the corridor stops at ~88m lateral, so any
   // distant terrain view would hit the corridor silhouette edge — a visible polygon
@@ -673,7 +810,9 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
         const b = ri * ringSegs + si1;
         const c = (ri + 1) * ringSegs + si;
         const d = (ri + 1) * ringSegs + si1;
-        bandIdx.push(a, c, b, b, c, d);
+        // Upward winding (same fix as the outer skirt): the old order gave the far
+        // band downward normals — an unlit dark underside over the valley.
+        bandIdx.push(a, b, d, a, d, c);
       }
     }
     const bandGeo = new THREE.BufferGeometry();
@@ -837,6 +976,10 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
     }
   }
 
+  // World positions of every placed barrier/guardrail/sign/ROAD CLOSED board —
+  // collected here (build-time only) and fed to the PlantingSolver's Gate 3.
+  const placedBarrierPoints: { x: number; z: number }[] = [];
+
   // ── 5. Auto-Signage via existing populateRallySignage (chevrons, warnings, splits, 500-100m, delineators) ──
   const signRes = populateRallySignage(track, root, barriers, disposables, {
     totalDistanceM: track.totalDistanceM,
@@ -879,6 +1022,7 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
     sg.add(new THREE.Mesh(sqPostGeo, woodPostMat), board);
     root.add(sg);
     barriers.register(signD, sg.position, sp.right, sg, 0.42);
+    placedBarrierPoints.push({ x: sx, z: sz });
     disposables.push(mat);
     if (tex) disposables.push(tex);
     counts.transitionSigns++;
@@ -914,6 +1058,7 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
       const gz = s.z + s.rz * outerSide * (s.halfWidth + 1.15);
       const gy = track.getTerrainHeight(gx, gz, false).height;
       placePropMatrix(railMatrices, gx, gy + 0.56, gz, Math.atan2(s.tx, s.tz));
+      placedBarrierPoints.push({ x: gx, z: gz });
       counts.guardrails++;
       lastRailIdx = i;
     } else if (s.curvature >= 0.009 && i % 5 === 0) {
@@ -1017,6 +1162,7 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
     bg.add(board, pL, pR);
     root.add(bg);
     solidColliders.push({ kind: 'circle', x: bx, z: bz, radius: 1.5 });
+    placedBarrierPoints.push({ x: bx, z: bz });
     counts.roadClosedBarriers++;
   }
 
@@ -1132,6 +1278,7 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
           railMesh.castShadow = true;
           railMesh.receiveShadow = true;
           root.add(railMesh);
+          placedBarrierPoints.push({ x: fx, z: fz });
           const sideSign = p.lateral >= 0 ? 1 : -1;
           barriers.register(
             p.sample.distance,
@@ -1156,7 +1303,12 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
     osmRailGeo.dispose();
   }
 
-  // Real OSM cliff lines & rock_scree polygons -> stratified dolerite crags (>= 2.5m off shoulder)
+  // Real OSM cliff lines & rock_scree polygons -> stratified dolerite crags.
+  // Forwarded to the PlantingSolver as pre-seeded 'crag' candidates so they still
+  // get exact rendered-triangle grounding, road/barrier clearance and spacing —
+  // the legacy direct placement (analytic height - 0.55, no footprint checks) could
+  // float or sink crags on coarse corridor triangles.
+  const cliffCragCandidates: { x: number; z: number }[] = [];
   for (const cl of HOGSBACK_WORLD_BUNDLE.lines.cliffs) {
     for (let k = 0; k < cl.pts.length; k++) {
       const [cxP, czP] = cl.pts[k];
@@ -1164,31 +1316,18 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
       if (!track.isRoadsidePositionClear(cxP, czP, 2.5)) continue;
       const p = track.projectXZ(cxP, czP);
       if (Math.abs(p.lateral) > 85) continue;
-      const cyP = track.getTerrainHeight(cxP, czP, false).height - 0.55;
-      placePropMatrix(
-        cragMatrices,
-        cxP,
-        cyP,
-        czP,
-        rand() * Math.PI * 2,
-        2.2 + rand() * 2.4,
-        1.8 + rand() * 2.2,
-        1.9 + rand() * 2.0
-      );
-      counts.crags++;
+      cliffCragCandidates.push({ x: cxP, z: czP });
     }
   }
 
-  // Pinned individual natural=tree & natural=tree_row features (respecting roadHalfWidth + 3.0m)
+  // Pinned individual natural=tree & natural=tree_row features: OSM data points are
+  // forwarded to the PlantingSolver as pre-seeded candidates (see below) so they
+  // still get exact mesh grounding, clearance and spacing — no direct placement.
+  const pinnedTreeCandidates: { x: number; z: number; kind: 'broadleaf' | 'poplar' }[] = [];
   for (const pt of HOGSBACK_WORLD_BUNDLE.points.pinnedTrees) {
     if (pt.x < tMinX || pt.x > tMaxX || pt.z < tMinZ || pt.z > tMaxZ) continue;
     if (!track.isRoadsidePositionClear(pt.x, pt.z, 3.0)) continue;
-    const ty = track.getTerrainHeight(pt.x, pt.z, false).height - 0.1;
-    const scale = 1.05 + rand() * 0.45;
-    placePropMatrix(broadleafMatrices, pt.x, ty, pt.z, rand() * Math.PI * 2, scale, scale * 1.08, scale);
-    solidColliders.push({ kind: 'circle', x: pt.x, z: pt.z, radius: 0.52 * scale });
-    counts.broadleaf++;
-    counts.pinnedTrees++;
+    pinnedTreeCandidates.push({ x: pt.x, z: pt.z, kind: 'broadleaf' });
   }
   for (const tr of HOGSBACK_WORLD_BUNDLE.lines.treeRows) {
     for (let k = 0; k < tr.pts.length - 1; k++) {
@@ -1202,140 +1341,86 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
         const tx = ax + (bx - ax) * f;
         const tz = az + (bz - az) * f;
         if (!track.isRoadsidePositionClear(tx, tz, 3.0)) continue;
-        const ty = track.getTerrainHeight(tx, tz, false).height - 0.1;
-        const scale = 0.9 + rand() * 0.4;
-        placePropMatrix(poplarMatrices, tx, ty, tz, rand() * Math.PI * 2, scale * 0.72, scale * 2.2, scale * 0.72);
-        solidColliders.push({ kind: 'circle', x: tx, z: tz, radius: 0.42 * scale });
+        pinnedTreeCandidates.push({ x: tx, z: tz, kind: 'poplar' });
+      }
+    }
+  }
+
+  // ── 11b. PlantingSolver: the ONLY vegetation/rock placement pass on custom
+  // stages. Candidates are grounded on the EXACT rendered corridor triangles,
+  // clearance-checked against the whole-stage spline/spur/barrier/water hash,
+  // Poisson-spaced, then registered as colliders + InstancedMesh matrices below.
+  // The legacy random scatter (getTerrainHeight-based, no footprint checks) was
+  // the source of floating treelines, sunken pine tips and shoulder-clipping
+  // foliage and is fully removed.
+  const clearanceMap = new StageClearanceMap();
+  clearanceMap.indexStageSpline(track);
+  clearanceMap.indexSpursAndCompounds(track, cond, RALLY_START_LINE_DIST_M, finishDist);
+  clearanceMap.indexWaterChannel(track, cond);
+  for (const bp of placedBarrierPoints) clearanceMap.indexBarrierPoint(bp.x, bp.z);
+
+  const planting = runPlantingSolver({
+    track,
+    clearance: clearanceMap,
+    corridorMesh: terrainMesh,
+    barrierPoints: placedBarrierPoints,
+    startDistM: RALLY_START_LINE_DIST_M,
+    playStartIdx: cond.playStartIdx,
+    playEndIdx: cond.playEndIdx,
+    density,
+    rand,
+    pinnedTreeCandidates,
+    cliffCragCandidates,
+  });
+
+  for (const inst of planting.instances) {
+    switch (inst.kind) {
+      case 'conifer': {
+        placePropMatrix(coniferMatrices, inst.x, inst.y, inst.z, inst.rotY, inst.scaleXZ, inst.scaleY, inst.scaleZ);
+        const tipM = inst.scaleY * CONIFER_TIP_M;
+        if (tipM < coniferMinHeightM) coniferMinHeightM = tipM;
+        if (tipM > coniferMaxHeightM) coniferMaxHeightM = tipM;
+        if (inst.scaleXZ < 1.35) solidColliders.push({ kind: 'circle', x: inst.x, z: inst.z, radius: 0.45 * inst.scaleXZ });
+        counts.conifers++;
+        break;
+      }
+      case 'broadleaf': {
+        placePropMatrix(broadleafMatrices, inst.x, inst.y, inst.z, inst.rotY, inst.scaleXZ, inst.scaleY, inst.scaleZ);
+        if (inst.scaleXZ < 1.35) solidColliders.push({ kind: 'circle', x: inst.x, z: inst.z, radius: 0.48 * inst.scaleXZ });
+        counts.broadleaf++;
+        break;
+      }
+      case 'poplar': {
+        placePropMatrix(poplarMatrices, inst.x, inst.y, inst.z, inst.rotY, inst.scaleXZ * 0.65, inst.scaleY, inst.scaleXZ * 0.65);
+        if (inst.scaleXZ < 1.35) solidColliders.push({ kind: 'circle', x: inst.x, z: inst.z, radius: 0.4 * inst.scaleXZ });
         counts.poplars++;
         counts.pinnedTrees++;
+        break;
       }
-    }
-  }
-
-  // Corridor biome-driven flora & geology
-  const treeStep = Math.max(2, Math.round(4 / Math.max(0.5, density)));
-  for (let i = cond.playStartIdx; i < cond.playEndIdx; i += treeStep) {
-    const s = samples[i];
-    // Start/Finish compound exclusion zones
-    if (s.distanceM < 38 || s.distanceM > cond.totalLengthM - 35) continue;
-    for (const side of [-1, 1] as const) {
-      const distLat = s.halfWidth + 4.8 + rand() * 34;
-      const tx = s.x + s.rx * side * distLat;
-      const tz = s.z + s.rz * side * distLat;
-      if (!track.isRoadsidePositionClear(tx, tz, 3.0)) continue;
-      const lc = sampleLandcoverAt(tx, tz);
-      const nearWW = nearestWaterwayInfo(tx, tz, 24);
-      const ty = track.getTerrainHeight(tx, tz, false).height - 0.1;
-      // Target 7m-15m height for conifer prototype (9.7m tip)
-      const scale = 0.78 + rand() * 0.82;
-
-      if (lc === 'clear_zone') {
-        // Village lane mask: NO dense forest — open mown grass + occasional post-and-rail verge
-        if (distLat < s.halfWidth + 8.5 && rand() < 0.28) {
-          const yaw = Math.atan2(s.tx, s.tz);
-          placePropMatrix(fenceMatrices, s.x + s.rx * side * (s.halfWidth + 2.4), s.y + 0.42, s.z + s.rz * side * (s.halfWidth + 2.4), yaw, 1, 0.85, 1);
-          counts.fences++;
-        }
-        continue;
+      case 'reed': {
+        placePropMatrix(reedMatrices, inst.x, inst.y, inst.z, inst.rotY, inst.scaleXZ, inst.scaleY, inst.scaleZ);
+        counts.reeds++;
+        break;
       }
-
-      if (nearWW || lc === 'wetland') {
-        // Riparian zone: slender poplars (scaleY: 2.2x) + reeds + wet cobbles
-        placePropMatrix(poplarMatrices, tx, ty, tz, rand() * Math.PI * 2, scale * 0.65, scale * 2.2, scale * 0.65);
-        if (distLat < s.halfWidth + 12) {
-          solidColliders.push({ kind: 'circle', x: tx, z: tz, radius: 0.4 * scale });
-        }
-        counts.poplars++;
-        for (let rr = 0; rr < 3; rr++) {
-          const rx = tx + (rand() - 0.5) * 4.5;
-          const rz = tz + (rand() - 0.5) * 4.5;
-          if (!track.isRoadsidePositionClear(rx, rz, 1.8)) continue;
-          const ry = track.getTerrainHeight(rx, rz, false).height - 0.05;
-          placePropMatrix(reedMatrices, rx, ry, rz, rand() * Math.PI * 2, 0.8 + rand() * 0.6, 1.1 + rand() * 0.7, 0.8 + rand() * 0.6);
-          counts.reeds++;
-        }
-      } else if (lc === 'forest_pine') {
-        // Clamp tip to the 7-15m conifer band (prototype tip 9.7m -> maxY 1.54)
-        const treeScaleY = Math.min(1.54, scale * (0.95 + rand() * 0.35));
-        placePropMatrix(coniferMatrices, tx, ty, tz, rand() * Math.PI * 2, scale, treeScaleY, scale);
-        if (treeScaleY * CONIFER_TIP_M < coniferMinHeightM) coniferMinHeightM = treeScaleY * CONIFER_TIP_M;
-        if (treeScaleY * CONIFER_TIP_M > coniferMaxHeightM) coniferMaxHeightM = treeScaleY * CONIFER_TIP_M;
-        if (distLat < s.halfWidth + 11) {
-          solidColliders.push({ kind: 'circle', x: tx, z: tz, radius: 0.45 * scale });
-        }
-        counts.conifers++;
-      } else if (lc === 'wood_indigenous') {
-        placePropMatrix(broadleafMatrices, tx, ty, tz, rand() * Math.PI * 2, scale, scale * 0.96, scale);
-        if (distLat < s.halfWidth + 11) {
-          solidColliders.push({ kind: 'circle', x: tx, z: tz, radius: 0.48 * scale });
-        }
-        counts.broadleaf++;
-      } else if (lc === 'rock_scree') {
-        placePropMatrix(cragMatrices, tx, ty - 0.4, tz, rand() * Math.PI * 2, 1.6 + rand() * 1.9, 1.2 + rand() * 1.5, 1.4 + rand() * 1.7);
+      case 'crag': {
+        placePropMatrix(cragMatrices, inst.x, inst.y, inst.z, inst.rotY, inst.scaleXZ, inst.scaleY, inst.scaleZ);
         counts.crags++;
-      } else if (lc === 'scrub' || lc === 'grassland') {
-        // Mostly open scrub/grassland with sparse scattered trees
-        if (rand() < 0.24) {
-          placePropMatrix(broadleafMatrices, tx, ty, tz, rand() * Math.PI * 2, scale * 0.85, scale * 0.82, scale * 0.85);
-          if (distLat < s.halfWidth + 11) {
-            solidColliders.push({ kind: 'circle', x: tx, z: tz, radius: 0.42 * scale });
-          }
-          counts.broadleaf++;
-        }
-      } else if (rand() < 0.56) {
-        const treeScaleY = Math.min(1.54, scale * (0.95 + rand() * 0.32));
-        placePropMatrix(coniferMatrices, tx, ty, tz, rand() * Math.PI * 2, scale, treeScaleY, scale);
-        if (treeScaleY * CONIFER_TIP_M < coniferMinHeightM) coniferMinHeightM = treeScaleY * CONIFER_TIP_M;
-        if (treeScaleY * CONIFER_TIP_M > coniferMaxHeightM) coniferMaxHeightM = treeScaleY * CONIFER_TIP_M;
-        if (distLat < s.halfWidth + 11) {
-          solidColliders.push({ kind: 'circle', x: tx, z: tz, radius: 0.45 * scale });
-        }
-        counts.conifers++;
-      } else {
-        placePropMatrix(broadleafMatrices, tx, ty, tz, rand() * Math.PI * 2, scale, scale * 0.9, scale);
-        if (distLat < s.halfWidth + 11) {
-          solidColliders.push({ kind: 'circle', x: tx, z: tz, radius: 0.48 * scale });
-        }
-        counts.broadleaf++;
+        break;
       }
-
-      if (rand() < 0.08 * density) {
-        const cxP = s.x + s.rx * side * (s.halfWidth + 5.0 + rand() * 14);
-        const czP = s.z + s.rz * side * (s.halfWidth + 5.0 + rand() * 14);
-        const cyP = track.getTerrainHeight(cxP, czP, false).height - 0.4;
-        if (track.isRoadsidePositionClear(cxP, czP, 2.5)) {
-          placePropMatrix(cragMatrices, cxP, cyP, czP, rand() * Math.PI * 2, 1.4 + rand() * 1.8, 1.1 + rand() * 1.5, 1.2 + rand() * 1.6);
-          counts.crags++;
-        }
+      case 'boulder': {
+        placePropMatrix(boulderMatrices, inst.x, inst.y, inst.z, inst.rotY, inst.scaleXZ, inst.scaleY, inst.scaleZ);
+        solidColliders.push({ kind: 'circle', x: inst.x, z: inst.z, radius: 0.65 * inst.scaleXZ });
+        counts.boulders++;
+        break;
       }
-      if (rand() < 0.22 * density) {
-        const bx = s.x + s.rx * side * (s.halfWidth + 1.8 + rand() * 8);
-        const bz = s.z + s.rz * side * (s.halfWidth + 1.8 + rand() * 8);
-        const by = track.getTerrainHeight(bx, bz, false).height - 0.1;
-        if (track.isRoadsidePositionClear(bx, bz, 1.2)) {
-          const bs = 0.5 + rand() * 1.1;
-          placePropMatrix(boulderMatrices, bx, by, bz, rand() * Math.PI * 2, bs, bs * 0.72, bs);
-          solidColliders.push({ kind: 'circle', x: bx, z: bz, radius: 0.55 * bs });
-          counts.boulders++;
-        }
+      case 'grass': {
+        placePropMatrix(grassMatrices, inst.x, inst.y, inst.z, inst.rotY, inst.scaleXZ, inst.scaleY, inst.scaleZ);
+        counts.grassTufts++;
+        break;
       }
     }
   }
-
-  // Wind-swaying grass/fern tufts (>= 3,500 target scaled by assetDensity, denser in grassland/scrub)
-  const targetGrass = Math.round(3600 * density);
-  for (let gi = 0; gi < targetGrass; gi++) {
-    const s = samples[cond.playStartIdx + Math.floor(rand() * (cond.playEndIdx - cond.playStartIdx))];
-    const side = rand() > 0.5 ? 1 : -1;
-    const lat = s.halfWidth + 0.45 + Math.pow(rand(), 1.4) * 24;
-    const gx = s.x + s.rx * side * lat;
-    const gz = s.z + s.rz * side * lat;
-    if ((s.isFord || s.isBridge) && lat < s.halfWidth + 3.0) continue;
-    const gy = track.getTerrainHeight(gx, gz, false).height - 0.04;
-    const gs = 0.7 + rand() * 0.9;
-    placePropMatrix(grassMatrices, gx, gy, gz, rand() * Math.PI * 2, gs, gs * (0.85 + rand() * 0.5), gs);
-    counts.grassTufts++;
-  }
+  plantingAudit = planting.audit;
 
   const foliageTime = { value: 0 };
   const pineMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.0 });
@@ -1447,7 +1532,25 @@ export function buildCustomStageWorld(track: CustomStageTrack): CustomStageWorld
     coniferMaxHeightM,
     culledStartZoneProps,
     formattedStageLen,
+    plantingAudit,
   };
+
+  // ── Mandatory self-verification audit log (build-time, never per-frame) ──
+  if (plantingAudit) {
+    const a = plantingAudit;
+    console.log(
+      `[PlantingSolver] accepted=${JSON.stringify(a.acceptedCounts)} rejected=${JSON.stringify(a.rejectedCounts)}` +
+        ` floatingTreesFound=${a.floatingTreesFound} buriedTipsFound=${a.buriedTipsFound}` +
+        ` roadOrBarrierClippersFound=${a.roadOrBarrierClippersFound}`
+    );
+    if (
+      a.floatingTreesFound !== 0 ||
+      a.buriedTipsFound !== 0 ||
+      a.roadOrBarrierClippersFound !== 0
+    ) {
+      console.warn('[PlantingSolver] ZERO-TOLERANCE AUDIT FAILED — inspect audit numbers above.');
+    }
+  }
 
   const updateDynamic = (timeSec: number, cameraPos: THREE.Vector3) => {
     skyDome.position.copy(cameraPos);

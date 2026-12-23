@@ -562,7 +562,9 @@ export default function RallyViewport({
     }
 
     const { nature, cars, textures, dispose: disposeMaterials } = createWorldMaterials(renderer);
-    const customWorld = customTrack ? buildCustomStageWorld(customTrack) : null;
+    // Custom stages share the R345 rutted gravel texture set so the road reads
+    // identically across every stage (was flat vertex-color paint before).
+    const customWorld = customTrack ? buildCustomStageWorld(customTrack, textures) : null;
     const world = customWorld
       ? customWorld
       : katbergTrack
@@ -585,6 +587,92 @@ export default function RallyViewport({
     scene.add(playerHeadlights.group);
 
     let loggedStageSummary = false;
+
+    // One-shot ground-occlusion probe for the "giant flat polygon burying the car"
+    // report: while stageDistance is inside [90, 110] on a custom cut, cast a
+    // vertical ray from 50m above the car straight down against EVERY visible mesh
+    // (car rig and particle systems excluded) and log all hits top-to-bottom plus
+    // the mounted terrain-mesh inventory. Logs once per 5m distance bucket.
+    const _probeRay = new THREE.Raycaster();
+    const _probeDown = new THREE.Vector3(0, -1, 0);
+    const _probeOrigin = new THREE.Vector3();
+    const _probeBox = new THREE.Box3();
+    let lastProbeBucket = -1;
+    const runGroundOcclusionProbe = () => {
+      if (!customWorld) return;
+      const d = carState.distanceM;
+      if (d < 90 || d > 110) {
+        lastProbeBucket = -1;
+        return;
+      }
+      const bucket = Math.floor(d / 5);
+      if (bucket === lastProbeBucket) return;
+      lastProbeBucket = bucket;
+
+      _probeOrigin.set(_renderPos.x, _renderPos.y + 50, _renderPos.z);
+      _probeRay.set(_probeOrigin, _probeDown);
+      _probeRay.near = 0;
+      _probeRay.far = 120;
+      const targets: THREE.Object3D[] = [];
+      scene.traverse((o) => {
+        if (!(o as THREE.Mesh).isMesh) return;
+        if (!o.visible) return;
+        let p: THREE.Object3D | null = o;
+        while (p) {
+          if (!p.visible) return;
+          if (activePlayerRig && p === activePlayerRig.root) return; // exclude car rig
+          p = p.parent;
+        }
+        targets.push(o);
+      });
+      const hits = _probeRay.intersectObjects(targets, false);
+      hits.sort((a, b) => b.point.y - a.point.y);
+      const carY = _renderPos.y;
+      const rows = hits.map((h) => {
+        const mesh = h.object as THREE.Mesh;
+        const geo = mesh.geometry;
+        geo.computeBoundingBox();
+        const bb = geo.boundingBox;
+        const bbSize = bb
+          ? new THREE.Vector3().subVectors(bb.max, bb.min)
+          : new THREE.Vector3();
+        const mat = mesh.material as THREE.Material | THREE.Material[];
+        return {
+          name: mesh.name || '(unnamed)',
+          uuid: mesh.uuid.slice(0, 8),
+          parentName: mesh.parent?.name || '(root)',
+          hitY: Number(h.point.y.toFixed(3)),
+          deltaAboveCar: Number((h.point.y - carY).toFixed(3)),
+          vertexCount: geo.getAttribute('position')?.count ?? 0,
+          triangleCount: geo.index ? geo.index.count / 3 : (geo.getAttribute('position')?.count ?? 0) / 3,
+          side: Array.isArray(mat) ? mat[0].side : mat.side,
+          materialType: Array.isArray(mat) ? mat[0].type : mat.type,
+          faceNormal: h.face
+            ? [h.face.normal.x.toFixed(2), h.face.normal.y.toFixed(2), h.face.normal.z.toFixed(2)].join(',')
+            : 'n/a',
+          boundingBoxSize: [bbSize.x.toFixed(1), bbSize.y.toFixed(1), bbSize.z.toFixed(1)].join('x'),
+        };
+      });
+      const terrainMeshes: string[] = [];
+      scene.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh && /terrain|ground|skirt|corridor|band/i.test(o.name)) {
+          terrainMeshes.push(`${o.name}[${o.uuid.slice(0, 8)}]`);
+        }
+      });
+      console.info(
+        '[GroundOcclusionProbe] ' +
+          JSON.stringify({
+            stageDistanceM: Number(d.toFixed(1)),
+            carPos: [Number(_renderPos.x.toFixed(2)), Number(carY.toFixed(3)), Number(_renderPos.z.toFixed(2))],
+            hitCount: hits.length,
+            hitsAboveRoad: rows.filter((r) => r.deltaAboveCar > 0.05).length,
+            terrainMeshCount: terrainMeshes.length,
+            terrainMeshes,
+            hits,
+          })
+      );
+    };
+
     const maxSpotIntensity = customTrack
       ? 5.0
       : katbergTrack
@@ -1588,6 +1676,7 @@ export default function RallyViewport({
 
         const renderAlpha = accumulator / FIXED_DT;
         syncCarMeshes(renderAlpha);
+        runGroundOcclusionProbe();
 
         const sinY = Math.sin(renderYawNow);
         const cosY = Math.cos(renderYawNow);
@@ -2165,11 +2254,14 @@ export default function RallyViewport({
       _carFwdUniform.set(-Math.sin(renderYawNow), 0, -Math.cos(renderYawNow));
       applyStageAtmosphere(carState.elevationM, carState.distanceM, totalTime);
       skyMat.uniforms.uTime.value = totalTime;
+      // Custom-stage sky dome is camera-centred (radius 2100 < camera.far × 0.85):
+      // pass the camera position, not the car, so the dome never slides off-center
+      // when the chase camera pulls away from the car.
       world.updateAtmosphere(
         totalTime,
         fog.density,
         0,
-        _renderPos,
+        customWorld ? camera.position : _renderPos,
         _carFwdUniform,
         carState.speedMs,
         _atmosphere
