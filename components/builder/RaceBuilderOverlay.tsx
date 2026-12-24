@@ -120,11 +120,7 @@ export default function RaceBuilderOverlay({
     return conditionRallySpline(route, smoothing);
   }, [route, smoothing]);
 
-  useEffect(() => {
-    if (!manualName && conditioned?.autoStageName) {
-      setStageName(conditioned.autoStageName);
-    }
-  }, [conditioned?.autoStageName, manualName]);
+  const effectiveStageName = manualName ? stageName : (conditioned?.autoStageName || stageName);
 
   const getScale = useCallback(
     (w: number, h: number) => {
@@ -422,7 +418,7 @@ export default function RaceBuilderOverlay({
     };
     return {
       id: `custom_${hashRecipe(base)}`,
-      name: stageName.trim() || 'Hogsback Custom Cut',
+      name: effectiveStageName.trim() || 'Hogsback Custom Cut',
       createdAt: new Date().toISOString(),
       ...base,
       stylePreset,
@@ -572,7 +568,7 @@ export default function RaceBuilderOverlay({
           <label className="text-[10px] font-bold tracking-wider text-[#B5AAA2] uppercase">Stage Name</label>
           <input
             type="text"
-            value={stageName}
+            value={effectiveStageName}
             onChange={(e) => {
               setStageName(e.target.value);
               setManualName(e.target.value.trim().length > 0);

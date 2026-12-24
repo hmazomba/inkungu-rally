@@ -356,11 +356,14 @@ export class StaticObstacleGrid {
         pos.z += hit.nz * hit.overlap;
         const inward = velocity.x * hit.nx + velocity.z * hit.nz;
         if (inward < 0) {
+          const speedBefore = Math.hypot(velocity.x, velocity.z);
           impact = Math.max(impact, -inward);
           velocity.x -= hit.nx * inward;
           velocity.z -= hit.nz * inward;
-          velocity.x *= 0.55;
-          velocity.z *= 0.55;
+          const impactRatio = THREE.MathUtils.clamp(-inward / Math.max(speedBefore, 1), 0, 1);
+          const scrub = THREE.MathUtils.lerp(0.92, 0.55, impactRatio);
+          velocity.x *= scrub;
+          velocity.z *= scrub;
         }
       }
     }

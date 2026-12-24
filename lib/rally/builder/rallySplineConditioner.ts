@@ -49,6 +49,7 @@ export interface ConditionedStageSpline {
   /** Exact length of the straight finish braking run-out apron (65m). */
   finishApronM: number;
   smoothedCornerCount: number;
+  sharpCornersFilleted: number;
   maxGradeAfterSmooth: number;
   elevMinM: number;
   elevMaxM: number;
@@ -177,39 +178,125 @@ export function conditionRallySpline(
   const rdpTol = THREE.MathUtils.lerp(0.5, 2.8, sClamp);
   const simplified = rdpPoints(work, rdpTol);
 
-  // 2. Corner fillet insertion on turns > 22 deg
+  // 1b. Collapse ultra-short non-protected jitter segments (< 3.0m) that trap corner fillet radii
+  const preFillet: WorkPt[] = [];
+  for (let i = 0; i < simplified.length; i++) {
+    const p = simplified[i];
+    if (i === 0 || i === simplified.length - 1 || p.isFord || p.isBridge) {
+      preFillet.push(p);
+      continue;
+    }
+    const prev = preFillet[preFillet.length - 1];
+    if (Math.hypot(p.x - prev.x, p.z - prev.z) >= 3.0) {
+      preFillet.push(p);
+    }
+  }
+
+  // 2. Corner fillet insertion on turns > 20 deg, with hairpin loop-widening on acute turns (> 95 deg)
+  let sharpCornersFilleted = 0;
   const filleted: WorkPt[] = [];
-  if (simplified.length <= 2) {
-    filleted.push(...simplified);
+  if (preFillet.length <= 2) {
+    filleted.push(...preFillet);
   } else {
-    filleted.push(simplified[0]);
-    const filletScale = THREE.MathUtils.lerp(0.18, 0.42, sClamp);
-    for (let i = 1; i < simplified.length - 1; i++) {
-      const prev = simplified[i - 1];
-      const curr = simplified[i];
-      const next = simplified[i + 1];
+    filleted.push(preFillet[0]);
+    const filletScale = THREE.MathUtils.lerp(0.22, 0.44, sClamp);
+    for (let i = 1; i < preFillet.length - 1; i++) {
+      const prev = preFillet[i - 1];
+      const curr = preFillet[i];
+      const next = preFillet[i + 1];
       const v1x = curr.x - prev.x;
       const v1z = curr.z - prev.z;
       const v2x = next.x - curr.x;
       const v2z = next.z - curr.z;
       const l1 = Math.hypot(v1x, v1z);
       const l2 = Math.hypot(v2x, v2z);
-      if (l1 > 4 && l2 > 4) {
-        const cosA = THREE.MathUtils.clamp((v1x * v2x + v1z * v2z) / (l1 * l2), -1, 1);
-        const turnDeg = Math.acos(cosA) * (180 / Math.PI);
-        if (turnDeg > 22) {
-          const r = Math.min(l1, l2) * filletScale;
-          const ax = curr.x - (v1x / l1) * r;
-          const az = curr.z - (v1z / l1) * r;
-          const bx = curr.x + (v2x / l2) * r;
-          const bz = curr.z + (v2z / l2) * r;
+      if (l1 > 3.5 && l2 > 3.5) {
+        const u1x = v1x / l1;
+        const u1z = v1z / l1;
+        const u2x = v2x / l2;
+        const u2z = v2z / l2;
+        const cosA = THREE.MathUtils.clamp(u1x * u2x + u1z * u2z, -1, 1);
+        const turnRad = Math.acos(cosA);
+        const turnDeg = turnRad * (180 / Math.PI);
+        if (turnDeg > 20) {
+          const hw = surfaceToHalfWidth(curr.surface);
+          const minHairpinRadius = hw * 2.25;
+          const approxRadius = (Math.min(l1, l2) * filletScale) / Math.max(0.15, turnRad);
+          const isSharpHairpin = turnDeg > 68 || approxRadius < minHairpinRadius;
+          let r = Math.min(l1, l2) * filletScale;
+          let apexX = curr.x;
+          let apexZ = curr.z;
+          let ax = curr.x - u1x * r;
+          let az = curr.z - u1z * r;
+          let bx = curr.x + u2x * r;
+          let bz = curr.z + u2z * r;
           const ae = curr.elevM - ((curr.elevM - prev.elevM) / l1) * r;
           const be = curr.elevM + ((next.elevM - curr.elevM) / l2) * r;
-          for (const qt of [0, 0.33, 0.67, 1]) {
+
+          if (isSharpHairpin) {
+            sharpCornersFilleted++;
+            const tanHalf = Math.tan(Math.min(Math.PI * 0.44, turnRad * 0.5));
+            const desiredTangentDist = Math.max(r, minHairpinRadius * THREE.MathUtils.clamp(tanHalf, 0.85, 1.35));
+            r = Math.min(Math.min(l1, l2) * 0.48, desiredTangentDist);
+            ax = curr.x - u1x * r;
+            az = curr.z - u1z * r;
+            bx = curr.x + u2x * r;
+            bz = curr.z + u2z * r;
+
+            // Outer bisector (points outward from the inside of the turn)
+            let bisX = u1x - u2x;
+            let bisZ = u1z - u2z;
+            let bisLen = Math.hypot(bisX, bisZ);
+            if (bisLen < 1e-4) {
+              bisX = u1x;
+              bisZ = u1z;
+              bisLen = 1;
+            }
+            const bnx = bisX / bisLen;
+            const bnz = bisZ / bisLen;
+
+            const pushOut = THREE.MathUtils.clamp((turnDeg - 65) * 0.065, 1.2, hw * 1.45);
+            apexX = curr.x + bnx * pushOut;
+            apexZ = curr.z + bnz * pushOut;
+
+            // Prevent V-pinch on 95-180 deg switchbacks where tangent points a & b collapse together
+            if (turnDeg > 95) {
+              const abx = bx - ax;
+              const abz = bz - az;
+              const abLen = Math.hypot(abx, abz);
+              const minMouthWidth = hw * 2.8;
+              if (abLen < minMouthWidth) {
+                let px: number;
+                let pz: number;
+                if (abLen > 0.25) {
+                  px = abx / abLen;
+                  pz = abz / abLen;
+                } else {
+                  const cross = u1x * u2z - u1z * u2x;
+                  const side = cross >= 0 ? 1 : -1;
+                  px = -bnz * side;
+                  pz = bnx * side;
+                }
+                const halfSpread = (minMouthWidth - abLen) * 0.5;
+                ax -= px * halfSpread;
+                az -= pz * halfSpread;
+                bx += px * halfSpread;
+                bz += pz * halfSpread;
+                // Push apex out enough to form a smooth semicircular hairpin apron
+                const extraApex = Math.max(0, minHairpinRadius * 0.85 - pushOut);
+                apexX += bnx * extraApex;
+                apexZ += bnz * extraApex;
+              }
+            }
+          }
+
+          const stopCount = isSharpHairpin ? 7 : turnDeg > 42 ? 5 : 4;
+          for (let si = 0; si < stopCount; si++) {
+            const qt = si / (stopCount - 1);
             const u = 1 - qt;
             filleted.push({
-              x: u * u * ax + 2 * u * qt * curr.x + qt * qt * bx,
-              z: u * u * az + 2 * u * qt * curr.z + qt * qt * bz,
+              x: u * u * ax + 2 * u * qt * apexX + qt * qt * bx,
+              z: u * u * az + 2 * u * qt * apexZ + qt * qt * bz,
               elevM: u * u * ae + 2 * u * qt * curr.elevM + qt * qt * be,
               surface: curr.surface,
               isFord: curr.isFord,
@@ -221,7 +308,7 @@ export function conditionRallySpline(
       }
       filleted.push(curr);
     }
-    filleted.push(simplified[simplified.length - 1]);
+    filleted.push(preFillet[preFillet.length - 1]);
   }
 
   // Deduplicate ultra-close anchors before CatmullRomCurve3
@@ -270,12 +357,265 @@ export function conditionRallySpline(
     },
   ];
 
-  // 3. Centripetal CatmullRomCurve3 uniform arc-length resampling (~2.8m)
-  const curvePts = extendedAnchors.map((p) => new THREE.Vector3(p.x, p.elevM, p.z));
-  const curve = new THREE.CatmullRomCurve3(curvePts, false, 'centripetal', 0.5);
-  const fullWorldLen = curve.getLength();
-  const numSegs = Math.max(20, Math.round(fullWorldLen / RESAMPLE_STEP_M));
-  const stepM = fullWorldLen / numSegs;
+  // 3. Centripetal CatmullRomCurve3 + exact cumulative arc-length resampling (~2.8m)
+  // (Three.js default arcLengthDivisions=200 samples only once per ~50m on 10km stages, causing bunching in hairpins.)
+  const initialCurvePts = extendedAnchors.map((p) => new THREE.Vector3(p.x, p.elevM, p.z));
+  const initialCurve = new THREE.CatmullRomCurve3(initialCurvePts, false, 'centripetal', 0.5);
+  const denseCount = Math.max(600, Math.min(24000, extendedAnchors.length * 8));
+  const densePts = initialCurve.getPoints(denseCount);
+  const resampleExact = (pts: { x: number; y: number; z: number }[], targetStep: number) => {
+    const cumLen = new Float64Array(pts.length);
+    for (let i = 1; i < pts.length; i++) {
+      cumLen[i] = cumLen[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y, pts[i].z - pts[i - 1].z);
+    }
+    const totalLen = cumLen[pts.length - 1];
+    const segs = Math.max(20, Math.round(totalLen / targetStep));
+    const step = totalLen / segs;
+    const out: { x: number; y: number; z: number }[] = new Array(segs + 1);
+    let j = 0;
+    for (let i = 0; i <= segs; i++) {
+      const targetS = i === segs ? totalLen : i * step;
+      while (j + 1 < pts.length - 1 && cumLen[j + 1] < targetS) j++;
+      const s0 = cumLen[j];
+      const s1 = cumLen[j + 1];
+      const frac = s1 - s0 > 1e-6 ? THREE.MathUtils.clamp((targetS - s0) / (s1 - s0), 0, 1) : 0;
+      const a = pts[j];
+      const b = pts[j + 1];
+      out[i] = {
+        x: a.x + (b.x - a.x) * frac,
+        y: a.y + (b.y - a.y) * frac,
+        z: a.z + (b.z - a.z) * frac,
+      };
+    }
+    return { pts: out, totalLen, segs, step };
+  };
+
+  const initResampled = resampleExact(densePts, RESAMPLE_STEP_M);
+  const initWorldLen = initResampled.totalLen;
+  const initSegs = initResampled.segs;
+  const initStep = initResampled.step;
+
+  // Extract editable centerline arrays for hairpin neck-separation & curvature-limiting fairing
+  const fxArr: number[] = new Array(initSegs + 1);
+  const fzArr: number[] = new Array(initSegs + 1);
+  const feArr: number[] = new Array(initSegs + 1);
+  const fHwArr: number[] = new Array(initSegs + 1);
+  const fLocked: number[] = new Array(initSegs + 1); // 0 = pinned, 0.25 = ford/bridge soft-pin, 1 = free
+
+  for (let i = 0; i <= initSegs; i++) {
+    const p = initResampled.pts[i];
+    fxArr[i] = p.x;
+    fzArr[i] = p.z;
+    feArr[i] = p.y;
+    let bestSurf: GraphSurface = cleanAnchors[0].surface;
+    let bestD2 = Infinity;
+    let protectedPt = false;
+    for (let k = 0; k < cleanAnchors.length; k++) {
+      const a = cleanAnchors[k];
+      const d2 = (p.x - a.x) ** 2 + (p.z - a.z) ** 2;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestSurf = a.surface;
+      }
+      if ((a.isBridge || a.isFord) && d2 <= 20 * 20) protectedPt = true;
+    }
+    fHwArr[i] = surfaceToHalfWidth(bestSurf);
+    const isApronEdge = i <= 4 || i >= initSegs - 4;
+    fLocked[i] = isApronEdge ? 0 : protectedPt ? 0.25 : 1;
+  }
+
+  // 3b. Iterative hairpin opening (neck separation) + curvature-weighted Laplacian fairing
+  // Keeps straightaways and gentle sweepers faithful to OSM while widening pinched hairpins
+  // until every turn achieves radius >= halfWidth * 2.15 (~7.5-8.5m) with zero ribbon overlap.
+  const nPts = fxArr.length;
+  const nxArr = fxArr.slice();
+  const nzArr = fzArr.slice();
+  const minSafeRadiusMult = 2.6;
+  const separateHairpinNecks = () => {
+    const dispX = new Float64Array(nPts);
+    const dispZ = new Float64Array(nPts);
+    const hitCnt = new Float64Array(nPts);
+    for (let i = 4; i < nPts - 4; i++) {
+      let t1x = fxArr[i + 1] - fxArr[i - 1];
+      let t1z = fzArr[i + 1] - fzArr[i - 1];
+      const t1l = Math.hypot(t1x, t1z);
+      if (t1l < 1e-4) continue;
+      t1x /= t1l;
+      t1z /= t1l;
+
+      const maxLook = Math.min(nPts - 5, i + 36);
+      for (let j = i + 5; j <= maxLook; j++) {
+        const minSep = Math.max(fHwArr[i], fHwArr[j]) * 4.15;
+        const dx = fxArr[j] - fxArr[i];
+        const dz = fzArr[j] - fzArr[i];
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= minSep * minSep) continue;
+
+        let t2x = fxArr[j + 1] - fxArr[j - 1];
+        let t2z = fzArr[j + 1] - fzArr[j - 1];
+        const t2l = Math.hypot(t2x, t2z);
+        if (t2l < 1e-4) continue;
+        t2x /= t2l;
+        t2z /= t2l;
+
+        // Only separate opposing legs of the same hairpin / switchback (dot < -0.25)
+        if (t1x * t2x + t1z * t2z >= -0.25) continue;
+
+        const d = Math.sqrt(Math.max(1e-6, d2));
+        let ux = dx / d;
+        let uz = dz / d;
+        if (d < 0.25) {
+          ux = -t1z;
+          uz = t1x;
+        }
+        const push = Math.min(1.35, (minSep - d) * 0.45);
+        dispX[i] -= ux * push;
+        dispZ[i] -= uz * push;
+        hitCnt[i] += 1;
+        dispX[j] += ux * push;
+        dispZ[j] += uz * push;
+        hitCnt[j] += 1;
+      }
+    }
+    for (let i = 4; i < nPts - 4; i++) {
+      if (hitCnt[i] > 0 && fLocked[i] > 0) {
+        const w = fLocked[i] / hitCnt[i];
+        fxArr[i] += dispX[i] * w;
+        fzArr[i] += dispZ[i] * w;
+      }
+    }
+  };
+
+  let anyFairChange = false;
+  const maxIter = 56;
+  for (let iter = 0; iter < maxIter; iter++) {
+    // Separate opposing hairpin legs during early passes so final passes leave glassy smooth arcs
+    if (iter <= 36 && iter % 3 === 0) {
+      separateHairpinNecks();
+    }
+    let iterMoved = 0;
+    const rawW = new Float32Array(nPts);
+    for (let i = 1; i < nPts - 1; i++) {
+      const v1x = fxArr[i] - fxArr[i - 1];
+      const v1z = fzArr[i] - fzArr[i - 1];
+      const v2x = fxArr[i + 1] - fxArr[i];
+      const v2z = fzArr[i + 1] - fzArr[i];
+      const l1 = Math.hypot(v1x, v1z);
+      const l2 = Math.hypot(v2x, v2z);
+      if (l1 < 1e-4 || l2 < 1e-4) continue;
+      const cosA = THREE.MathUtils.clamp((v1x * v2x + v1z * v2z) / (l1 * l2), -1, 1);
+      const turnRad = Math.acos(cosA);
+      const localStep = (l1 + l2) * 0.5;
+      const thetaMax = localStep / (fHwArr[i] * minSafeRadiusMult);
+      if (turnRad > thetaMax * 0.45) {
+        const w = THREE.MathUtils.smoothstep(turnRad, thetaMax * 0.4, thetaMax * 0.9);
+        for (let k = -5; k <= 5; k++) {
+          const idx = i + k;
+          if (idx > 4 && idx < nPts - 5) {
+            const decay = Math.cos((k / 6) * (Math.PI * 0.5));
+            const cand = w * decay * decay;
+            if (cand > rawW[idx]) rawW[idx] = cand;
+          }
+        }
+      }
+    }
+    for (let i = 4; i < nPts - 4; i++) {
+      const alpha = rawW[i] * fLocked[i] * 0.48;
+      if (alpha > 0.002) {
+        const mx = (fxArr[i - 1] + fxArr[i + 1]) * 0.5;
+        const mz = (fzArr[i - 1] + fzArr[i + 1]) * 0.5;
+        const dx = (mx - fxArr[i]) * alpha;
+        const dz = (mz - fzArr[i]) * alpha;
+        nxArr[i] = fxArr[i] + dx;
+        nzArr[i] = fzArr[i] + dz;
+        const mv = Math.hypot(dx, dz);
+        if (mv > iterMoved) iterMoved = mv;
+        anyFairChange = true;
+      } else {
+        nxArr[i] = fxArr[i];
+        nzArr[i] = fzArr[i];
+      }
+    }
+    for (let i = 4; i < nPts - 4; i++) {
+      fxArr[i] = nxArr[i];
+      fzArr[i] = nzArr[i];
+    }
+    if (iter >= 28 && iterMoved < 0.01) break;
+  }
+
+  // Final micro-cleanup: eliminate any residual single-vertex spike (turn > 22 deg over 2.8m)
+  for (let pass = 0; pass < 12; pass++) {
+    let fixedAny = false;
+    for (let i = 5; i < nPts - 5; i++) {
+      if (fLocked[i] <= 0) continue;
+      const v1x = fxArr[i] - fxArr[i - 1];
+      const v1z = fzArr[i] - fzArr[i - 1];
+      const v2x = fxArr[i + 1] - fxArr[i];
+      const v2z = fzArr[i + 1] - fzArr[i];
+      const l1 = Math.hypot(v1x, v1z);
+      const l2 = Math.hypot(v2x, v2z);
+      if (l1 < 1e-4 || l2 < 1e-4) continue;
+      const cosA = THREE.MathUtils.clamp((v1x * v2x + v1z * v2z) / (l1 * l2), -1, 1);
+      const turnRad = Math.acos(cosA);
+      if (turnRad > 0.34) { // ~19.5 deg
+        const mx = (fxArr[i - 1] + fxArr[i + 1]) * 0.5;
+        const mz = (fzArr[i - 1] + fzArr[i + 1]) * 0.5;
+        fxArr[i] += (mx - fxArr[i]) * 0.5;
+        fzArr[i] += (mz - fzArr[i]) * 0.5;
+        fixedAny = true;
+        anyFairChange = true;
+      }
+    }
+    if (!fixedAny) break;
+  }
+
+  // Build final exact arc-length-parameterized samples directly from the faired centerline
+  let finalPts = initResampled.pts;
+  let numSegs = initSegs;
+  let stepM = initStep;
+  if (anyFairChange) {
+    const fairedCtrl: { x: number; y: number; z: number }[] = [];
+    for (let i = 0; i < nPts; i++) {
+      if (fairedCtrl.length === 0 || i === nPts - 1) {
+        fairedCtrl.push({ x: fxArr[i], y: feArr[i], z: fzArr[i] });
+      } else {
+        const prev = fairedCtrl[fairedCtrl.length - 1];
+        if (Math.hypot(fxArr[i] - prev.x, fzArr[i] - prev.z) >= 0.45) {
+          fairedCtrl.push({ x: fxArr[i], y: feArr[i], z: fzArr[i] });
+        }
+      }
+    }
+    const finalRes = resampleExact(fairedCtrl, RESAMPLE_STEP_M);
+    finalPts = finalRes.pts;
+    numSegs = finalRes.segs;
+    stepM = finalRes.step;
+
+    // Gentle post-resample cap on any residual tight step > 20 deg without altering spacing
+    for (let sp = 0; sp < 10; sp++) {
+      let touched = false;
+      for (let i = 5; i < finalPts.length - 5; i++) {
+        const prev = finalPts[i - 1];
+        const curr = finalPts[i];
+        const next = finalPts[i + 1];
+        const v1x = curr.x - prev.x;
+        const v1z = curr.z - prev.z;
+        const v2x = next.x - curr.x;
+        const v2z = next.z - curr.z;
+        const l1 = Math.hypot(v1x, v1z);
+        const l2 = Math.hypot(v2x, v2z);
+        if (l1 < 0.2 || l2 < 0.2) continue;
+        const cosA = THREE.MathUtils.clamp((v1x * v2x + v1z * v2z) / (l1 * l2), -1, 1);
+        const ang = Math.acos(cosA);
+        if (ang > 0.35) { // ~20 deg
+          const w = THREE.MathUtils.clamp((ang - 0.3) * 0.85, 0.25, 0.48);
+          curr.x += ((prev.x + next.x) * 0.5 - curr.x) * w;
+          curr.z += ((prev.z + next.z) * 0.5 - curr.z) * w;
+          touched = true;
+        }
+      }
+      if (!touched) break;
+    }
+  }
 
   const baseElevM = cleanAnchors[0].elevM;
   const rawSamples: {
@@ -289,8 +629,7 @@ export function conditionRallySpline(
   }[] = [];
 
   for (let i = 0; i <= numSegs; i++) {
-    const t = i / numSegs;
-    const p = curve.getPointAt(t);
+    const p = finalPts[i];
     let bestSurf: GraphSurface = cleanAnchors[0].surface;
     let bestD2 = Infinity;
     let isFord = false;
@@ -585,6 +924,7 @@ export function conditionRallySpline(
     startApronM: START_APRON_M,
     finishApronM: FINISH_APRON_M,
     smoothedCornerCount,
+    sharpCornersFilleted,
     maxGradeAfterSmooth,
     elevMinM: Number.isFinite(elevMinM) ? elevMinM : baseElevM,
     elevMaxM: Number.isFinite(elevMaxM) ? elevMaxM : baseElevM,

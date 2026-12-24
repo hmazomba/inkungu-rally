@@ -180,7 +180,7 @@ export const KATBERG_SURFACE_OVERRIDES: Record<KatbergSurfaceKey, KatbergSurface
     key: 'gravel',
     label: 'GRAVEL',
     lateralGrip: 0.94,
-    rollingDrag: 0.34,
+    rollingDrag: 0.50,
     visualRoughness: 0.006,
     roughnessMapValue: 0.92,
     bumpScale: 0.048,
@@ -189,8 +189,8 @@ export const KATBERG_SURFACE_OVERRIDES: Record<KatbergSurfaceKey, KatbergSurface
   rocky_gravel: {
     key: 'rocky_gravel',
     label: 'GRAVEL',
-    lateralGrip: 0.87,
-    rollingDrag: 0.42,
+    lateralGrip: 0.88,
+    rollingDrag: 0.58,
     visualRoughness: 0.011,
     roughnessMapValue: 0.96,
     bumpScale: 0.072,
@@ -1189,7 +1189,6 @@ export class KatbergTrack {
     const p = this._projectInternal(x, z, hintIdx ?? 0);
     const halfW = p.halfW;
     const absLat = Math.abs(p.lateral);
-    const sideSign = p.lateral >= 0 ? 1 : -1;
     const roadY = p.roadY;
 
     // Anti-bury guardrail (when includeRoadTrench=true): recess terrain vertices smoothly to roadY - 0.16m
@@ -1204,28 +1203,18 @@ export class KatbergTrack {
       return this._terrainOut;
     }
 
-    // Uphill cliff gallery on +right side, open valley drop on -right side (flipped naturally if reversed)
-    const hillSign = this.reversed ? -sideSign : sideSign;
-    const noise = fbm2D(x * 0.011, z * 0.011, 3) - 0.48;
-    const hillRamp = THREE.MathUtils.smoothstep(absLat, halfW + 0.6, halfW + 12.0);
-    const slopeLat = Math.max(0, absLat - halfW - 0.6);
-    const cliffStart = this.reversed ? 1150 : 2400;
-    const cliffEnd = this.reversed ? 2400 : 3650;
-    const cliffBlend =
-      THREE.MathUtils.smoothstep(p.interpDist, cliffStart - 20, cliffStart + 20) *
-      (1 - THREE.MathUtils.smoothstep(p.interpDist, cliffEnd - 20, cliffEnd + 20));
-    const ridgeNormal =
-      hillSign > 0
-        ? THREE.MathUtils.clamp(slopeLat * 0.24, 0, 14)
-        : -THREE.MathUtils.clamp(slopeLat * 0.18, 0, 16);
-    const ridgeCliff =
-      hillSign > 0
-        ? THREE.MathUtils.clamp(slopeLat * 0.52, 0, 26)
-        : -THREE.MathUtils.clamp(slopeLat * 0.34, 0, 28);
-    const ridgeExtra = THREE.MathUtils.lerp(ridgeNormal, ridgeCliff, cliffBlend);
+    // Continuous rounded Afromontane highland hills — ZERO sideSign (+1/-1) cliffs or discontinuous flips
+    const broadHills = (fbm2D(x * 0.0018, z * 0.0018, 4) - 0.5) * 42;
+    const midRolls = (fbm2D(x * 0.0055, z * 0.0055, 3) - 0.5) * 14;
+    const microRolls = (fbm2D(x * 0.016, z * 0.016, 2) - 0.5) * 2.4;
+    const hillOffset = broadHills + midRolls + microRolls;
 
-    const macroHill = noise * Math.min(22, absLat * 0.38) * hillRamp;
-    const naturalY = (includeRoadTrench ? roadY - 0.06 : roadY) + ridgeExtra + macroHill;
+    // Smooth lateral cross-fade from road edge elevation into continuous rolling hills (no sign jump!)
+    const hillRamp = THREE.MathUtils.smoothstep(absLat, halfW + 0.6, halfW + 32.0);
+    const baseRoadY = includeRoadTrench ? roadY - 0.08 : roadY;
+    const gentleRise = Math.min(18, Math.max(0, absLat - halfW - 6) * 0.14);
+    const naturalY = baseRoadY + (hillOffset + gentleRise * (fbm2D(x * 0.003, z * 0.003, 2) - 0.25)) * hillRamp;
+
     this._terrainOut.height = includeRoadTrench
       ? THREE.MathUtils.lerp(recessY, naturalY, shoulderBlend)
       : naturalY;

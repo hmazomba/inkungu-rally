@@ -172,6 +172,7 @@ export interface CarPhysicsState {
   impactShake: number;
   hitstopTimer: number;
   topSpeedKmh: number;
+  brakePressure?: number;
 }
 
 export interface RivalState {
@@ -196,39 +197,51 @@ export interface RivalState {
 interface BlendedSurfaceProps {
   lateralGrip: number;
   rollingDrag: number;
+  brakeGripMult: number;
+  viscousDrag: number;
   visualRoughness: number;
 }
 
 const SURFACE_PROPS: Record<SurfaceType, BlendedSurfaceProps> = {
-  dry_clay: { lateralGrip: 1.0, rollingDrag: 0.32, visualRoughness: 0.005 },
-  water_drift: { lateralGrip: 0.74, rollingDrag: 0.88, visualRoughness: 0.002 },
-  pine_needles: { lateralGrip: 0.72, rollingDrag: 0.39, visualRoughness: 0.004 },
-  mossy_stone: { lateralGrip: 0.86, rollingDrag: 0.34, visualRoughness: 0.008 },
+  dry_clay: { lateralGrip: 0.93, rollingDrag: 0.45, brakeGripMult: 0.85, viscousDrag: 0.0, visualRoughness: 0.005 },
+  water_drift: { lateralGrip: 0.74, rollingDrag: 1.60, brakeGripMult: 0.55, viscousDrag: 0.08, visualRoughness: 0.002 },
+  pine_needles: { lateralGrip: 0.82, rollingDrag: 0.62, brakeGripMult: 0.76, viscousDrag: 0.015, visualRoughness: 0.004 },
+  mossy_stone: { lateralGrip: 0.89, rollingDrag: 0.75, brakeGripMult: 0.72, viscousDrag: 0.02, visualRoughness: 0.008 },
+};
+
+const OFF_ROAD_DRAG = {
+  lateralGrip: 0.80,
+  rollingDrag: 2.40,
+  brakeGripMult: 0.50,
+  viscousDrag: 0.10,
+  visualRoughness: 0.022,
 };
 
 /**
- * Smoothly blends lateralGrip, rollingDrag, and visualRoughness across surface boundaries
- * using THREE.MathUtils.smoothstep over 8m (+/-4m) transition zones — zero height steps.
+ * Smoothly blends lateralGrip, rollingDrag, brakeGripMult, viscousDrag, and visualRoughness
+ * across surface boundaries using THREE.MathUtils.smoothstep over 8m (+/-4m) transition zones.
  */
 function sampleBlendedSurface(distanceM: number, waterWeight: number): BlendedSurfaceProps {
   const blend8m = (boundary: number) => THREE.MathUtils.smoothstep(distanceM, boundary - 4, boundary + 4);
 
-  // Start in dry_clay
   let grip = SURFACE_PROPS.dry_clay.lateralGrip;
   let drag = SURFACE_PROPS.dry_clay.rollingDrag;
+  let brakeMult = SURFACE_PROPS.dry_clay.brakeGripMult;
+  let viscous = SURFACE_PROPS.dry_clay.viscousDrag;
   let rough = SURFACE_PROPS.dry_clay.visualRoughness;
 
   if (distanceM < 300) {
     const wDrift = waterWeight;
     grip = THREE.MathUtils.lerp(SURFACE_PROPS.dry_clay.lateralGrip, SURFACE_PROPS.water_drift.lateralGrip, wDrift);
     drag = THREE.MathUtils.lerp(SURFACE_PROPS.dry_clay.rollingDrag, SURFACE_PROPS.water_drift.rollingDrag, wDrift);
+    brakeMult = THREE.MathUtils.lerp(SURFACE_PROPS.dry_clay.brakeGripMult, SURFACE_PROPS.water_drift.brakeGripMult, wDrift);
+    viscous = THREE.MathUtils.lerp(SURFACE_PROPS.dry_clay.viscousDrag, SURFACE_PROPS.water_drift.viscousDrag, wDrift);
     rough = THREE.MathUtils.lerp(
       SURFACE_PROPS.dry_clay.visualRoughness,
       SURFACE_PROPS.water_drift.visualRoughness,
       wDrift
     );
   } else {
-    // Clay transitions into Inkungu pine at the sawmill pass exit, with two mossy ridge sectors.
     const enterForest = blend8m(1265);
     const wStone = getMossyStoneWeight(distanceM);
     const wPine = enterForest * (1 - wStone);
@@ -242,13 +255,21 @@ function sampleBlendedSurface(distanceM: number, waterWeight: number): BlendedSu
       wClay * SURFACE_PROPS.dry_clay.rollingDrag +
       wPine * SURFACE_PROPS.pine_needles.rollingDrag +
       wStone * SURFACE_PROPS.mossy_stone.rollingDrag;
+    brakeMult =
+      wClay * SURFACE_PROPS.dry_clay.brakeGripMult +
+      wPine * SURFACE_PROPS.pine_needles.brakeGripMult +
+      wStone * SURFACE_PROPS.mossy_stone.brakeGripMult;
+    viscous =
+      wClay * SURFACE_PROPS.dry_clay.viscousDrag +
+      wPine * SURFACE_PROPS.pine_needles.viscousDrag +
+      wStone * SURFACE_PROPS.mossy_stone.viscousDrag;
     rough =
       wClay * SURFACE_PROPS.dry_clay.visualRoughness +
       wPine * SURFACE_PROPS.pine_needles.visualRoughness +
       wStone * SURFACE_PROPS.mossy_stone.visualRoughness;
   }
 
-  return { lateralGrip: grip, rollingDrag: drag, visualRoughness: rough };
+  return { lateralGrip: grip, rollingDrag: drag, brakeGripMult: brakeMult, viscousDrag: viscous, visualRoughness: rough };
 }
 
 export function createInitialCarState(track: AnyRallyTrack): CarPhysicsState {
@@ -296,6 +317,7 @@ export function createInitialCarState(track: AnyRallyTrack): CarPhysicsState {
     impactShake: 0,
     hitstopTimer: 0,
     topSpeedKmh: 0,
+    brakePressure: 0,
   };
 }
 
@@ -365,19 +387,50 @@ export function stepCarPhysics120Hz(
   const waterWeight = water.coverage * THREE.MathUtils.clamp(water.depth / FORD.waterDepthM, 0, 1);
   if (state.zone === 'drift') state.surface = waterWeight > 0.03 ? 'water_drift' : 'dry_clay';
   const katbergSurface = 'getBlendedSurfaceAt' in track ? track.getBlendedSurfaceAt(state.distanceM) : null;
-  const roadSurf = katbergSurface
-    ? {
-        lateralGrip: katbergSurface.lateralGrip,
-        rollingDrag: katbergSurface.rollingDrag,
-        visualRoughness: katbergSurface.visualRoughness,
-      }
+  const roadSurf: BlendedSurfaceProps = katbergSurface
+    ? (() => {
+        const isWet = katbergSurface.activeKey === 'wet_mud' || katbergSurface.wetMudWeight >= 0.5;
+        const isFirmAsphalt =
+          !isWet &&
+          (katbergSurface.label === 'Tarmac Pass' || katbergSurface.label === 'Bridge Deck');
+        const isRockyGravel = !isWet && !isFirmAsphalt && katbergSurface.activeKey === 'rocky_gravel';
+        const isGravel = !isWet && !isFirmAsphalt && katbergSurface.activeKey === 'gravel';
+        const rollingDrag = isWet
+          ? 1.60
+          : isFirmAsphalt
+            ? 0.22
+            : isRockyGravel
+              ? 0.58
+              : isGravel
+                ? 0.50
+                : 0.45;
+        const brakeGripMult = isWet
+          ? 0.55
+          : isFirmAsphalt
+            ? 1.0
+            : isRockyGravel
+              ? 0.67
+              : isGravel
+                ? 0.69
+                : 0.85;
+        const viscousDrag = isWet ? 0.08 : isRockyGravel ? 0.018 : isGravel ? 0.014 : 0.0;
+        return {
+          lateralGrip: katbergSurface.lateralGrip,
+          rollingDrag,
+          brakeGripMult,
+          viscousDrag,
+          visualRoughness: katbergSurface.visualRoughness,
+        };
+      })()
     : sampleBlendedSurface(state.distanceM, waterWeight);
   const preHalfRoad = getVisualRoadHalfWidth(track, state.distanceM, proj.sample.width);
   const preOffRoadBlend = THREE.MathUtils.smoothstep(Math.abs(proj.lateral), preHalfRoad, preHalfRoad + SHOULDER_BLEND_WIDTH_M);
   const surf: BlendedSurfaceProps = {
-    lateralGrip: THREE.MathUtils.lerp(roadSurf.lateralGrip, 0.80, preOffRoadBlend),
-    rollingDrag: THREE.MathUtils.lerp(roadSurf.rollingDrag, 2.4, preOffRoadBlend),
-    visualRoughness: THREE.MathUtils.lerp(roadSurf.visualRoughness, 0.022, preOffRoadBlend),
+    lateralGrip: THREE.MathUtils.lerp(roadSurf.lateralGrip, OFF_ROAD_DRAG.lateralGrip, preOffRoadBlend),
+    rollingDrag: THREE.MathUtils.lerp(roadSurf.rollingDrag, OFF_ROAD_DRAG.rollingDrag, preOffRoadBlend),
+    brakeGripMult: THREE.MathUtils.lerp(roadSurf.brakeGripMult, OFF_ROAD_DRAG.brakeGripMult, preOffRoadBlend),
+    viscousDrag: THREE.MathUtils.lerp(roadSurf.viscousDrag, OFF_ROAD_DRAG.viscousDrag, preOffRoadBlend),
+    visualRoughness: THREE.MathUtils.lerp(roadSurf.visualRoughness, OFF_ROAD_DRAG.visualRoughness, preOffRoadBlend),
   };
 
   const sinY = Math.sin(state.yaw);
@@ -427,48 +480,68 @@ export function stepCarPhysics120Hz(
   // High-speed aerodynamic downforce increases effective lateral grip and braking stability (Alfa DTM excels)
   const aeroGripBonus = Math.min(0.32, vFwd * vFwd * spec.aeroDownforce * 0.00028);
 
+  // Smooth brake pressure ramp (~0.15s build, faster release) so tapping S never spikes full G on frame 1
+  const prevBrakePressure = state.brakePressure ?? 0;
+  const brakeTarget = THREE.MathUtils.clamp(inputs.brake, 0, 1);
+  const rampRate = brakeTarget > prevBrakePressure ? 7.5 : 14.0;
+  const brakePressure = THREE.MathUtils.lerp(
+    prevBrakePressure,
+    brakeTarget,
+    1 - Math.exp(-rampRate * clampedDt)
+  );
+  state.brakePressure = brakePressure;
+
   let longAccel =
     inputs.throttle * spec.accel * torqueCurve * topEndFade * driveTraction * cornerTractionLoss;
 
-  if (inputs.brake > 0.05) {
-    if (vFwd > 1.2) {
-      longAccel -= inputs.brake * spec.brakeForce * (surf.lateralGrip + aeroGripBonus * 0.65);
-    } else {
-      const revCap = spec.reverseAccel * 1.18;
-      const revFade = vFwd < 0 ? 1 - THREE.MathUtils.smoothstep(Math.abs(vFwd) / revCap, 0.75, 1.0) : 1;
-      longAccel -= inputs.brake * spec.reverseAccel * revFade;
-    }
-  }
-
-  if (inputs.handbrake && state.speedMs > 1.0) {
-    longAccel -= Math.sign(vFwd) * 10.5;
-  }
-
-  // Physically grounded rolling resistance + subtle lift-off engine braking + quadratic aero drag
+  // Unified drag: constant rolling resistance + subtle lift-off engine brake + quadratic aero + mud/off-road viscous drag
   const rollSpeedRamp = THREE.MathUtils.clamp(Math.abs(vFwd) / 2.5, 0, 1);
-  const rollRes = surf.rollingDrag * 0.92 * rollSpeedRamp;
+  const rollRes = surf.rollingDrag * rollSpeedRamp;
+  const speedRatioLong = THREE.MathUtils.clamp(Math.abs(vFwd) / topSpeedMs, 0, 1);
   const engineBrake =
-    inputs.throttle < 0.05 && inputs.brake < 0.05 && Math.abs(vFwd) > 1.5
-      ? Math.min(0.32, 0.12 + Math.abs(vFwd) * 0.005) * rollSpeedRamp
+    inputs.throttle < 0.05 && brakePressure < 0.05 && Math.abs(vFwd) > 1.2
+      ? THREE.MathUtils.lerp(0.45, 1.35, speedRatioLong) * rollSpeedRamp
       : 0;
+  const viscousDecel = surf.viscousDrag * Math.abs(vFwd);
   const aeroDrag = vFwd * Math.abs(vFwd) * spec.aeroDrag;
-  longAccel -= Math.sign(vFwd) * (rollRes + engineBrake) + aeroDrag;
+  longAccel -= Math.sign(vFwd) * (rollRes + engineBrake + viscousDecel) + aeroDrag;
 
   // Project true gravity onto the road gradient along the car's heading
   if (state.isGrounded && preOffRoadBlend < 0.5) {
     const slope = proj.sample.tangent.y * (fwdX * proj.sample.tangent.x + fwdZ * proj.sample.tangent.z);
-    longAccel -= 9.81 * THREE.MathUtils.clamp(slope, -0.45, 0.45) * 0.92;
+    longAccel -= 9.81 * THREE.MathUtils.clamp(slope, -0.45, 0.45) * 0.65;
   }
 
-  // Trail-braking shifts load onto the front tires: sharper turn-in bite and slightly freer rear rotation
-  const brakeTransfer = vFwd > 4 ? THREE.MathUtils.clamp(inputs.brake, 0, 1) : 0;
+  let newFwd = vFwd + longAccel * clampedDt;
+
+  // Surface-limited progressive braking (clamped at 0 so it never snaps straight into reverse)
+  if (brakePressure > 0.01) {
+    if (vFwd > 0.8) {
+      const decel = spec.brakeForce * (surf.brakeGripMult + aeroGripBonus * 0.35) * brakePressure;
+      newFwd = Math.max(0, newFwd - decel * clampedDt);
+    } else if (inputs.brake > 0.05) {
+      const revCap = spec.reverseAccel * 1.18;
+      const revFade = vFwd < 0 ? 1 - THREE.MathUtils.smoothstep(Math.abs(vFwd) / revCap, 0.75, 1.0) : 1;
+      newFwd -= inputs.brake * spec.reverseAccel * revFade * clampedDt;
+    }
+  }
+
+  // Mild momentum-carrying handbrake slowdown clamped to zero
+  if (inputs.handbrake && Math.abs(newFwd) > 1.5) {
+    const hbDecel = 3.5 * surf.brakeGripMult;
+    const sign = Math.sign(newFwd);
+    newFwd -= sign * Math.min(hbDecel * clampedDt, Math.abs(newFwd));
+  }
+
+  // Trail-braking shifts load onto the front tires: crisp turn-in bite with progressive rear stability
+  const brakeTransfer = vFwd > 4 ? brakePressure : 0;
   const effectiveGrip =
     (inputs.handbrake ? surf.lateralGrip * 0.34 : surf.lateralGrip + aeroGripBonus) *
     spec.lateralGrip *
-    (1 - brakeTransfer * 0.10);
+    (1 - brakeTransfer * 0.05);
   const yawGain = inputs.handbrake
     ? 5.35 * (spec.driftYawBoost / 1.75)
-    : (4.05 + brakeTransfer * 0.55) * steerRatio;
+    : (4.05 + brakeTransfer * 0.35) * steerRatio;
   const steerYawDrive =
     state.steerAngle *
     THREE.MathUtils.clamp(state.speedMs / 5.0, 0, 1.42) *
@@ -478,21 +551,22 @@ export function stepCarPhysics120Hz(
   const slipAngleRad = latSlipRadPre;
   state.driftAngleDeg = Math.abs(THREE.MathUtils.radToDeg(slipAngleRad));
 
-  const targetYawRate = steerYawDrive - slipAngleRad * (inputs.handbrake ? 0.62 : 1.58);
+  const targetYawRate =
+    steerYawDrive - slipAngleRad * (inputs.handbrake ? 0.62 : 1.58 + brakeTransfer * 0.85);
   state.yawRate = THREE.MathUtils.damp(state.yawRate, targetYawRate, inputs.handbrake ? 8.5 : 11.8, clampedDt);
   state.yaw += state.yawRate * clampedDt;
 
-  // Smoothly ramp power-slide assist scaled by drivetrain rear bias (RWD BRZ rotates easiest, DTM Alfa rails cleanest)
+  // Frame-rate independent lateral grip bleed + smooth power-slide assist
   const slideRamp = THREE.MathUtils.smoothstep(state.driftAngleDeg, 7.5, 24);
   const steerRamp = THREE.MathUtils.clamp(state.steerAngle * 3.5, -1, 1);
   const throttleOversteer =
     1 - inputs.throttle * Math.abs(steerRamp) * (spec.drivetrain === 'RWD' ? 0.22 : 0.08 * spec.awdRearBias);
-  const latFriction = -vLat * (inputs.handbrake ? 2.15 : 6.25 * effectiveGrip * throttleOversteer);
+  const latRate = inputs.handbrake ? 2.15 : (6.25 + brakeTransfer * 0.95) * effectiveGrip * throttleOversteer;
+  const latKeep = Math.exp(-latRate * clampedDt);
   const powerSlidePush =
     inputs.throttle * slideRamp * steerRamp * 3.45 * spec.driftFactor * (0.72 + spec.awdRearBias * 0.32);
 
-  const newFwd = vFwd + longAccel * clampedDt;
-  const newLat = vLat + (latFriction + powerSlidePush) * clampedDt;
+  const newLat = vLat * latKeep + powerSlidePush * clampedDt;
 
   const nSin = Math.sin(state.yaw);
   const nCos = Math.cos(state.yaw);

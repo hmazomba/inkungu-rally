@@ -14,12 +14,49 @@ export function sampleLandcoverAt(x: number, z: number): BiomeKind | 'open' {
   return queryBiomeAt(x, z);
 }
 
+/** Deterministic smooth value noise (no Math.abs razor spikes). */
+function hash2D(ix: number, iz: number): number {
+  let n = Math.imul(ix, 374761393) + Math.imul(iz, 668265263);
+  n = (n ^ (n >>> 13)) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+function smoothNoise2D(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = hash2D(ix, iz);
+  const b = hash2D(ix + 1, iz);
+  const c = hash2D(ix, iz + 1);
+  const d = hash2D(ix + 1, iz + 1);
+  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+}
+
+/** Continuous multi-octave fBm in [-1, 1] for rounded Afromontane hills. */
+export function fbm2D(x: number, z: number, octaves = 4): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let freq = 1;
+  for (let i = 0; i < octaves; i++) {
+    sum += (smoothNoise2D(x * freq, z * freq) * 2 - 1) * amp;
+    norm += amp;
+    freq *= 2.02;
+    amp *= 0.5;
+  }
+  return norm > 0 ? sum / norm : 0;
+}
+
 function surfaceToBlended(surface: GraphSurface, roadRoughMin: number): KatbergBlendedSurface {
   switch (surface) {
     case 'asphalt':
       return {
-        lateralGrip: 1.18,
-        rollingDrag: 0.008,
+        lateralGrip: 1.04,
+        rollingDrag: 0.22,
         // Small suspension-visual amplitude (physics chassis spring reads this; ~5mm heave band)
         visualRoughness: 0.1,
         roughnessMapValue: 0.72,
@@ -31,8 +68,8 @@ function surfaceToBlended(surface: GraphSurface, roadRoughMin: number): KatbergB
       };
     case 'gravel':
       return {
-        lateralGrip: 0.96,
-        rollingDrag: 0.015,
+        lateralGrip: 0.94,
+        rollingDrag: 0.52,
         visualRoughness: 0.42,
         roughnessMapValue: 0.88,
         bumpScale: 0.06,
@@ -43,8 +80,8 @@ function surfaceToBlended(surface: GraphSurface, roadRoughMin: number): KatbergB
       };
     case 'wet_mud':
       return {
-        lateralGrip: 0.76,
-        rollingDrag: 0.026,
+        lateralGrip: 0.66,
+        rollingDrag: 1.1,
         visualRoughness: 0.42,
         roughnessMapValue: 0.42,
         bumpScale: 0.05,
@@ -56,7 +93,7 @@ function surfaceToBlended(surface: GraphSurface, roadRoughMin: number): KatbergB
     default:
       return {
         lateralGrip: 0.88,
-        rollingDrag: 0.021,
+        rollingDrag: 0.45,
         visualRoughness: 0.5,
         roughnessMapValue: 0.94,
         bumpScale: 0.08,
@@ -113,9 +150,18 @@ export class CustomStageTrack {
   private readonly _terrainOut = { height: 0, roadDist: 0 };
   private readonly roadRoughMin: number;
 
-  // Spatial bucket index for fast O(1) getTerrainHeight lookups
+  // Spatial bucket index for fast O(1) projectInternal lookups
   private readonly spatialBuckets = new Map<string, number[]>();
   private readonly BUCKET_SIZE = 28;
+  // Spatial-hashed IDW road-elevation grid (cellSize = 25m, R = 55m, w = 1/(dist+2.5)^2.4)
+  private readonly idwCellSize = 25;
+  private readonly idwBuckets = new Map<number, number[]>();
+  // Coarse regional elevation grid (cellSize = 90m) so natural rolling hills follow long climbs smoothly
+  private readonly regionalCellSize = 90;
+  private readonly regionalBuckets = new Map<number, number[]>();
+  private stageBaseY = 1.8;
+  private stageMinY = 0;
+  private stageMaxY = 10;
 
   constructor(recipe: CustomStageRecipe, preConditioned?: ConditionedStageSpline) {
     this.recipe = recipe;
@@ -223,6 +269,37 @@ export class CustomStageTrack {
     }
     this.resampleStepM = (srcLast - srcFirst) / resampleCount;
 
+    // Populate spatial-hashed IDW road-elevation buckets (every ~2m along the dense spline)
+    // and coarse regional elevation trend buckets (every ~20m) so hills never form 250m cliffs
+    let sLo = Infinity;
+    let sHi = -Infinity;
+    let sSum = 0;
+    for (let i = 0; i < this.resampled.length; i += 2) {
+      const rp = this.resampled[i].position;
+      if (rp.y < sLo) sLo = rp.y;
+      if (rp.y > sHi) sHi = rp.y;
+      sSum += rp.y;
+      const gx = Math.floor(rp.x / this.idwCellSize);
+      const gz = Math.floor(rp.z / this.idwCellSize);
+      const key = (gx + 50000) * 100003 + (gz + 50000);
+      const list = this.idwBuckets.get(key);
+      if (list) list.push(i);
+      else this.idwBuckets.set(key, [i]);
+
+      if (i % 18 === 0) {
+        const rx = Math.floor(rp.x / this.regionalCellSize);
+        const rz = Math.floor(rp.z / this.regionalCellSize);
+        const rKey = (rx + 50000) * 100003 + (rz + 50000);
+        const rList = this.regionalBuckets.get(rKey);
+        if (rList) rList.push(i);
+        else this.regionalBuckets.set(rKey, [i]);
+      }
+    }
+    const sampleCountHalf = Math.max(1, Math.ceil(this.resampled.length / 2));
+    this.stageMinY = Number.isFinite(sLo) ? sLo : 0;
+    this.stageMaxY = Number.isFinite(sHi) ? sHi : 10;
+    this.stageBaseY = sSum / sampleCountHalf;
+
     // Detect minor blind crests for signage
     const crests: BlindCrestSpec[] = [];
     for (let i = 10; i < this.playSamples.length - 10; i++) {
@@ -300,8 +377,8 @@ export class CustomStageTrack {
     const s = this.playSamples[idx];
     if (s.isBridge) {
       return {
-        lateralGrip: 1.08,
-        rollingDrag: 0.01,
+        lateralGrip: 1.0,
+        rollingDrag: 0.24,
         visualRoughness: 0.14,
         roughnessMapValue: 0.78,
         bumpScale: 0.03,
@@ -500,59 +577,170 @@ export class CustomStageTrack {
     };
   }
 
-  getTerrainHeight(x: number, z: number, includeRoadTrench = false, hintIdx?: number): { height: number; roadDist: number } {
-    // ONE continuous elevation source in both paths: the dense arc-length resample of
-    // the same CatmullRom curve the road ribbon is built from. The hint path used to
-    // take the DISCRETE nearest playSample's raw y (staircase → hop at any speed);
-    // interpolating over the raw chord-spaced playSamples still kinked at every seam.
-    const p = this.projectInternal(x, z, hintIdx ?? 0);
-    const rsA = this.resampled[Math.min(p.index, this.resampled.length - 1)];
-    const rsB = this.resampled[Math.min(p.index + 1, this.resampled.length - 1)];
-    const span = rsB.distance - rsA.distance;
-    const u = span > 1e-6 ? THREE.MathUtils.clamp((p.sample.distance - rsA.distance) / span, 0, 1) : 0;
-    const srcIdx = (d: number) =>
-      THREE.MathUtils.clamp(
-        Math.round((d - this.playSamples[0].distanceM) / Math.max(0.01, this.sampleStep)),
+  /** Exposes stage world-space elevation band for horizon floor and audits. */
+  getStageElevationBand(): { minY: number; maxY: number; baseY: number } {
+    return { minY: this.stageMinY, maxY: this.stageMaxY, baseY: this.stageBaseY };
+  }
+
+  /**
+   * Spatial-hashed IDW road elevation & nearest-road distance (cellSize = 25m, R = 55m,
+   * weight w = 1 / Math.pow(dist + 2.5, 2.4)). Overlapping hairpins and adjacent legs
+   * blend smoothly with zero height cliffs.
+   */
+  private sampleIdwRoad(x: number, z: number): {
+    idwY: number;
+    hasLocal: boolean;
+    localBlend: number;
+    nearestDist: number;
+    nearestHalfW: number;
+    nearestIsBridge: boolean;
+    regionalY: number;
+  } {
+    const cs = this.idwCellSize;
+    const cx = Math.floor(x / cs);
+    const cz = Math.floor(z / cs);
+    const R = 55;
+    const rSq = R * R;
+    const pad = Math.ceil(R / cs);
+    let wSum = 0;
+    let ySum = 0;
+    let bestD2 = Infinity;
+    let bestHalfW = 3.4;
+    let bestIdx = 0;
+
+    for (let gx = cx - pad; gx <= cx + pad; gx++) {
+      for (let gz = cz - pad; gz <= cz + pad; gz++) {
+        const list = this.idwBuckets.get((gx + 50000) * 100003 + (gz + 50000));
+        if (!list) continue;
+        for (let k = 0; k < list.length; k++) {
+          const ri = list[k];
+          const s = this.resampled[ri];
+          const dx = x - s.position.x;
+          const dz = z - s.position.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestHalfW = s.width * 0.5;
+            bestIdx = ri;
+          }
+          if (d2 <= rSq) {
+            const d = Math.sqrt(d2);
+            // Smooth compactly supported kernel: vanishes with zero derivative at d = R
+            const taper = 1 - d / R;
+            const w = (taper * taper) / Math.pow(d + 2.5, 2.4);
+            wSum += w;
+            ySum += s.position.y * w;
+          }
+        }
+      }
+    }
+
+    // Coarse regional elevation trend (R = 360m) with smooth compact taper — NEVER jumps at bucket boundaries
+    const rcs = this.regionalCellSize;
+    const rcx = Math.floor(x / rcs);
+    const rcz = Math.floor(z / rcs);
+    const rRad = 360;
+    const rRadSq = rRad * rRad;
+    const rPad = Math.ceil(rRad / rcs);
+    let rwSum = 0;
+    let rySum = 0;
+    for (let gx = rcx - rPad; gx <= rcx + rPad; gx++) {
+      for (let gz = rcz - rPad; gz <= rcz + rPad; gz++) {
+        const list = this.regionalBuckets.get((gx + 50000) * 100003 + (gz + 50000));
+        if (!list) continue;
+        for (let k = 0; k < list.length; k++) {
+          const s = this.resampled[list[k]];
+          const dx = x - s.position.x;
+          const dz = z - s.position.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= rRadSq) continue;
+          const d = Math.sqrt(d2);
+          const taper = 1 - d / rRad;
+          const w = (taper * taper) / Math.pow(d + 40, 1.5);
+          rwSum += w;
+          rySum += s.position.y * w;
+        }
+      }
+    }
+    // Smooth rational falloff to stageBaseY when infinitely far from the route (zero branch jumps)
+    const basePrior = 0.0004;
+    const coarseY = (rySum + this.stageBaseY * basePrior) / (rwSum + basePrior);
+
+    const nearestDist = bestD2 < Infinity ? Math.sqrt(bestD2) : 9999;
+    const hasLocal = wSum > 1e-10 && nearestDist < R;
+    const idwY = hasLocal ? ySum / wSum : coarseY;
+    // Continuous cross-fade between local road elevation and coarse regional elevation
+    const localBlend = hasLocal ? 1 - THREE.MathUtils.smoothstep(nearestDist, 28, R) : 0;
+    const regionalY = THREE.MathUtils.lerp(coarseY, idwY, localBlend);
+
+    let nearestIsBridge = false;
+    if (hasLocal) {
+      const rs = this.resampled[bestIdx];
+      const psIdx = THREE.MathUtils.clamp(
+        Math.round((rs.distance - this.playSamples[0].distanceM) / Math.max(0.01, this.sampleStep)),
         0,
         this.playSamples.length - 1
       );
-    const csA = this.playSamples[srcIdx(rsA.distance)];
-    const csB = this.playSamples[srcIdx(rsB.distance)];
-    const halfW = THREE.MathUtils.lerp(csA.halfWidth, csB.halfWidth, u);
-    const isBridge = u < 0.5 ? csA.isBridge : csB.isBridge;
-    const roadDist = Math.sqrt(Math.max(0, p.distSq));
-    const sY = rsA.position.y + (rsB.position.y - rsA.position.y) * u;
-    const lat = p.lateral;
+      nearestIsBridge = this.playSamples[psIdx].isBridge;
+    }
 
-    // Gentle rolling Amathole hillside undulation strictly outside the shoulder.
-    // Long-wavelength dominant; the 0.041 ripples read as terrain noise up close,
-    // so they are attenuated hard (was 1.15 full-weight — the "polygonal weirdness").
-    const noise =
-      Math.sin(x * 0.017 + 0.4) * Math.cos(z * 0.015 - 0.3) * 3.4 +
-      Math.sin((x + z) * 0.041) * 0.32 +
-      Math.cos((x - z) * 0.008) * 9.5;
+    return {
+      idwY,
+      hasLocal,
+      localBlend,
+      nearestDist,
+      nearestHalfW: bestHalfW,
+      nearestIsBridge,
+      regionalY,
+    };
+  }
 
-    // Cross-slope mountain tilt (rise on +right side slightly, fall into valley on -right).
-    // Softened from 0.14: a 0.085 gradient stays mountainous but stops reading as a
-    // cliff lip right at the shoulder. Cubic knee keeps the first metres off the
-    // road feather-soft, then it linearizes into the hillside.
-    const latOff = Math.max(0, Math.abs(lat) - halfW);
-    const slopeMag = Math.min(1, latOff / 26);
-    const crossSlopeRaw = latOff * (0.02 + 0.065 * slopeMag * slopeMag * (3 - 2 * slopeMag));
-    const crossSlope =
-      Math.sign(lat) * THREE.MathUtils.clamp(crossSlopeRaw, 0, 22);
-    const blend = THREE.MathUtils.smoothstep(roadDist, halfW + 0.1, halfW + 0.75);
-    let h = sY + blend * (crossSlope + noise * 0.65 * THREE.MathUtils.smoothstep(roadDist, halfW + 1.5, halfW + 14));
+  /**
+   * Single continuous, tear-free world height function:
+   * - ZERO sideSign (+1/-1) cliffs or Math.pow spikes.
+   * - Smooth rounded Afromontane fBm hills blended into IDW road elevation via smoothstep.
+   */
+  getTerrainHeight(x: number, z: number, includeRoadTrench = false, hintIdx?: number): { height: number; roadDist: number } {
+    // Smooth global Afromontane hills — zero sign flips, zero pyramid spikes
+    const broadHills = fbm2D(x * 0.0014, z * 0.0014, 4) * 42;
+    const midRolls = fbm2D(x * 0.0045, z * 0.0045, 3) * 14;
+    const microRolls = fbm2D(x * 0.015, z * 0.015, 2) * 2.5;
+    const hillOffset = broadHills + midRolls + microRolls;
 
-    if (includeRoadTrench) {
-      // Skip riverbed trench under bridge decks so elevated bridges never dip
-      if (!isBridge) {
-        const trenchFade = 1 - THREE.MathUtils.smoothstep(roadDist, halfW + 0.25, halfW + 1.05);
-        h = THREE.MathUtils.lerp(h, sY - 0.16, trenchFade);
-      } else {
-        const bridgeDrop = 1 - THREE.MathUtils.smoothstep(roadDist, halfW + 0.2, halfW + 1.8);
-        h = THREE.MathUtils.lerp(h, sY - 1.65, bridgeDrop);
-      }
+    const idw = this.sampleIdwRoad(x, z);
+    // Keep natural hills anchored smoothly to the local regional elevation (clamped inside stage band + margin)
+    const naturalY = THREE.MathUtils.clamp(
+      idw.regionalY + hillOffset,
+      this.stageMinY - 28,
+      this.stageMaxY + 48
+    );
+
+    if (!includeRoadTrench && idw.hasLocal && idw.nearestDist <= idw.nearestHalfW + 1.5) {
+      // Exact continuous spline height for physics wheels on the road surface (zero vertical hop)
+      const p = this.projectInternal(x, z, hintIdx ?? 0);
+      const roadDist = Math.sqrt(Math.max(0, p.distSq));
+      const halfW = p.sample.width * 0.5;
+      const roadBlend = THREE.MathUtils.smoothstep(roadDist, halfW + 0.15, halfW + 1.5);
+      const offBlend = THREE.MathUtils.smoothstep(roadDist, halfW + 0.65, halfW + 34.0);
+      const offY = THREE.MathUtils.lerp(idw.idwY - 0.16, naturalY, offBlend);
+      this._terrainOut.height = THREE.MathUtils.lerp(p.sample.position.y, offY, roadBlend);
+      this._terrainOut.roadDist = roadDist;
+      return this._terrainOut;
+    }
+
+    const halfW = idw.nearestHalfW;
+    const roadDist = idw.nearestDist;
+    // Blend smoothly from idwRoadY - 0.16m across dist <= halfW + 0.65m into naturalY over 34m
+    const roadBaseY = idw.nearestIsBridge ? idw.idwY - 1.65 : idw.idwY - 0.16;
+    const blend = idw.hasLocal
+      ? THREE.MathUtils.smoothstep(roadDist, halfW + 0.65, Math.min(54, halfW + 34.0))
+      : 1;
+    let h = THREE.MathUtils.lerp(roadBaseY, naturalY, blend);
+
+    // Extra safety recess directly under the road ribbon (prevents green slivers poking through shoulders)
+    if (includeRoadTrench && idw.hasLocal && !idw.nearestIsBridge && roadDist <= halfW + 0.9) {
+      const trench = 1 - THREE.MathUtils.smoothstep(roadDist, halfW + 0.45, halfW + 0.9);
+      h = THREE.MathUtils.lerp(h, idw.idwY - 0.18, trench);
     }
 
     this._terrainOut.height = h;

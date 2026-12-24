@@ -103,15 +103,33 @@ export function createRallyBannerTexture(
     }
   }
 
+  const maxTextW = 416;
   ctx.fillStyle = '#f8f5f0';
-  ctx.font = '900 38px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(title, 256, 46);
+  let titlePx = 36;
+  while (titlePx > 18) {
+    ctx.font = `900 ${titlePx}px sans-serif`;
+    if (ctx.measureText(title).width <= maxTextW) break;
+    titlePx -= 2;
+  }
+  ctx.fillText(title, 256, 40, maxTextW);
 
   ctx.fillStyle = accentHex;
-  ctx.font = '800 20px sans-serif';
-  ctx.fillText(subtitle, 256, 80);
+  let subPx = 19;
+  while (subPx > 11) {
+    ctx.font = `800 ${subPx}px sans-serif`;
+    if (ctx.measureText(subtitle).width <= maxTextW) break;
+    subPx -= 1;
+  }
+  let fitSub = subtitle;
+  if (ctx.measureText(fitSub).width > maxTextW) {
+    while (fitSub.length > 4 && ctx.measureText(fitSub + '…').width > maxTextW) {
+      fitSub = fitSub.slice(0, -1);
+    }
+    fitSub = fitSub.trimEnd() + '…';
+  }
+  ctx.fillText(fitSub, 256, 78, maxTextW);
 
   return finalizeTexture(canvas);
 }

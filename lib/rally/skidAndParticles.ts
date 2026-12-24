@@ -227,7 +227,8 @@ export class SkidAndParticleSystem {
           vec3 curl = vec3(cos(q.y) - cos(q.z), cos(q.z) - cos(q.x), cos(q.x) - cos(q.y));
           p += curl * (0.22 * age * (1.0 - t * 0.4));
           vec4 worldPos = modelMatrix * vec4(p, 1.0);
-          float camFade = smoothstep(7.0, 11.5, distance(worldPos.xyz, uCameraPos));
+          // Protect hood/onboard view while keeping chase-cam plumes (~5-6.5m away) rich and visible
+          float camFade = smoothstep(1.8, 4.6, distance(worldPos.xyz, uCameraPos));
           vAlpha = aShape.z * min(t * 10.0, 1.0) * (1.0 - pow(t, 1.55)) * puffAlive * camFade;
           vColor = aColor;
           vec4 mvPosition = viewMatrix * worldPos;

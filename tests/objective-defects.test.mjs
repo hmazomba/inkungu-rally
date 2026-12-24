@@ -63,6 +63,7 @@ function flatTrack(surface = 'dry_clay', arena = false) {
     position: new THREE.Vector3(0, arena ? SAWMILL_CENTER.y : 0, 0),
     tangent: new THREE.Vector3(0, 0, -1), right: new THREE.Vector3(1, 0, 0), width: 10000 };
   track.projectXZ = () => ({ index: 10, sample, lateral: 0, distSq: 0, inSawmillArena: arena });
+  track.getLocalWater = () => ({ coverage: 0, depth: 0 });
   return track;
 }
 

@@ -700,25 +700,32 @@ export class RallyTrack {
         return h;
       };
 
+      const afroBroad = (fbm2D(x * 0.0022, z * 0.0022, 4) - 0.5) * 44;
+      const afroMid = (fbm2D(x * 0.0075, z * 0.0075, 3) - 0.5) * 14;
+      const afroMicro = (fbm2D(x * 0.022, z * 0.022, 2) - 0.5) * 2.6;
+      const afroHills = afroBroad + afroMid + afroMicro;
+      const hillFade = THREE.MathUtils.smoothstep(outside, 0, 26);
+
       const evalSwitchbacksH = () => {
-        const upH = Math.min(36, Math.pow(outside, 1.1) * 0.58);
-        const downH = -Math.min(interpY - 1.5, Math.pow(outside, 1.05) * 0.44);
+        const upH = Math.min(28, outside * 0.34);
+        const downH = -Math.min(Math.max(4, interpY - 1.5), outside * 0.22);
         return (
           baseY +
           THREE.MathUtils.lerp(downH, upH, sideBlend) * blend +
-          ridgeNoise * 0.52 * blend -
-          gullyCrease * 2.4 * THREE.MathUtils.smoothstep(outside, 3, 22)
+          afroHills * 0.65 * hillFade -
+          gullyCrease * 1.4 * THREE.MathUtils.smoothstep(outside, 6, 26)
         );
       };
 
       const evalForestH = () => {
-        const upH = Math.min(26, outside * 0.44);
-        const downH = Math.min(14, outside * 0.24) * (Math.sin(z * 0.015) > -0.2 ? 1 : -0.6);
+        const rollWave = THREE.MathUtils.smoothstep(fbm2D(x * 0.0035, z * 0.0035, 2), 0.2, 0.8);
+        const upH = Math.min(24, outside * 0.32);
+        const downH = Math.min(12, outside * 0.16) * THREE.MathUtils.lerp(-0.4, 0.8, rollWave);
         return (
           baseY +
           THREE.MathUtils.lerp(downH, upH, sideBlend) * blend +
-          ridgeNoise * 0.65 * blend -
-          gullyCrease * 2.1 * THREE.MathUtils.smoothstep(outside, 3, 22)
+          afroHills * 0.72 * hillFade -
+          gullyCrease * 1.2 * THREE.MathUtils.smoothstep(outside, 6, 26)
         );
       };
 

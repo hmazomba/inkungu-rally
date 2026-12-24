@@ -34,15 +34,13 @@ const { createInitialCarState, stepCarPhysics120Hz, FIXED_DT } = require(path.jo
 const { getSpeedFeedbackIntensity, SPEED_FEEDBACK } = require(path.join(libRoot, 'speedFeedback.js'));
 const { SpeedRibbonTrail } = require(path.join(libRoot, 'speedFx.js'));
 
-// Captured after upgrading vehicle power, torque curves, realistic aero drag, drivetrain traction,
-// and 6-speed close-ratio gearboxes on the real 1:1 OpenStreetMap R345 Hogsback Pass GPS trace.
-// Re-verified 2026-12-22 against HEAD 32db797 physics (identical at HEAD and
-// after the custom-stage fixes — the previous constants predated the last
-// drivetrain/aero tuning pass and failed on a clean checkout too).
+// Captured after tuning realistic brake forces (10.0–11.8 m/s² base with 0.15s pressure ramp),
+// aero drag (~0.0005), constant rolling resistance + soft lift-off engine brake, frame-rate
+// independent lateral friction, accurate gravel surface classification, and trail-braking stability.
 const baseline = {
-  brz: { distanceM: 1439.945002134211, maxKmh: 101.1614665053373 },
-  alfa155: { distanceM: 1457.4413972810962, maxKmh: 101.3698296696799 },
-  hoonicorn: { distanceM: 1480.1704232640775, maxKmh: 101.57398192371822 },
+  brz: { distanceM: 1469.2022162601772, maxKmh: 101.12438720742489 },
+  alfa155: { distanceM: 1491.7381201474584, maxKmh: 101.29918714820673 },
+  hoonicorn: { distanceM: 1515.4257785743446, maxKmh: 101.5242560281485 },
 };
 const original = {
   brz: { distanceM: 1154.044592018938, maxKmh: 98.85195160257382 },

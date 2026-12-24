@@ -862,102 +862,115 @@ diffuseColor.a *= vPuddleFade;`
     disposables.push(puddleGeo, puddleMat);
   }
 
-  // 3. Anti-Bury Recessed Corridor Terrain + Circular Radial Outer Horizon Disc (tapered down to -65m)
-  const lateralProfile = [-95, -66, -44, -28, -18, -11, -6.5, -4.6, -4.0, 0, 4.0, 4.6, 6.5, 11, 18, 28, 44, 66, 95];
-  const tCols = lateralProfile.length;
-  const tRows = extSamples.length;
-  const tPos = new Float32Array(tRows * tCols * 3);
-  const tCol = new Float32Array(tRows * tCols * 3);
-  const tIdx: number[] = [];
-
+  // 3. Seamless Chunked Corridor Terrain (128m × 128m, uniform 4m grid, continuous Afromontane heightfield)
   const cVergeDirt = new THREE.Color(0x5c4b34);
   const cPineFloor = new THREE.Color(0x2f4324);
   const cLushSlope = new THREE.Color(0x3a5425);
   const cCanopyFloor = new THREE.Color(0x253b1b);
   const cT = new THREE.Color();
 
-  for (let i = 0; i < tRows; i++) {
-    const s = extSamples[i];
-    const hw = s.halfWidth;
-    const bankSin = Math.sin(s.bankRad);
-    for (let c = 0; c < tCols; c++) {
-      let lat = lateralProfile[c];
-      // Snap inner shoulder rings flush just below the banked road edge while keeping center ring recessed -0.16m
-      if (c === 7) lat = -(hw + 0.65);
-      else if (c === 8) lat = -(hw + 0.05);
-      else if (c === 10) lat = hw + 0.05;
-      else if (c === 11) lat = hw + 0.65;
-
-      const wx = s.position.x + s.right.x * lat;
-      const wz = s.position.z + s.right.z * lat;
-      const absLat = Math.abs(lat);
-      const sideSign = lat >= 0 ? 1 : -1;
-      const roadEdgeY = s.position.y - 0.03 + sideSign * hw * bankSin;
-      const recessY = c === 9 ? s.position.y - 0.16 : roadEdgeY;
-      const shoulderT = THREE.MathUtils.smoothstep(absLat, hw + 0.05, hw + 0.65);
-      const hillSign = track.reversed ? -sideSign : sideSign;
-      const noise = fbm2D(wx * 0.011, wz * 0.011, 3) - 0.48;
-      const inCliff = s.distance >= 2400 && s.distance <= 3650 && !track.reversed
-        ? true
-        : track.reversed && s.distance >= 1150 && s.distance <= 2400;
-      // Match KatbergTrack.getTerrainHeight() exactly so trees/props/rocks never float and shoulders stay smooth
-      const hillRamp = THREE.MathUtils.smoothstep(absLat, hw + 0.6, hw + 12.0);
-      const slopeLat = Math.max(0, absLat - hw - 0.6);
-      const slopeExtra = inCliff
-        ? hillSign > 0
-          ? THREE.MathUtils.clamp(slopeLat * 0.52, 0, 26)
-          : -THREE.MathUtils.clamp(slopeLat * 0.34, 0, 28)
-        : hillSign > 0
-          ? THREE.MathUtils.clamp(slopeLat * 0.24, 0, 14)
-          : -THREE.MathUtils.clamp(slopeLat * 0.18, 0, 16);
-      const edgeTaper = absLat > 72 ? -THREE.MathUtils.smoothstep(absLat, 72, 95) * 10 : 0;
-      const bankFadeY = sideSign * hw * bankSin * (1 - hillRamp);
-      const naturalY = s.position.y - 0.04 + bankFadeY + slopeExtra + noise * Math.min(22, absLat * 0.38) * hillRamp + edgeTaper;
-      const wy = c === 9 ? recessY : THREE.MathUtils.lerp(roadEdgeY, naturalY, shoulderT);
-
-      const vIdx = i * tCols + c;
-      tPos[vIdx * 3] = wx;
-      tPos[vIdx * 3 + 1] = wy;
-      tPos[vIdx * 3 + 2] = wz;
-
-      const isCanopy = !track.reversed ? s.distance > 3500 : s.distance < 1300;
-      cT.copy(isCanopy ? cCanopyFloor : cPineFloor)
-        .lerp(cLushSlope, THREE.MathUtils.clamp(fbm2D(wx * 0.025, wz * 0.025, 2), 0, 1))
-        .lerp(cVergeDirt, (1 - shoulderT) * 0.72);
-      tCol[vIdx * 3] = cT.r;
-      tCol[vIdx * 3 + 1] = cT.g;
-      tCol[vIdx * 3 + 2] = cT.b;
-    }
-
-    if (i < tRows - 1) {
-      for (let c = 0; c < tCols - 1; c++) {
-        const a = i * tCols + c;
-        const b = a + 1;
-        const d = (i + 1) * tCols + c;
-        const e = d + 1;
-        tIdx.push(a, b, d, b, e, d);
-      }
-    }
-  }
-
-  const corridorGeo = new THREE.BufferGeometry();
-  corridorGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3));
-  corridorGeo.setAttribute('color', new THREE.BufferAttribute(tCol, 3));
-  corridorGeo.setIndex(tIdx);
-  corridorGeo.computeVertexNormals();
-
   const terrainMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.96,
     metalness: 0.0,
-    flatShading: true,
+    envMapIntensity: 0.1,
+    fog: true,
+    side: THREE.FrontSide,
   });
+  disposables.push(terrainMat);
 
-  const corridorMesh = new THREE.Mesh(corridorGeo, terrainMat);
-  corridorMesh.name = 'katberg-terrain-corridor';
-  corridorMesh.receiveShadow = true;
-  root.add(corridorMesh);
-  disposables.push(corridorGeo, terrainMat);
+  const CHUNK_SIZE = 128;
+  const CHUNK_STEP = 4; // uniform 4m spacing -> bit-identical border vertices, zero T-junctions or cracks
+  const CHUNK_SEGS = CHUNK_SIZE / CHUNK_STEP;
+  const rowVerts = CHUNK_SEGS + 1;
+  const activeChunkKeys = new Set<string>();
+  const chunkKey = (gx: number, gz: number) => `${gx},${gz}`;
+
+  for (let i = 0; i < extSamples.length; i += 3) {
+    const sp = extSamples[i];
+    const cx0 = Math.floor((sp.position.x - 135) / CHUNK_SIZE);
+    const cx1 = Math.floor((sp.position.x + 135) / CHUNK_SIZE);
+    const cz0 = Math.floor((sp.position.z - 135) / CHUNK_SIZE);
+    const cz1 = Math.floor((sp.position.z + 135) / CHUNK_SIZE);
+    for (let gx = cx0; gx <= cx1; gx++) {
+      for (let gz = cz0; gz <= cz1; gz++) {
+        activeChunkKeys.add(chunkKey(gx, gz));
+      }
+    }
+  }
+
+  // Exact shared chunk index buffer (CCW upward winding: +Z × +X = +Y)
+  const sharedChunkIdx: number[] = [];
+  for (let iz = 0; iz < CHUNK_SEGS; iz++) {
+    for (let ix = 0; ix < CHUNK_SEGS; ix++) {
+      const a = iz * rowVerts + ix;
+      const b = a + 1;
+      const c = (iz + 1) * rowVerts + ix;
+      const d = c + 1;
+      sharedChunkIdx.push(a, c, b, b, c, d);
+    }
+  }
+
+  // Shared deterministic height cache across chunk boundaries so neighboring borders match bit-for-bit
+  const chunkCache = new Map<number, { h: number; d: number }>();
+  const sampleAtChunk = (wx: number, wz: number): { h: number; d: number } => {
+    const key = (Math.round(wx) + 200000) * 500009 + (Math.round(wz) + 200000);
+    let hit = chunkCache.get(key);
+    if (!hit) {
+      const info = track.getTerrainHeight(wx, wz, true);
+      hit = { h: info.height, d: info.roadDist };
+      chunkCache.set(key, hit);
+    }
+    return hit;
+  };
+
+  const terrainChunks: THREE.Mesh[] = [];
+  for (const ck of activeChunkKeys) {
+    const [gxStr, gzStr] = ck.split(',');
+    const originX = Number(gxStr) * CHUNK_SIZE;
+    const originZ = Number(gzStr) * CHUNK_SIZE;
+    const cPos = new Float32Array(rowVerts * rowVerts * 3);
+    const cCol = new Float32Array(rowVerts * rowVerts * 3);
+
+    for (let iz = 0; iz <= CHUNK_SEGS; iz++) {
+      const wz = originZ + iz * CHUNK_STEP;
+      for (let ix = 0; ix <= CHUNK_SEGS; ix++) {
+        const wx = originX + ix * CHUNK_STEP;
+        const { h, d } = sampleAtChunk(wx, wz);
+        const vi = iz * rowVerts + ix;
+        cPos[vi * 3] = wx - originX;
+        cPos[vi * 3 + 1] = h;
+        cPos[vi * 3 + 2] = wz - originZ;
+
+        const shoulderT = THREE.MathUtils.smoothstep(d, 3.8, 7.5);
+        const macro = THREE.MathUtils.clamp(fbm2D(wx * 0.018, wz * 0.018, 2), 0, 1);
+        const canopyMask = THREE.MathUtils.smoothstep(fbm2D(wx * 0.004, wz * 0.004, 2), 0.35, 0.7);
+        cT.copy(cPineFloor)
+          .lerp(cCanopyFloor, canopyMask * 0.6)
+          .lerp(cLushSlope, macro * 0.85)
+          .lerp(cVergeDirt, (1 - shoulderT) * 0.68);
+        cCol[vi * 3] = cT.r;
+        cCol[vi * 3 + 1] = cT.g;
+        cCol[vi * 3 + 2] = cT.b;
+      }
+    }
+
+    const cGeo = new THREE.BufferGeometry();
+    cGeo.setAttribute('position', new THREE.BufferAttribute(cPos, 3));
+    cGeo.setAttribute('color', new THREE.BufferAttribute(cCol, 3));
+    cGeo.setIndex(sharedChunkIdx);
+    cGeo.computeVertexNormals();
+    cGeo.computeBoundingSphere();
+
+    const cMesh = new THREE.Mesh(cGeo, terrainMat);
+    cMesh.name = `katberg-terrain-chunk-${ck}`;
+    cMesh.position.set(originX, 0, originZ);
+    cMesh.receiveShadow = true;
+    cMesh.castShadow = false;
+    root.add(cMesh);
+    terrainChunks.push(cMesh);
+    disposables.push(cGeo);
+  }
 
   // Circular radial horizon disc (outer 120m taper down to -65m — zero square horizon corner spikes)
   const midX = (track.minimapBoundsXZ.minX + track.minimapBoundsXZ.maxX) * 0.5;
@@ -1677,8 +1690,8 @@ void main() {
     }
   };
 
-  // VisualGround triangle lookup over both rendered corridor and road meshes (matching R345 worldBuilder)
-  const visualGround = new VisualGround([corridorMesh, roadMesh]);
+  // VisualGround triangle lookup over all rendered terrain chunks and road mesh (matching R345 worldBuilder)
+  const visualGround = new VisualGround([...terrainChunks, roadMesh]);
 
   const obstacleGrid = new StaticObstacleGrid(solidColliders);
   const stageSummary: Omit<StageVerificationSummary, 'drawCalls'> = {

@@ -172,8 +172,11 @@ export class DestructibleBarrierSystem {
           (Math.random() - 0.5) * 10
         );
 
-        // Slight speed scrub on car without stopping it dead
-        carVelocity.multiplyScalar(0.86);
+        // Scale speed scrub by how head-on the impact was so glancing brushes keep momentum
+        const vn = -(carVelocity.x * hit.nx + carVelocity.z * hit.nz);
+        const impactRatio = THREE.MathUtils.clamp(vn / Math.max(carSpeed, 1), 0, 1);
+        const scrub = THREE.MathUtils.lerp(0.96, 0.86, impactRatio);
+        carVelocity.multiplyScalar(scrub);
         onImpact?.(carSpeed);
       }
     }

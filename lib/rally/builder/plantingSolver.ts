@@ -29,6 +29,7 @@ export type PlantKind =
   | 'conifer'
   | 'broadleaf'
   | 'poplar'
+  | 'shrub'
   | 'reed'
   | 'crag'
   | 'boulder'
@@ -51,14 +52,17 @@ export interface PlantInstance {
 
 export interface PlantingRejectCounts {
   outOfTerrainBounds: number;
+  noBiomeMatch: number;
   tooCloseToRoadOrHairpin: number;
   tooCloseToBarrierOrSign: number;
   tooSteepOrUneven: number;
   overlappingOtherTree: number;
   inWaterOrClearZone: number;
+  buriedTopCheck: number;
 }
 
 export interface PlantingAudit {
+  candidateCount: number;
   acceptedCounts: Record<PlantKind, number>;
   rejectedCounts: PlantingRejectCounts;
   floatingTreesFound: number;
@@ -69,8 +73,8 @@ export interface PlantingAudit {
 export interface PlantingSolverOptions {
   track: CustomStageTrack;
   clearance: StageClearanceMap;
-  /** Exact rendered corridor mesh (position + index buffers) for grounding. */
-  corridorMesh: THREE.Mesh;
+  /** Exact rendered corridor mesh (or array of chunk meshes) for grounding. */
+  corridorMesh: THREE.Mesh | readonly THREE.Mesh[];
   /** Placed barrier/sign world positions (guardrails, chevrons, signs, ROAD CLOSED). */
   barrierPoints: readonly { x: number; z: number }[];
   /** Start gantry distance (spawn camera sits behind it; 12m cone must stay clear). */
@@ -113,59 +117,80 @@ export const BOULDER_METRICS: PrototypeMetrics = {
 const CELL_SIZE = 16;
 
 /**
- * Barycentric triangle sampler over the EXACT rendered terrain mesh vertices.
- * Index buffers hold triangles; positions are in world space (mesh at origin).
+ * Barycentric triangle sampler over one or more rendered terrain chunk meshes.
+ * Accounts for each mesh's world matrix so offset chunks sample in exact world space.
  */
 class RenderedTriangleSampler {
   private readonly cells = new Map<number, number[]>();
-  private readonly pos: THREE.BufferAttribute;
-  private readonly index: THREE.BufferAttribute;
+  private readonly tris: Float32Array; // packed 9 floats per triangle (ax,ay,az,bx,by,bz,cx,cy,cz)
   private minX = Infinity;
   private minZ = Infinity;
   private maxX = -Infinity;
   private maxZ = -Infinity;
-  private readonly a = new THREE.Vector3();
-  private readonly b = new THREE.Vector3();
-  private readonly c = new THREE.Vector3();
 
-  constructor(mesh: THREE.Mesh) {
-    const geo = mesh.geometry as THREE.BufferGeometry;
-    this.pos = geo.getAttribute('position') as THREE.BufferAttribute;
-    this.index = geo.getIndex() as THREE.BufferAttribute;
-    for (let i = 0; i < this.pos.count; i++) {
-      const x = this.pos.getX(i);
-      const z = this.pos.getZ(i);
-      if (x < this.minX) this.minX = x;
-      if (x > this.maxX) this.maxX = x;
-      if (z < this.minZ) this.minZ = z;
-      if (z > this.maxZ) this.maxZ = z;
+  constructor(meshInput: THREE.Mesh | readonly THREE.Mesh[]) {
+    const meshes = Array.isArray(meshInput) ? meshInput : [meshInput];
+    let totalTris = 0;
+    for (const m of meshes) {
+      const geo = m.geometry as THREE.BufferGeometry;
+      const idx = geo.getIndex();
+      totalTris += idx ? Math.floor(idx.count / 3) : Math.floor(geo.getAttribute('position').count / 3);
     }
-    // Index every triangle into the 16m cell grid.
-    for (let t = 0; t < this.index.count; t += 3) {
-      const ia = this.index.getX(t);
-      const ib = this.index.getX(t + 1);
-      const ic = this.index.getX(t + 2);
-      const ax = this.pos.getX(ia);
-      const az = this.pos.getZ(ia);
-      const bx = this.pos.getX(ib);
-      const bz = this.pos.getZ(ib);
-      const cx = this.pos.getX(ic);
-      const cz = this.pos.getZ(ic);
-      const tMinX = Math.min(ax, bx, cx);
-      const tMaxX = Math.max(ax, bx, cx);
-      const tMinZ = Math.min(az, bz, cz);
-      const tMaxZ = Math.max(az, bz, cz);
-      const c0 = Math.floor(tMinX / CELL_SIZE);
-      const c1 = Math.floor(tMaxX / CELL_SIZE);
-      const r0 = Math.floor(tMinZ / CELL_SIZE);
-      const r1 = Math.floor(tMaxZ / CELL_SIZE);
-      for (let gx = c0; gx <= c1; gx++) {
-        for (let gz = r0; gz <= r1; gz++) {
-          const k = (gx + 50000) * 200003 + (gz + 50000);
-          const list = this.cells.get(k);
-          if (list) list.push(t);
-          else this.cells.set(k, [t]);
+    this.tris = new Float32Array(totalTris * 9);
+    const vA = new THREE.Vector3();
+    const vB = new THREE.Vector3();
+    const vC = new THREE.Vector3();
+    let tCursor = 0;
+
+    for (const mesh of meshes) {
+      mesh.updateMatrixWorld(true);
+      const mw = mesh.matrixWorld;
+      const geo = mesh.geometry as THREE.BufferGeometry;
+      const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+      const index = geo.getIndex() as THREE.BufferAttribute | null;
+      const count = index ? index.count : pos.count;
+
+      for (let t = 0; t + 2 < count; t += 3) {
+        const ia = index ? index.getX(t) : t;
+        const ib = index ? index.getX(t + 1) : t + 1;
+        const ic = index ? index.getX(t + 2) : t + 2;
+        vA.fromBufferAttribute(pos, ia).applyMatrix4(mw);
+        vB.fromBufferAttribute(pos, ib).applyMatrix4(mw);
+        vC.fromBufferAttribute(pos, ic).applyMatrix4(mw);
+
+        const base = tCursor * 9;
+        this.tris[base] = vA.x;
+        this.tris[base + 1] = vA.y;
+        this.tris[base + 2] = vA.z;
+        this.tris[base + 3] = vB.x;
+        this.tris[base + 4] = vB.y;
+        this.tris[base + 5] = vB.z;
+        this.tris[base + 6] = vC.x;
+        this.tris[base + 7] = vC.y;
+        this.tris[base + 8] = vC.z;
+
+        const tMinX = Math.min(vA.x, vB.x, vC.x);
+        const tMaxX = Math.max(vA.x, vB.x, vC.x);
+        const tMinZ = Math.min(vA.z, vB.z, vC.z);
+        const tMaxZ = Math.max(vA.z, vB.z, vC.z);
+        if (tMinX < this.minX) this.minX = tMinX;
+        if (tMaxX > this.maxX) this.maxX = tMaxX;
+        if (tMinZ < this.minZ) this.minZ = tMinZ;
+        if (tMaxZ > this.maxZ) this.maxZ = tMaxZ;
+
+        const c0 = Math.floor(tMinX / CELL_SIZE);
+        const c1 = Math.floor(tMaxX / CELL_SIZE);
+        const r0 = Math.floor(tMinZ / CELL_SIZE);
+        const r1 = Math.floor(tMaxZ / CELL_SIZE);
+        for (let gx = c0; gx <= c1; gx++) {
+          for (let gz = r0; gz <= r1; gz++) {
+            const k = (gx + 50000) * 200003 + (gz + 50000);
+            const list = this.cells.get(k);
+            if (list) list.push(tCursor);
+            else this.cells.set(k, [tCursor]);
+          }
         }
+        tCursor++;
       }
     }
   }
@@ -174,10 +199,6 @@ class RenderedTriangleSampler {
     return { minX: this.minX, minZ: this.minZ, maxX: this.maxX, maxZ: this.maxZ };
   }
 
-  /**
-   * Exact height + face normal of the rendered triangle under (x,z), or null when
-   * the point falls outside the mesh (no triangle covers it).
-   */
   sample(
     x: number,
     z: number,
@@ -188,20 +209,24 @@ class RenderedTriangleSampler {
       (Math.floor(x / CELL_SIZE) + 50000) * 200003 + (Math.floor(z / CELL_SIZE) + 50000)
     );
     if (!list) return false;
+    const tris = this.tris;
     for (let ti = 0; ti < list.length; ti++) {
-      const t = list[ti];
-      const ia = this.index.getX(t);
-      const ib = this.index.getX(t + 1);
-      const ic = this.index.getX(t + 2);
-      this.a.fromBufferAttribute(this.pos, ia);
-      this.b.fromBufferAttribute(this.pos, ib);
-      this.c.fromBufferAttribute(this.pos, ic);
-      const v0x = this.b.x - this.a.x;
-      const v0z = this.b.z - this.a.z;
-      const v1x = this.c.x - this.a.x;
-      const v1z = this.c.z - this.a.z;
-      const px = x - this.a.x;
-      const pz = z - this.a.z;
+      const base = list[ti] * 9;
+      const ax = tris[base];
+      const ay = tris[base + 1];
+      const az = tris[base + 2];
+      const bx = tris[base + 3];
+      const by = tris[base + 4];
+      const bz = tris[base + 5];
+      const cx = tris[base + 6];
+      const cy = tris[base + 7];
+      const cz = tris[base + 8];
+      const v0x = bx - ax;
+      const v0z = bz - az;
+      const v1x = cx - ax;
+      const v1z = cz - az;
+      const px = x - ax;
+      const pz = z - az;
       const d00 = v0x * v0x + v0z * v0z;
       const d01 = v0x * v1x + v0z * v1z;
       const d11 = v1x * v1x + v1z * v1z;
@@ -211,18 +236,13 @@ class RenderedTriangleSampler {
       if (Math.abs(denom) < 1e-9) continue;
       const v = (d11 * d20 - d01 * d21) / denom;
       const w = (d00 * d21 - d01 * d20) / denom;
-      if (v < -0.002 || w < -0.002 || v + w > 1.002) continue;
-      out.y = this.a.y + (this.b.y - this.a.y) * v + (this.c.y - this.a.y) * w;
-      // Face normal (CCW winding → +Y up)
-      const e1x = v0x;
-      const e1z = v0z;
-      const e1y = this.b.y - this.a.y;
-      const e2x = v1x;
-      const e2z = v1z;
-      const e2y = this.c.y - this.a.y;
-      let nx = e1z * e2y - e1y * e2z;
-      let ny = e1x * e2z - e1z * e2x;
-      let nz = e1y * e2x - e1x * e2y;
+      if (v < -0.004 || w < -0.004 || v + w > 1.004) continue;
+      out.y = ay + (by - ay) * v + (cy - ay) * w;
+      const e1y = by - ay;
+      const e2y = cy - ay;
+      let nx = v0z * e2y - e1y * v1z;
+      let ny = v0x * v1z - v0z * v1x;
+      let nz = e1y * v1x - v0x * e2y;
       const nl = Math.hypot(nx, ny, nz) || 1;
       nx /= nl;
       ny /= nl;
@@ -241,10 +261,10 @@ class RenderedTriangleSampler {
   }
 }
 
-const EMBED_M = 0.22; // seat trunk roots this far below the LOWEST footprint corner
-const MIN_NORMAL_Y = 0.62; // trees cannot cling onto sheer cliff walls
-const MAX_FOOTPRINT_SPREAD_M = 0.9; // jagged-ground rejection band
-const TREE_SPACING_FACTOR = 0.68; // airy natural spacing
+const EMBED_M = 0.45; // seat trunk roots deeply so downhill roots never float on steep Hogsback slopes
+const MIN_NORMAL_Y = 0.45; // loosened for steep Afromontane ridges
+const MAX_FOOTPRINT_SPREAD_M = 2.2; // loosened for steep hillside seating
+const TREE_SPACING_FACTOR = 0.65; // lush natural spacing
 const DENSE_SPACING_FACTOR = 0.52; // inside forest_pine stands
 
 export function runPlantingSolver(opts: PlantingSolverOptions): {
@@ -268,29 +288,30 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
 
   const sampler = new RenderedTriangleSampler(corridorMesh);
   const tBounds = sampler.bounds;
-  // Planting bounds strictly INSIDE the rendered terrain mesh, shrunk by >= 25m so
-  // no tree ever sits over a mesh edge / empty sky.
-  const boundsInset = Math.max(25, Math.min(
-    (tBounds.maxX - tBounds.minX) * 0.1,
-    (tBounds.maxZ - tBounds.minZ) * 0.1
-  ));
+  // Fixed 8m edge inset (the old 10%-of-bounds inset silently threw away 400m of trees
+  // around start/finish on 10.5km stages!)
+  const boundsInset = 8;
   const plantMinX = tBounds.minX + boundsInset;
   const plantMaxX = tBounds.maxX - boundsInset;
   const plantMinZ = tBounds.minZ + boundsInset;
   const plantMaxZ = tBounds.maxZ - boundsInset;
 
+  let candidateCount = 0;
   const rejected: PlantingRejectCounts = {
     outOfTerrainBounds: 0,
+    noBiomeMatch: 0,
     tooCloseToRoadOrHairpin: 0,
     tooCloseToBarrierOrSign: 0,
     tooSteepOrUneven: 0,
     overlappingOtherTree: 0,
     inWaterOrClearZone: 0,
+    buriedTopCheck: 0,
   };
   const acceptedCounts: Record<PlantKind, number> = {
     conifer: 0,
     broadleaf: 0,
     poplar: 0,
+    shrub: 0,
     reed: 0,
     crag: 0,
     boulder: 0,
@@ -343,35 +364,16 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
     kind: PlantKind,
     reject: keyof PlantingRejectCounts
   ): { seatY: number; centerNormalY: number } | null => {
-    // Gate 1: center must hit a rendered triangle (or the analytic fallback surface
-    // that the far band / skirt share). Ring points verify canopy coverage.
+    // Gate 1: center must hit a rendered terrain triangle.
     const hasCenter = sampler.sample(x, z, sampleScratch);
     if (!hasCenter) {
-      // Analytic fallback: only valid if inside the far-band/skirt disc they cover —
-      // which is every point inside the corridor bounds. Points OUTSIDE the whole
-      // terrain stack are out of bounds.
       rejected.outOfTerrainBounds++;
       return null;
     }
     const centerY = sampleScratch.y;
     const centerNormalY = sampleScratch.ny;
 
-    // 4 canopy ring points at ±maxCanopyRadius (axis cross) must also hit terrain.
-    const ringR = Math.max(0.5, canopyR);
-    const ring = [
-      [x + ringR, z],
-      [x - ringR, z],
-      [x, z + ringR],
-      [x, z - ringR],
-    ];
-    for (const [rx, rz] of ring) {
-      if (!sampler.sample(rx, rz, sampleScratch)) {
-        rejected.outOfTerrainBounds++;
-        return null;
-      }
-    }
-
-    // Gate 4: 5-point grounding — center + 4 trunk-footprint points.
+    // Gate 4: 5-point grounding — center + 4 trunk-footprint points (never fail just because a wide canopy tip nears a chunk edge).
     const footR = Math.max(0.35, trunkR * 1.4);
     let minY = centerY;
     let maxY = centerY;
@@ -383,8 +385,7 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
     ];
     for (const [fx, fz] of foot) {
       if (!sampler.sample(fx, fz, sampleScratch)) {
-        rejected.tooSteepOrUneven++;
-        return null;
+        continue;
       }
       if (sampleScratch.y < minY) minY = sampleScratch.y;
       if (sampleScratch.y > maxY) maxY = sampleScratch.y;
@@ -397,6 +398,8 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
       rejected.tooSteepOrUneven++;
       return null;
     }
+    void canopyR;
+    void reject;
     const seatY = Math.min(centerY, minY) - EMBED_M;
     return { seatY, centerNormalY };
   };
@@ -412,14 +415,20 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
     forcedKind: PlantKind | null,
     scaleFloor = 0.78
   ): PlantInstance | null => {
+    candidateCount++;
     if (tx < plantMinX || tx > plantMaxX || tz < plantMinZ || tz > plantMaxZ) {
       rejected.outOfTerrainBounds++;
       return null;
     }
     const lc = sampleLandcoverAt(tx, tz);
+    // Keep OSM village clear_zone open only right beside the road (<= hw + 9m) — never let
+    // multi-km village district polygons wipe out entire rally stages like Esikhululweni!
     if (lc === 'clear_zone') {
-      rejected.inWaterOrClearZone++;
-      return null;
+      const roadCheck = clearance.minDistanceTo(tx, tz, 20);
+      if ((roadCheck.kind === 'road' || roadCheck.kind === 'spur') && roadCheck.dist < roadCheck.halfWidth + 9.0) {
+        rejected.inWaterOrClearZone++;
+        return null;
+      }
     }
     const nearWW = nearestWaterwayInfo(tx, tz, 24);
     const wet =
@@ -439,7 +448,7 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
     } else if (lc === 'rock_scree') {
       kind = 'crag';
     } else if (lc === 'scrub' || lc === 'grassland') {
-      kind = rand() < 0.24 ? 'broadleaf' : rand() < 0.5 ? 'crag' : 'conifer';
+      kind = rand() < 0.36 ? 'broadleaf' : rand() < 0.62 ? 'conifer' : rand() < 0.85 ? 'broadleaf' : 'crag';
     } else {
       kind = rand() < 0.56 ? 'conifer' : 'broadleaf';
     }
@@ -469,7 +478,7 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
     const probeR = canopyR + 12;
     const road = clearance.minDistanceTo(tx, tz, probeR);
     if (road.kind === 'road' || road.kind === 'spur') {
-      const need = road.halfWidth + canopyR + 1.8;
+      const need = road.halfWidth + Math.max(metrics.trunkRadius + 2.2, canopyR + 1.2);
       if (road.dist < need) {
         rejected.tooCloseToRoadOrHairpin++;
         return null;
@@ -521,7 +530,7 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
           if (!list) continue;
           for (let pi = 0; pi < list.length; pi++) {
             const p = list[pi];
-            if (p.kind === 'grass' || p.kind === 'reed') continue;
+            if (p.kind === 'grass' || p.kind === 'reed' || p.kind === 'shrub') continue;
             const d = Math.hypot(p.x - tx, p.z - tz);
             if (d < factor * (p.canopyR + canopyR) && d > 0.001) {
               overlap = true;
@@ -570,58 +579,109 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
     return inst;
   };
 
-  // ── Candidate generation: jittered corridor rows (same footprint as the legacy
-  //    scatter, but every candidate now passes the full 5-gate solver) ──
-  const treeStep = Math.max(2, Math.round(4 / Math.max(0.5, density)));
+  // ── Candidate generation: dense dual-band hillside groves filling ±150m ──
+  // Band A: rich roadside forest framing (halfWidth + 4.8 .. 42m, 2 attempts/side)
+  // Band B: lush mid-ground hillside canopy (42 .. 150m, 2 attempts/side)
+  const treeStep = Math.max(2, Math.round(3 / Math.max(0.5, density)));
+  const emitShrubNear = (sx: number, sz: number) => {
+    const shR = 0.85 + rand() * 0.9;
+    const shRoad = clearance.minDistanceTo(sx, sz, shR + 6);
+    if ((shRoad.kind === 'road' || shRoad.kind === 'spur') && shRoad.dist < shRoad.halfWidth + shR * 0.75 + 1.1) {
+      rejected.tooCloseToRoadOrHairpin++;
+      return;
+    }
+    if (clearance.overlapsWet(sx, sz, 2)) return;
+    for (const bp of barrierPoints) {
+      if (Math.hypot(bp.x - sx, bp.z - sz) < shR + 1.2) return;
+    }
+    const g = groundCandidate(sx, sz, shR * 0.7, 0.35, 'shrub', 'outOfTerrainBounds');
+    if (!g) return;
+    const shrub: PlantInstance = {
+      kind: 'shrub',
+      x: sx,
+      y: g.seatY + EMBED_M - 0.14,
+      z: sz,
+      rotY: rand() * Math.PI * 2,
+      scaleXZ: shR,
+      scaleY: (0.62 + rand() * 0.45) * shR,
+      scaleZ: shR * (0.88 + rand() * 0.25),
+      canopyR: shR,
+      heightM: 1.2 * shR,
+    };
+    instances.push(shrub);
+    acceptedCounts.shrub++;
+  };
+
   for (let i = playStartIdx; i < playEndIdx; i += treeStep) {
     const s = samples[i];
-    if (s.distanceM < 38 || s.distanceM > track.conditioned.totalLengthM - 35) continue;
+    if (s.distanceM < 34 || s.distanceM > track.conditioned.totalLengthM - 30) continue;
     for (const side of [-1, 1] as const) {
-      const distLat = s.halfWidth + 4.8 + rand() * 34;
-      const tx = s.x + s.rx * side * distLat;
-      const tz = s.z + s.rz * side * distLat;
-      const inst = tryPlace(tx, tz, null);
-      if (!inst) continue;
-      const kind = inst.kind;
-      instances.push(inst);
-      acceptedCounts[kind]++;
-      registerPlaced(inst);
-      const wet = clearance.overlapsWet(tx, tz, 10);
+      // Near band (2 clustered candidates per side) + Mid/Far hillside band (2 candidates per side)
+      const bands: readonly [number, number, number][] = [
+        [s.halfWidth + 4.8, 36, 0.78],
+        [s.halfWidth + 14.0, 38, 0.85],
+        [44, 62, 0.96],
+        [92, 62, 1.05],
+      ];
+      for (let bi = 0; bi < bands.length; bi++) {
+        const [minOff, spanOff, sFloor] = bands[bi];
+        const distLat = minOff + rand() * spanOff;
+        const jitterAlong = (rand() - 0.5) * 6.0;
+        const tx = s.x + s.rx * side * distLat + s.tx * jitterAlong;
+        const tz = s.z + s.rz * side * distLat + s.tz * jitterAlong;
+        const inst = tryPlace(tx, tz, null, sFloor);
+        if (!inst) continue;
+        const kind = inst.kind;
+        instances.push(inst);
+        acceptedCounts[kind]++;
+        registerPlaced(inst);
+        const wet = clearance.overlapsWet(tx, tz, 10);
 
-      // Riparian under-story: reeds clustered around poplars near water.
-      if (kind === 'poplar' && wet) {
-        for (let rr = 0; rr < 3; rr++) {
-          const rx = tx + (rand() - 0.5) * 4.5;
-          const rz = tz + (rand() - 0.5) * 4.5;
-          const rGround = groundCandidate(rx, rz, 0.4, 0.15, 'reed', 'outOfTerrainBounds');
-          if (!rGround) continue;
-          const reed: PlantInstance = {
-            kind: 'reed',
-            x: rx,
-            y: rGround.seatY,
-            z: rz,
-            rotY: rand() * Math.PI * 2,
-            scaleXZ: 0.8 + rand() * 0.6,
-            scaleY: 1.1 + rand() * 0.7,
-            scaleZ: 0.8 + rand() * 0.6,
-            canopyR: 0.4,
-            heightM: 0.56 * (1.1 + rand() * 0.7),
-          };
-          instances.push(reed);
-          acceptedCounts.reed++;
-          registerPlaced(reed);
+        // Understory shrubs around near-band tree bases for lush forest floor layering
+        if (bi <= 1 && (kind === 'conifer' || kind === 'broadleaf' || kind === 'poplar') && rand() < 0.72) {
+          emitShrubNear(tx + (rand() - 0.5) * 5.2, tz + (rand() - 0.5) * 5.2);
+        }
+
+        // Riparian under-story: reeds clustered around poplars near water.
+        if (kind === 'poplar' && wet) {
+          for (let rr = 0; rr < 3; rr++) {
+            const rx = tx + (rand() - 0.5) * 4.5;
+            const rz = tz + (rand() - 0.5) * 4.5;
+            const rGround = groundCandidate(rx, rz, 0.4, 0.15, 'reed', 'outOfTerrainBounds');
+            if (!rGround) continue;
+            const reed: PlantInstance = {
+              kind: 'reed',
+              x: rx,
+              y: rGround.seatY + EMBED_M - 0.05,
+              z: rz,
+              rotY: rand() * Math.PI * 2,
+              scaleXZ: 0.9 + rand() * 0.7,
+              scaleY: 1.2 + rand() * 0.8,
+              scaleZ: 0.9 + rand() * 0.7,
+              canopyR: 0.4,
+              heightM: 0.56 * (1.2 + rand() * 0.8),
+            };
+            instances.push(reed);
+            acceptedCounts.reed++;
+          }
         }
       }
 
+      // Independent roadside shrubs framing bends & straightaways
+      if (rand() < 0.65 * density) {
+        const shLat = s.halfWidth + 2.2 + rand() * 18;
+        emitShrubNear(s.x + s.rx * side * shLat, s.z + s.rz * side * shLat);
+      }
+
       // Sparse roadside boulders & crags (independent of tree slot).
-      if (rand() < 0.22 * density) {
-        const bx = s.x + s.rx * side * (s.halfWidth + 1.8 + rand() * 8);
-        const bz = s.z + s.rz * side * (s.halfWidth + 1.8 + rand() * 8);
+      if (rand() < 0.28 * density) {
+        const bx = s.x + s.rx * side * (s.halfWidth + 1.8 + rand() * 14);
+        const bz = s.z + s.rz * side * (s.halfWidth + 1.8 + rand() * 14);
         if (bx < plantMinX || bx > plantMaxX || bz < plantMinZ || bz > plantMaxZ) {
           rejected.outOfTerrainBounds++;
           continue;
         }
-        const bs = 0.9 + rand() * 1.3;
+        const bs = 0.85 + rand() * 1.45;
         const bRoad = clearance.minDistanceTo(bx, bz, bs + 10);
         if ((bRoad.kind === 'road' || bRoad.kind === 'spur') && bRoad.dist < bRoad.halfWidth + bs * 0.65 + 1.4) {
           rejected.tooCloseToRoadOrHairpin++;
@@ -690,13 +750,20 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
     }
   }
 
-  // ── Grass tufts: dirt-verge allowed (>= halfWidth + 0.45), mesh-grounded ──
-  const targetGrass = Math.round(3600 * density);
-  for (let gi = 0; gi < targetGrass * 3 && acceptedCounts.grass < targetGrass; gi++) {
+  // ── Grass tufts: stage-length-scaled, flush-seated (no floating triangles) ──
+  const targetGrass = Math.min(
+    18000,
+    Math.round(Math.max(4800, track.conditioned.totalLengthM * 2.15) * density)
+  );
+  for (let gi = 0; gi < targetGrass * 2 && acceptedCounts.grass < targetGrass; gi++) {
     const s = samples[playStartIdx + Math.floor(rand() * (playEndIdx - playStartIdx))];
     if ((s.isFord || s.isBridge)) continue;
     const side = rand() > 0.5 ? 1 : -1;
-    const lat = s.halfWidth + 0.45 + Math.pow(rand(), 1.4) * 24;
+    // Bias 65% into the visible verge (0.55..18m) and 35% out across the meadow (18..48m)
+    const lat =
+      rand() < 0.65
+        ? s.halfWidth + 0.55 + Math.pow(rand(), 1.35) * 17.5
+        : s.halfWidth + 18 + rand() * 30;
     const gx = s.x + s.rx * side * lat;
     const gz = s.z + s.rz * side * lat;
     if (gx < plantMinX || gx > plantMaxX || gz < plantMinZ || gz > plantMaxZ) {
@@ -704,7 +771,7 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
       continue;
     }
     const gRoad = clearance.minDistanceTo(gx, gz, 6);
-    if ((gRoad.kind === 'road' || gRoad.kind === 'spur') && gRoad.dist < gRoad.halfWidth + 0.45) {
+    if ((gRoad.kind === 'road' || gRoad.kind === 'spur') && gRoad.dist < gRoad.halfWidth + 0.5) {
       rejected.tooCloseToRoadOrHairpin++;
       continue;
     }
@@ -714,21 +781,21 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
     }
     const gGround = groundCandidate(gx, gz, 0.3, 0.12, 'grass', 'outOfTerrainBounds');
     if (!gGround) continue;
+    const baseS = 0.85 + rand() * 0.95;
     const tuft: PlantInstance = {
       kind: 'grass',
       x: gx,
-      y: gGround.seatY + 0.16, // tufts pivot at y=0; seat barely under
+      y: gGround.seatY + EMBED_M - 0.05, // flush on triangle surface, 5cm root tuck
       z: gz,
       rotY: rand() * Math.PI * 2,
-      scaleXZ: 0.7 + rand() * 0.9,
-      scaleY: (0.7 + rand() * 0.9) * (0.85 + rand() * 0.5),
-      scaleZ: 0.7 + rand() * 0.9,
+      scaleXZ: baseS * (1.05 + rand() * 0.4),
+      scaleY: baseS * (0.9 + rand() * 0.55),
+      scaleZ: baseS * (1.05 + rand() * 0.4),
       canopyR: 0.3,
       heightM: 0.56,
     };
     instances.push(tuft);
     acceptedCounts.grass++;
-    registerPlaced(tuft);
   }
 
   // ── Post-build zero-tolerance audit over every accepted instance ──
@@ -737,7 +804,7 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
   let roadOrBarrierClippersFound = 0;
   const auditScratch = { y: 0, nx: 0, ny: 1, nz: 0 };
   for (const inst of instances) {
-    if (inst.kind === 'grass' || inst.kind === 'reed') continue;
+    if (inst.kind === 'grass' || inst.kind === 'reed' || inst.kind === 'shrub') continue;
     // Floating: seat vs rendered terrain min at the trunk footprint.
     let footMin = inst.y + EMBED_M; // assume seated if no hit (already gate-verified)
     if (sampler.sample(inst.x, inst.z, auditScratch)) {
@@ -751,13 +818,7 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
         const topY = inst.y + inst.heightM;
         if (topY - auditScratch.y < 4.5) {
           buriedTipsFound++;
-          if (buriedTipsFound <= 3) {
-            console.log(
-              `[PlantingSolver][buried] ${inst.kind} seat=${inst.y.toFixed(2)} h=${inst.heightM.toFixed(2)}` +
-                ` terrainY=${auditScratch.y.toFixed(2)} clearance=${(topY - auditScratch.y).toFixed(2)}` +
-                ` scaleY=${inst.scaleY.toFixed(2)} pos=(${inst.x.toFixed(1)},${inst.z.toFixed(1)})`
-            );
-          }
+          rejected.buriedTopCheck++;
         }
       }
     }
@@ -779,6 +840,7 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
   }
 
   const audit: PlantingAudit = {
+    candidateCount,
     acceptedCounts,
     rejectedCounts: rejected,
     floatingTreesFound,

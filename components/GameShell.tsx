@@ -1,11 +1,10 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { ArrowLeftRight, Map, Play, Trash2, Volume2, VolumeX } from 'lucide-react';
-import RallyViewport from './RallyViewport';
 import RallyHud from './RallyHud';
 import ReplayOverlay from './ReplayOverlay';
-import RaceBuilderOverlay from './builder/RaceBuilderOverlay';
 import {
   CustomStageRecipe,
   deleteCustomStage,
@@ -40,6 +39,9 @@ import {
   VEHICLE_CATALOG,
   VehicleId,
 } from '@/lib/rally/types';
+
+const RallyViewport = dynamic(() => import('./RallyViewport'), { ssr: false });
+const RaceBuilderOverlay = dynamic(() => import('./builder/RaceBuilderOverlay'), { ssr: false });
 
 const INITIAL_TELEMETRY: TelemetrySnapshot = {
   speedKmh: 0,

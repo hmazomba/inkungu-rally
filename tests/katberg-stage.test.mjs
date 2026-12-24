@@ -146,20 +146,21 @@ test('Katberg road, puddles, and terrain corridor use upward-facing CCW winding 
 
   const builderSrc = fs.readFileSync(path.resolve(root, 'lib/rally/stages/katbergWorldBuilder.ts'), 'utf8');
   assert.ok(builderSrc.includes('rIndices.push(a, b, d, b, e, d);'), 'roadGeo must use upward CCW winding');
-  assert.ok(builderSrc.includes('tIdx.push(a, b, d, b, e, d);'), 'corridorGeo must use upward CCW winding');
+  assert.ok(builderSrc.includes('sharedChunkIdx.push(a, c, b, b, c, d);'), 'chunked terrain must use upward CCW winding');
   assert.ok(
     builderSrc.includes('puddleIndices.push(a, b, d, b, e, d, b, c, e, c, f, e);'),
     'puddleGeo must use upward CCW winding'
   );
   assert.ok(!builderSrc.includes('push(a, d, b, b, d, e)'), 'no inverted winding should remain');
+  assert.ok(!/\b(?:sideSign|hillSign)\b/.test(builderSrc), 'no discontinuous sideSign/hillSign cliffs should remain');
   assert.ok(
     !builderSrc.includes('new THREE.PlaneGeometry(0.46, 0.58)'),
     'grass tufts must use tapered blades rather than boxy rectangles'
   );
   assert.ok(builderSrc.includes('alphaMap: puddleTextures.alphaMap'), 'puddles must use alpha-feathered texture');
   assert.ok(builderSrc.includes('diffuseColor.a *= vPuddleFade;'), 'puddles must fade smoothly at strip ends');
-  assert.ok(builderSrc.includes('noise * Math.min(22, absLat * 0.38)'), 'corridor terrain must match getTerrainHeight formula');
-  assert.ok(builderSrc.includes('new VisualGround([corridorMesh, roadMesh])'), 'Katberg must use real VisualGround over both meshes');
+  assert.ok(builderSrc.includes('track.getTerrainHeight(wx, wz, true)'), 'chunked terrain must sample getTerrainHeight directly');
+  assert.ok(builderSrc.includes('new VisualGround([...terrainChunks, roadMesh])'), 'Katberg must use real VisualGround over all chunks and roadMesh');
 });
 
 test('Katberg and R345 spawn flush on the road crown and transition smoothly across road ↔ grass shoulders', () => {

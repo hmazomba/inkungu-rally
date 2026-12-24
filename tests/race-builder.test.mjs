@@ -142,6 +142,70 @@ test('conditionRallySpline produces uniform ~2.8m spacing, capped grade, aprons,
   assert.ok(avgStep >= 2.2 && avgStep <= 3.4, `expected avg step ~2.8m, got ${avgStep}`);
 });
 
+test('conditionRallySpline fillets synthetic 175-degree switchback without pinching or crossing legs', () => {
+  const mkPt = (x, z, elevM = 1200) => ({
+    x,
+    z,
+    elevM,
+    surface: 'gravel',
+    isFord: false,
+    isBridge: false,
+  });
+  // Tight ~175 deg V-switchback whose incoming and outgoing legs sit only ~3m apart
+  const syntheticRoute = {
+    points: [
+      mkPt(0, 0, 1200),
+      mkPt(0, 60, 1202),
+      mkPt(0, 120, 1205),
+      mkPt(3, 60, 1208),
+      mkPt(6, 0, 1210),
+    ],
+    severedSpurs: [],
+    severedLoopCount: 0,
+    hasBridges: false,
+    autoStageName: 'Synthetic Hairpin Test',
+    rawLengthM: 240,
+    rawCornerCount: 1,
+    estimatedDriveSec: 20,
+  };
+  const cond = conditionRallySpline(syntheticRoute, 0.65);
+  assert.ok(cond.sharpCornersFilleted >= 1, 'expected acute switchback to be filleted');
+  let maxKappa = 0;
+  let worstTurnDeg = 0;
+  let crossedPairs = 0;
+  for (let i = 1; i < cond.samples.length - 1; i++) {
+    const s = cond.samples[i];
+    const p = cond.samples[i - 1];
+    const n = cond.samples[i + 1];
+    maxKappa = Math.max(maxKappa, Math.abs(s.curvature));
+    const d1x = s.x - p.x;
+    const d1z = s.z - p.z;
+    const d2x = n.x - s.x;
+    const d2z = n.z - s.z;
+    const l1 = Math.hypot(d1x, d1z);
+    const l2 = Math.hypot(d2x, d2z);
+    if (l1 > 0.1 && l2 > 0.1) {
+      const ang = Math.acos(Math.max(-1, Math.min(1, (d1x * d2x + d1z * d2z) / (l1 * l2)))) * (180 / Math.PI);
+      worstTurnDeg = Math.max(worstTurnDeg, ang);
+    }
+    const alx = p.x - p.rx * p.halfWidth;
+    const alz = p.z - p.rz * p.halfWidth;
+    const arx = p.x + p.rx * p.halfWidth;
+    const arz = p.z + p.rz * p.halfWidth;
+    const blx = s.x - s.rx * s.halfWidth;
+    const blz = s.z - s.rz * s.halfWidth;
+    const brx = s.x + s.rx * s.halfWidth;
+    const brz = s.z + s.rz * s.halfWidth;
+    if ((blx - alx) * d1x + (blz - alz) * d1z <= 0 || (brx - arx) * d1x + (brz - arz) * d1z <= 0) {
+      crossedPairs++;
+    }
+  }
+  const minR = maxKappa > 1e-4 ? 1 / maxKappa : 9999;
+  assert.ok(minR >= 5.5, `expected filleted hairpin minR >= 5.5m, got ${minR.toFixed(2)}m`);
+  assert.ok(worstTurnDeg <= 26, `expected worst turn per step <= 26 deg, got ${worstTurnDeg.toFixed(1)} deg`);
+  assert.equal(crossedPairs, 0, `expected 0 crossed ribbon pairs, got ${crossedPairs}`);
+});
+
 test('CustomStageTrack and buildCustomStageWorld build full zero-building world and dispose cleanly', () => {
   const { start, end } = pickRandomInterestingPins(99);
   const recipe = makeRecipeFromPins(start, end, { assetDensity: 'club', stylePreset: 'dawn_mist' });
