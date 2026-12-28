@@ -62,9 +62,9 @@ test('river triangles face up, remain FrontSide, and match the local depth footp
     const water = scene.world.waterMesh;
     assert.equal(water.material.side, THREE.FrontSide);
     const p = water.geometry.getAttribute('position');
-    const n = water.geometry.getAttribute('normal');
-    const c = water.geometry.getAttribute('color');
+    const aDepth = water.geometry.getAttribute('aDepth');
     const indices = water.geometry.index;
+    assert.ok(aDepth, 'water must carry per-vertex depth (aDepth)');
     for (let i = 0; i < indices.count; i += 3) {
       const a = new THREE.Vector3().fromBufferAttribute(p, indices.getX(i));
       const b = new THREE.Vector3().fromBufferAttribute(p, indices.getX(i + 1));
@@ -73,18 +73,17 @@ test('river triangles face up, remain FrontSide, and match the local depth footp
     }
     let visible = 0;
     for (let i = 0; i < p.count; i++) {
-      assert.ok(n.getY(i) > 0.999);
       const local = track.getLocalWater(p.getX(i), p.getZ(i));
-      const expected = local.coverage * THREE.MathUtils.lerp(0.36, 0.76, Math.min(local.depth, 1));
-      assert.ok(Math.abs(c.getW(i) - expected) < 0.00003);
-      if (c.getW(i) > 0.01) visible++;
+      const expected = local.coverage > 0.03 ? Math.min(local.depth, track.riverSpec.depth) : 0;
+      assert.ok(Math.abs(aDepth.getX(i) - expected) < 0.00003);
+      if (aDepth.getX(i) > 0.01) visible++;
     }
     assert.ok(visible > 200);
     const center = track.getSampleAtDistance(FORD.distanceM).position;
     const hits = new THREE.Raycaster(center.clone().setY(5), new THREE.Vector3(0, -1, 0)).intersectObject(water);
     assert.ok(hits.length > 0, 'visible surface must be hittable from above with backface culling');
     assert.ok(Math.abs(hits[0].point.y - track.riverSpec.waterY) < 1e-6);
-    metrics.geometry = { vertices: p.count, triangles: indices.count / 3, visibleVertices: visible, normalY: n.getY(0) };
+    metrics.geometry = { vertices: p.count, triangles: indices.count / 3, visibleVertices: visible, maxDepth: Math.max(...aDepth.array) };
   } finally { scene.dispose(); }
 });
 

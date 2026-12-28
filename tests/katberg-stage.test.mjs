@@ -163,6 +163,25 @@ test('Katberg road, puddles, and terrain corridor use upward-facing CCW winding 
   assert.ok(builderSrc.includes('new VisualGround([...terrainChunks, roadMesh])'), 'Katberg must use real VisualGround over all chunks and roadMesh');
 });
 
+test('Katberg visual road height follows banking and straight run-out extensions', () => {
+  const { createKatbergRoadHeightSampler } = loadTs('lib/rally/katbergRoadHeight.ts');
+  const row = (z, bankRad = 0) => ({
+    position: new THREE.Vector3(0, 10, z),
+    right: new THREE.Vector3(1, 0, 0),
+    halfWidth: 2,
+    bankRad,
+  });
+  const heightAt = createKatbergRoadHeightSampler([row(0), row(4)]);
+  assert.ok(Math.abs(heightAt(0, 2).height - 10.06) < 1e-6);
+
+  const bankedHeightAt = createKatbergRoadHeightSampler([row(0, .2), row(4, .2)]);
+  assert.ok(bankedHeightAt(1, 2).height > 10.06);
+
+  const extendedHeightAt = createKatbergRoadHeightSampler([row(-4), row(0), row(4), row(8)]);
+  assert.ok(extendedHeightAt(0, 12));
+  assert.equal(extendedHeightAt(100, 100), null);
+});
+
 test('Katberg and R345 spawn flush on the road crown and transition smoothly across road ↔ grass shoulders', () => {
   const { RallyTrack } = loadTs('lib/rally/trackSpline.ts');
   const { createInitialCarState, sampleDrivableGroundY } = loadTs('lib/rally/physics.ts');

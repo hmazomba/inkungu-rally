@@ -39,6 +39,7 @@ import {
   createInitialCarState,
   FIXED_DT,
   getActivePaceNote,
+  HANDLING_PROFILES,
   sampleDrivableGroundY,
   stepCarPhysics120Hz,
 } from '@/lib/rally/physics';
@@ -81,6 +82,7 @@ interface RallyViewportProps {
   phase: GamePhase;
   cameraMode: CameraMode;
   selectedVehicle: VehicleId;
+  handlingMode?: 'pro' | 'easy';
   muted: boolean;
   coDriverMuted: boolean;
   resetToken: number;
@@ -203,6 +205,7 @@ export default function RallyViewport({
   phase,
   cameraMode,
   selectedVehicle,
+  handlingMode = 'easy',
   muted,
   coDriverMuted,
   resetToken,
@@ -465,7 +468,7 @@ export default function RallyViewport({
     sunLight.shadow.camera.top = dShadow;
     sunLight.shadow.camera.bottom = -dShadow;
     sunLight.shadow.bias = -0.0005;
-    sunLight.shadow.normalBias = 0.02;
+    sunLight.shadow.normalBias = 0.04;
     scene.add(sunLight);
     scene.add(sunLight.target);
 
@@ -1581,7 +1584,9 @@ export default function RallyViewport({
               FIXED_DT,
               activeSpec,
               activeWheelRadius,
-              world.solidColliders
+              world.solidColliders,
+              undefined,
+              HANDLING_PROFILES[handlingMode]
             );
             accumulator -= FIXED_DT;
           }

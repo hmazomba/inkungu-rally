@@ -86,6 +86,7 @@ export default function GameShell() {
   const [activeCustomRecipe, setActiveCustomRecipe] = useState<CustomStageRecipe | null>(null);
   const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
   const [selectedVehicle, setSelectedVehicle] = useState<VehicleId>('brz');
+  const [handlingMode, setHandlingMode] = useState<'pro' | 'easy'>('easy');
   const [vehicleLoading, setVehicleLoading] = useState(false);
   const [muted, setMuted] = useState(false);
   const [coDriverMuted, setCoDriverMuted] = useState(false);
@@ -254,6 +255,7 @@ export default function GameShell() {
         phase={phase}
         cameraMode={cameraMode}
         selectedVehicle={selectedVehicle}
+        handlingMode={handlingMode}
         muted={muted}
         coDriverMuted={coDriverMuted}
         resetToken={resetToken}
@@ -456,6 +458,33 @@ export default function GameShell() {
                       <div className="text-xs font-bold truncate">{car.name}</div>
                       <div className="text-[10px] opacity-80 font-mono-tabular">
                         {CAR_SPECS[car.id].drivetrain} · {CAR_SPECS[car.id].horsepower} hp
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Handling Mode Selector */}
+            <div className="mb-4 max-w-xl">
+              <div className="text-[11px] text-[#C8BEB5] mb-1.5 uppercase tracking-wider">Handling</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(['easy', 'pro'] as const).map((mode) => {
+                  const active = handlingMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setHandlingMode(mode)}
+                      className={`text-left px-3 py-2 rounded-md border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#E0A82E] border-[#F7E3A6] text-[#181412]'
+                          : 'bg-[#1C1714]/85 border-white/12 text-[#D5CBC2] hover:bg-[#2A221E] hover:text-white'
+                      }`}
+                    >
+                      <div className="text-xs font-bold truncate">{mode === 'easy' ? 'Easy' : 'Pro'}</div>
+                      <div className="text-[10px] opacity-80 font-mono-tabular">
+                        {mode === 'easy' ? 'More grip & stability' : 'Raw, loose rear'}
                       </div>
                     </button>
                   );

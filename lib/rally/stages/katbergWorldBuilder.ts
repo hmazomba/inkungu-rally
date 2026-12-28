@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { DestructibleBarrierSystem } from '../barriers';
 import { StaticObstacleGrid } from '../obstacles';
 import { VisualGround } from '../visualGround';
+import { createKatbergRoadHeightSampler } from '../katbergRoadHeight';
 import type { SolidCollider } from '../worldBuilder';
 import { fbm2D } from '../trackSpline';
 import {
@@ -912,6 +913,7 @@ diffuseColor.a *= vPuddleFade;`
   }
 
   // Shared deterministic height cache across chunk boundaries so neighboring borders match bit-for-bit
+  const roadHeightAt = createKatbergRoadHeightSampler(extSamples);
   const chunkCache = new Map<number, { h: number; d: number }>();
   const sampleAtChunk = (wx: number, wz: number): { h: number; d: number } => {
     const key = (Math.round(wx) + 200000) * 500009 + (Math.round(wz) + 200000);
@@ -919,6 +921,11 @@ diffuseColor.a *= vPuddleFade;`
     if (!hit) {
       const info = track.getTerrainHeight(wx, wz, true);
       hit = { h: info.height, d: info.roadDist };
+      const road = roadHeightAt(wx, wz);
+      if (road && road.distance <= road.halfWidth + 14) {
+        const blend = THREE.MathUtils.smoothstep(road.distance, road.halfWidth + .6, road.halfWidth + 14);
+        hit.h = Math.min(hit.h, THREE.MathUtils.lerp(road.height - .65, hit.h, blend));
+      }
       chunkCache.set(key, hit);
     }
     return hit;

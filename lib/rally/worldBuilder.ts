@@ -14,6 +14,7 @@ import { DestructibleBarrierSystem } from './barriers';
 import { StaticObstacleGrid } from './obstacles';
 import { FORD, fordWeight } from './water';
 import { VisualGround } from './visualGround';
+import { createFordWater, type FordWater } from './tyhumeFordWater';
 import type { AmatholeAtmosphereState } from './atmosphere';
 import { HOGSBACK_OSM_PEAKS } from './hogsbackOsmData';
 import {
@@ -42,6 +43,7 @@ export interface WorldHandles {
   mistMesh: THREE.Mesh;
   sunbeamMeshes: THREE.Mesh[];
   waterMesh: THREE.Mesh;
+  fordWater: FordWater;
   addWaterRipple: (x: number, z: number, strength: number) => void;
   resetWaterRipples: () => void;
   disposeRiverCrossing: () => void;
@@ -168,404 +170,6 @@ export function applySurfaceDetail(
   material.customProgramCacheKey = () =>
     `rally-detail-${scale}-${strength}${hasWetness ? `-wet-${wetApronRoughness}` : ''}`;
   material.needsUpdate = true;
-}
-
-export function createSeamlessRiverMesh(track: RallyTrack): {
-  geometry: THREE.BufferGeometry;
-  material: THREE.ShaderMaterial;
-  mesh: THREE.Mesh;
-  uniforms: {
-    uTime: { value: number };
-    uWaterY: { value: number };
-    uCarPos: { value: THREE.Vector3 };
-    uCarForward: { value: THREE.Vector3 };
-    uCarSpeed: { value: number };
-    uRipples: { value: THREE.Vector4[] };
-  };
-} {
-  const riverSegments = 72;
-  const riverCols = 32;
-  const riverWidth = 2 * (track.riverSpec.halfWidth + track.riverSpec.bankBlend);
-  const rPositions: number[] = [];
-  const rColors: number[] = [];
-  const rUvs: number[] = [];
-  const rNormals: number[] = [];
-  const rIndices: number[] = [];
-
-  const deepWaterColor = new THREE.Color(0x1f3633);
-  const shallowWaterColor = new THREE.Color(0x4f6357);
-  const tmpColor = new THREE.Color();
-  const rPt = new THREE.Vector3();
-  const rTan = new THREE.Vector3();
-  const rSide = new THREE.Vector3();
-
-  for (let i = 0; i <= riverSegments; i++) {
-    const v = i / riverSegments;
-    track.riverCurve.getPointAt(v, rPt);
-    track.riverCurve.getTangentAt(v, rTan).normalize();
-    rSide.set(-rTan.z, 0, rTan.x).normalize();
-
-    for (let j = 0; j <= riverCols; j++) {
-      const u = j / riverCols;
-      const centered = (u - 0.5) * 2;
-      const px = rPt.x + rSide.x * centered * (riverWidth * 0.5);
-      const pz = rPt.z + rSide.z * centered * (riverWidth * 0.5);
-      const fx = Math.fround(px);
-      const fz = Math.fround(pz);
-      const water = track.getLocalWater(fx, fz);
-      rPositions.push(fx, 0, fz);
-      rNormals.push(0, 1, 0);
-      rUvs.push(v * 8, u * 2);
-
-      const alpha = water.coverage * THREE.MathUtils.lerp(0.36, 0.76, Math.min(water.depth, 1));
-      tmpColor.copy(shallowWaterColor).lerp(deepWaterColor, THREE.MathUtils.smoothstep(water.depth, 0.12, 0.85));
-      rColors.push(tmpColor.r, tmpColor.g, tmpColor.b, alpha);
-    }
-  }
-
-  const rStride = riverCols + 1;
-  for (let i = 0; i < riverSegments; i++) {
-    for (let j = 0; j < riverCols; j++) {
-      const a = i * rStride + j;
-      const b = a + 1;
-      const c = (i + 1) * rStride + j;
-      const d = c + 1;
-      rIndices.push(a, b, c, b, d, c);
-    }
-  }
-
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(rPositions, 3));
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(rNormals, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(rColors, 4));
-  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(rUvs, 2));
-  geometry.setIndex(rIndices);
-
-  const material = createAnimatedRiverMaterial(track);
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.position.set(0, track.riverSpec.waterY, 0);
-  mesh.renderOrder = 2;
-
-  return {
-    geometry,
-    material,
-    mesh,
-    uniforms: {
-      uTime: material.uniforms.uTime as { value: number },
-      uWaterY: material.uniforms.uWaterY as { value: number },
-      uCarPos: material.uniforms.uCarPos as { value: THREE.Vector3 },
-      uCarForward: material.uniforms.uCarForward as { value: THREE.Vector3 },
-      uCarSpeed: material.uniforms.uCarSpeed as { value: number },
-      uRipples: material.uniforms.uRipples as { value: THREE.Vector4[] },
-    },
-  };
-}
-
-export function createAnimatedRiverMaterial(track: RallyTrack): THREE.ShaderMaterial {
-  const flowTan = track.riverCurve.getTangentAt(0.5);
-  const flowDir = new THREE.Vector2(flowTan.x, flowTan.z).normalize();
-
-  const uniforms = THREE.UniformsUtils.merge([
-    THREE.UniformsLib.fog,
-    {
-      uTime: { value: 0 },
-      uWaterY: { value: track.riverSpec.waterY },
-      uWaterDepth: { value: FORD.waterDepthM },
-      uFlowDir: { value: flowDir },
-      uCarPos: { value: new THREE.Vector3(0, -100, 0) },
-      uCarForward: { value: new THREE.Vector3(0, 0, -1) },
-      uCarSpeed: { value: 0 },
-      uCarHalfTrack: { value: 0.78 },
-      uCarWheelbase: { value: 2.56 },
-      uSunDir: { value: new THREE.Vector3(68, 38, -52).normalize() },
-      uSkyReflect: { value: new THREE.Color(0xf7c58e) },
-      uDeepColor: { value: new THREE.Color(0x1f3633) },
-      uShallowColor: { value: new THREE.Color(0x4f6357) },
-      uFoamColor: { value: new THREE.Color(0xe8efe9) },
-      uRipples: { value: Array.from({ length: 24 }, () => new THREE.Vector4(0, 0, -100, 0)) },
-    },
-  ]);
-
-  const material = new THREE.ShaderMaterial({
-    uniforms,
-    side: THREE.FrontSide,
-    transparent: true,
-    depthWrite: false,
-    vertexColors: true,
-    fog: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-    vertexShader: `
-      #include <common>
-      #include <color_pars_vertex>
-      #include <fog_pars_vertex>
-
-      uniform float uTime;
-      varying vec2 vRiverUv;
-      varying vec3 vWorldPos;
-
-      void main() {
-        #include <color_vertex>
-        vRiverUv = uv;
-        vec3 pos = position;
-        float edgeDamp = smoothstep(0.05, 0.35, vColor.a);
-        float waveA = sin(uv.x * 3.8 - uTime * 2.4 + uv.y * 5.2) * 0.011;
-        float waveB = cos(uv.x * 6.4 - uTime * 3.1 - uv.y * 4.1) * 0.007;
-        pos.y += (waveA + waveB) * edgeDamp;
-
-        vec4 worldPosition = modelMatrix * vec4(pos, 1.0);
-        vWorldPos = worldPosition.xyz;
-        vec4 mvPosition = viewMatrix * worldPosition;
-        gl_Position = projectionMatrix * mvPosition;
-        #include <fog_vertex>
-      }
-    `,
-    fragmentShader: `
-      #include <common>
-      #include <color_pars_fragment>
-      #include <fog_pars_fragment>
-
-      uniform float uTime;
-      uniform float uWaterY;
-      uniform float uWaterDepth;
-      uniform vec2 uFlowDir;
-      uniform vec3 uCarPos;
-      uniform vec3 uCarForward;
-      uniform float uCarSpeed;
-      uniform float uCarHalfTrack;
-      uniform float uCarWheelbase;
-      uniform vec3 uSunDir;
-      uniform vec3 uSkyReflect;
-      uniform vec3 uDeepColor;
-      uniform vec3 uShallowColor;
-      uniform vec3 uFoamColor;
-      uniform vec4 uRipples[24];
-
-      varying vec2 vRiverUv;
-      varying vec3 vWorldPos;
-
-      float riverHash(vec2 p) {
-        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-      }
-
-      float riverNoise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        vec2 u = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(riverHash(i), riverHash(i + vec2(1.0, 0.0)), u.x),
-          mix(riverHash(i + vec2(0.0, 1.0)), riverHash(i + vec2(1.0, 1.0)), u.x),
-          u.y
-        );
-      }
-
-      float riverFbm(vec2 p) {
-        float value = 0.0;
-        float amp = 0.5;
-        for (int i = 0; i < 4; i++) {
-          value += amp * riverNoise(p);
-          p = p * 2.04 + vec2(11.3, 7.1);
-          amp *= 0.5;
-        }
-        return value;
-      }
-
-      // Single moving point-source shallow-water Kelvin/Mach wake packet.
-      // At low speed (subcritical / transcritical) angle opens toward Kelvin cusp;
-      // above shallow-water celerity c = sqrt(g*h), angle narrows as sin(theta) ~ 1/Fr.
-      float wheelWakeHeight(vec2 localP, float froude, float tanTheta, float speedNorm, float phaseBias) {
-        float dBehind = -localP.x;
-        if (dBehind < -0.65 || dBehind > 13.5) return 0.0;
-        float dPos = max(0.0, dBehind);
-        float absS = abs(localP.y);
-        float envSpread = dPos * tanTheta + 0.16;
-        if (absS > envSpread + 1.8) return 0.0;
-
-        // Divergent wedge arm (outer Mach / Kelvin cusp wave train)
-        float armDist = absS - envSpread;
-        float armEnv = exp(-armDist * armDist * (2.6 / (1.0 + dPos * 0.18)));
-        float armWave = cos(armDist * 9.8 - uTime * (4.5 + froude * 0.55) + phaseBias);
-
-        // Transverse stern waves spanning inside the wake V-wedge
-        float insideMask = 1.0 - smoothstep(envSpread - 0.15, envSpread + 0.35, absS);
-        float transAmp = (1.0 - smoothstep(0.6, 3.8, froude)) * 0.55 + 0.18;
-        float transWave = cos(dPos * 5.6 - uTime * (3.2 + froude * 0.35) + phaseBias) * insideMask * transAmp;
-
-        // Longitudinal attenuation as energy spreads radially and damps on shallow bed
-        float bowFade = smoothstep(-0.35, 0.25, dBehind);
-        float tailFade = exp(-dPos * 0.22);
-        return (armWave * armEnv * 0.85 + transWave * 0.45) * bowFade * tailFade * speedNorm;
-      }
-
-      // Combined heightfield eta(worldXZ): 4-wheel interference + supercritical bow wave + world-pinned dispersive ripples
-      float computeDisturbanceEta(
-        vec2 wp,
-        vec2 fwd,
-        vec2 carRight,
-        float froude,
-        float tanTheta,
-        float speedNorm,
-        float wakeActive,
-        out float bowFoam,
-        out float wakeFoam
-      ) {
-        float eta = 0.0;
-        bowFoam = 0.0;
-        wakeFoam = 0.0;
-
-        if (wakeActive > 0.001 && speedNorm > 0.02) {
-          vec2 rel = wp - uCarPos.xz;
-          float along = dot(rel, fwd);
-          float side = dot(rel, carRight);
-          float halfL = uCarWheelbase * 0.5;
-          float halfT = uCarHalfTrack;
-
-          // Front bumper crescent bow wave surge (piles up ahead of nose when Fr > 0.7)
-          float bowCenter = halfL + 0.82;
-          float bowArc = (along - bowCenter) + side * side * (0.34 + min(froude, 12.0) * 0.028);
-          float bowSpan = exp(-side * side * 0.42);
-          float bowSurge = exp(-bowArc * bowArc * 6.8) * bowSpan * smoothstep(0.45, 2.2, froude) * speedNorm;
-          float bowTrough = exp(-(bowArc - 0.42) * (bowArc - 0.42) * 5.2) * bowSpan * 0.45 * speedNorm;
-          eta += (bowSurge * 1.15 - bowTrough * 0.55) * wakeActive;
-          bowFoam = clamp(bowSurge * 1.35 * wakeActive, 0.0, 1.0);
-
-          // Four phase-shifted tire contact sources -> constructive/destructive diamond interference
-          float wFL = wheelWakeHeight(vec2(along - halfL, side + halfT), froude, tanTheta, speedNorm, 0.0);
-          float wFR = wheelWakeHeight(vec2(along - halfL, side - halfT), froude, tanTheta, speedNorm, 1.15);
-          float wRL = wheelWakeHeight(vec2(along + halfL, side + halfT), froude, tanTheta, speedNorm, 2.35);
-          float wRR = wheelWakeHeight(vec2(along + halfL, side - halfT), froude, tanTheta, speedNorm, 3.55);
-          float wheelSum = (wFL + wFR) * 0.52 + (wRL + wRR) * 0.62;
-          eta += wheelSum * 0.46 * wakeActive;
-
-          // Turbulent aerated slipstream right in the rear wheel tracks (decays rapidly downstream)
-          float dRear = max(0.0, -(along + halfL));
-          float rearMask = smoothstep(-0.3, 0.25, -(along + halfL)) * exp(-dRear * 0.36);
-          float trackL = exp(-pow(side + halfT, 2.0) * 5.2);
-          float trackR = exp(-pow(side - halfT, 2.0) * 5.2);
-          float cuspBoost = smoothstep(0.18, 0.95, wheelSum);
-          wakeFoam = clamp(((trackL + trackR) * rearMask * 0.72 + cuspBoost * 0.65) * speedNorm * wakeActive, 0.0, 1.0);
-        }
-
-        // World-pinned dispersive wave-packet ripples advected downstream with the river flow
-        float rippleSum = 0.0;
-        for (int i = 0; i < 24; i++) {
-          float strength = uRipples[i].w;
-          if (strength <= 0.001) continue;
-          float age = uTime - uRipples[i].z;
-          if (age < 0.0 || age > 2.8) continue;
-          vec2 center = uRipples[i].xy + uFlowDir * (age * 0.34);
-          float d = length(wp - center);
-          float frontR = 0.14 + age * 1.48;
-          float dr = d - frontR;
-          if (abs(dr) > 1.35) continue;
-          float sigmaInv = 5.4 / (1.0 + age * 0.85);
-          float envelope = exp(-dr * dr * sigmaInv);
-          float decay = exp(-age * 1.15) * strength;
-          // Dispersive packet: carrier phase moves slightly faster than group front
-          float packet = cos(dr * 11.2 - age * 1.8) * envelope * decay;
-          rippleSum += packet;
-        }
-        eta += rippleSum * 0.58;
-        wakeFoam = clamp(wakeFoam + smoothstep(0.22, 0.85, rippleSum) * 0.42, 0.0, 1.0);
-        return eta;
-      }
-
-      void main() {
-        if (vColor.a <= 0.002) discard;
-
-        vec2 flowUv = vRiverUv * vec2(1.6, 2.8) - vec2(uTime * 0.42, 0.0);
-        float warp = riverFbm(flowUv * 1.45 - vec2(uTime * 0.18, 0.0));
-        float ripple = riverFbm(flowUv * 2.8 + vec2(warp * 1.65 - uTime * 0.36, warp * 0.85));
-        float fineRipple = riverFbm(flowUv * 5.8 + vec2(-uTime * 0.72, warp * 1.3));
-        float waveField = ripple * 0.65 + fineRipple * 0.35;
-
-        // Shallow-water Froude number and Mach/Kelvin wedge geometry
-        float cShallow = sqrt(9.81 * max(0.06, uWaterDepth));
-        float froude = uCarSpeed / cShallow;
-        float speedNorm = clamp(uCarSpeed / 14.0, 0.0, 1.35);
-        float sinTheta = mix(
-          0.36,
-          clamp(1.35 / max(1.0, froude), 0.19, 0.88),
-          smoothstep(0.55, 2.0, froude)
-        );
-        float tanTheta = sinTheta / max(0.22, sqrt(max(0.0, 1.0 - sinTheta * sinTheta)));
-
-        float carHeightMask = 1.0 - smoothstep(2.2, 11.0, abs(uCarPos.y - uWaterY));
-        float wakeActive = carHeightMask * (1.0 - smoothstep(14.0, 22.0, length(vWorldPos.xz - uCarPos.xz)));
-        vec2 fwd = normalize(vec2(uCarForward.x, uCarForward.z) + vec2(0.0, -1e-5));
-        vec2 carRight = vec2(-fwd.y, fwd.x);
-
-        // Compute disturbance heightfield + finite-difference surface slope for real specular glints
-        float bowFoam = 0.0;
-        float wakeFoam = 0.0;
-        float dummyA = 0.0;
-        float dummyB = 0.0;
-        float etaC = computeDisturbanceEta(vWorldPos.xz, fwd, carRight, froude, tanTheta, speedNorm, wakeActive, bowFoam, wakeFoam);
-        float eps = 0.09;
-        float etaX = computeDisturbanceEta(vWorldPos.xz + vec2(eps, 0.0), fwd, carRight, froude, tanTheta, speedNorm, wakeActive, dummyA, dummyB);
-        float etaZ = computeDisturbanceEta(vWorldPos.xz + vec2(0.0, eps), fwd, carRight, froude, tanTheta, speedNorm, wakeActive, dummyA, dummyB);
-        float dEtaX = clamp((etaX - etaC) / eps, -1.6, 1.6);
-        float dEtaZ = clamp((etaZ - etaC) / eps, -1.6, 1.6);
-
-        // Faceted low-poly triangular ambient cells blended with physical wake slope normals
-        vec2 wp = (vWorldPos.xz + vec2(uTime * 0.55, sin(uTime * 0.7) * 0.25) + warp * 0.45) * 1.15;
-        vec2 skew = vec2(wp.x + wp.y * 0.5, wp.y * 0.8660254);
-        vec2 cell = floor(skew);
-        vec2 fracCell = fract(skew);
-        vec2 triCell = cell + step(1.0, fracCell.x + fracCell.y) * vec2(0.5, 0.5);
-        float facetTiltX = (riverHash(triCell) - 0.5) * 0.26;
-        float facetTiltZ = (riverHash(triCell + vec2(17.3, 9.1)) - 0.5) * 0.26;
-
-        vec3 dPosX = dFdx(vWorldPos);
-        vec3 dPosY = dFdy(vWorldPos);
-        vec3 geoNormal = normalize(cross(dPosY, dPosX) + vec3(0.0, 1e-4, 0.0));
-        if (geoNormal.y < 0.0) geoNormal = -geoNormal;
-        float dWaveX = dFdx(waveField);
-        float dWaveY = dFdy(waveField);
-        vec3 waveNormal = normalize(vec3(
-          geoNormal.x + facetTiltX - dWaveX * 1.65 - dEtaX * 0.42,
-          max(0.45, geoNormal.y),
-          geoNormal.z + facetTiltZ - dWaveY * 1.65 - dEtaZ * 0.42
-        ));
-
-        vec3 viewDir = normalize(cameraPosition - vWorldPos);
-        vec3 sunDir = normalize(uSunDir);
-        vec3 halfVec = normalize(sunDir + viewDir);
-        float fresnel = pow(1.0 - max(dot(viewDir, waveNormal), 0.0), 3.0);
-        float glint = pow(max(dot(waveNormal, halfVec), 0.0), 38.0);
-        float reflectMix = clamp(fresnel * 0.24 + glint * 0.44, 0.0, 0.48);
-
-        float depthMix = smoothstep(0.34, 0.74, vColor.a);
-        vec3 baseWater = mix(uShallowColor, uDeepColor, depthMix);
-        // Subtle wave-height shading: bright translucent crests, slightly darker troughs
-        baseWater *= 0.86 + waveField * 0.26 + clamp(etaC * 0.18, -0.14, 0.22);
-
-        // Lacy white shoreline foam along banks and ford edges
-        float bankMask = 1.0 - smoothstep(0.15, 0.75, vColor.a);
-        float edgeFade = smoothstep(0.015, 0.18, vColor.a);
-        float shoreNoise = riverFbm(vRiverUv * vec2(3.4, 5.2) - vec2(uTime * 0.32, 0.0) + vec2(warp * 1.3));
-        float shoreFoam = smoothstep(0.56, 0.76, shoreNoise + bankMask * 0.34) * bankMask * edgeFade;
-
-        // Break up wake & bow foam with advected turbulence noise so crests look aerated
-        float wakeNoise = 0.58 + 0.42 * riverFbm(vWorldPos.xz * 2.4 - uFlowDir * (uTime * 0.9) - fwd * (uTime * 0.6));
-        float totalWakeFoam = clamp((bowFoam * 0.92 + wakeFoam * 0.82) * wakeNoise, 0.0, 1.0);
-
-        vec3 waterColor = mix(baseWater, uSkyReflect, reflectMix);
-        waterColor = mix(waterColor, uFoamColor, clamp(shoreFoam * 0.82 + totalWakeFoam * 0.88, 0.0, 0.94));
-
-        float alphaBase = vColor.a * (1.0 + 0.08 * smoothstep(0.45, 0.76, vColor.a));
-        float finalAlpha = clamp(alphaBase + (shoreFoam * 0.24 + totalWakeFoam * 0.32) * edgeFade, 0.0, 0.88);
-        gl_FragColor = vec4(waterColor, finalAlpha);
-
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-        #include <fog_fragment>
-      }
-    `,
-  });
-  material.customProgramCacheKey = () => 'rally-water';
-  return material;
 }
 
 export function applyFoliageWindShader(
@@ -894,7 +498,18 @@ export function buildRallyWorld(
     const vz = posAttr.getZ(i);
     const info = track.getTerrainHeight(vx, vz);
     infoCache[i] = info;
-    posAttr.setY(i, info.height);
+    // Recess terrain across the road corridor (incl. causeway dip) to roadY - 0.16m
+    // so dark ground never stabs through the gravel road. Smooth falloff at the skirt edge.
+    const halfW = info.nearestSample.width * 0.5;
+    const corridorHalfW = halfW + 0.6;
+    const absLat = Math.abs(info.lateral);
+    let recessY = info.height;
+    if (absLat <= corridorHalfW) {
+      const recess = (corridorHalfW - absLat) / corridorHalfW;
+      const targetY = info.nearestSample.position.y - 0.16;
+      recessY = THREE.MathUtils.lerp(info.height, targetY, Math.min(1, recess * 1.6));
+    }
+    posAttr.setY(i, recessY);
   }
 
   for (const seam of terrainSeams) {
@@ -930,7 +545,7 @@ export function buildRallyWorld(
         ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordWeight(s.distance))
         : 3.6;
 
-    // 1. Sunlit Montane Grassland (#7d9c38 to #567829) across rolling ridges & sun-facing slopes
+// 1. Sunlit Montane Grassland (#7d9c38 to #567829) across rolling ridges & sun-facing slopes
     const grassVar = fbm2D(vx * 0.022, vz * 0.022, 3);
     const sunSlope = THREE.MathUtils.smoothstep(ny, 0.68, 0.94);
     tmpColor.copy(cRichGrass).lerp(cSunlitGrass, THREE.MathUtils.clamp(grassVar * 0.75 + sunSlope * 0.35, 0, 1));
@@ -1006,6 +621,18 @@ export function buildRallyWorld(
       }
     }
 
+    // Causeway concrete darkening: any vertex within 0.18m of water surface gets wet asphalt
+    // roughness so the deck reads as damp concrete, not a glossy mirror.
+    if (vy <= track.riverSpec.waterY + 0.18 && distFromFord < 62) {
+      const rInfo = track.getRiverDistance(vx, vz);
+      const onSlab = (1 - THREE.MathUtils.smoothstep(rInfo.dist, track.riverSpec.halfWidth * 0.6, track.riverSpec.halfWidth + 2.5)) *
+        THREE.MathUtils.smoothstep(rInfo.t, 0.06, 0.14) *
+        (1 - THREE.MathUtils.smoothstep(rInfo.t, 0.86, 0.94));
+      if (onSlab > 0.001) {
+        tmpColor.lerp(new THREE.Color(0x3a3530), onSlab * 0.55);
+      }
+    }
+
     colors[i * 3] = tmpColor.r;
     colors[i * 3 + 1] = tmpColor.g;
     colors[i * 3 + 2] = tmpColor.b;
@@ -1018,7 +645,7 @@ export function buildRallyWorld(
     vertexColors: true,
     roughness: 1.0,
     metalness: 0.0,
-    flatShading: true,
+    flatShading: false,
   });
   disposables.push(terrainMat);
 
@@ -1103,7 +730,12 @@ export function buildRallyWorld(
       -0.05,
       0.45
     );
-    const wetApron = Math.max(localFordWater.coverage, heightWetness * nearBank);
+// Extend damp tire tracks ~6m up both exit ramps beyond the submerged causeway.
+    const exitDistance = Math.abs(distVal - FORD.distanceM);
+    const exitWetness = exitDistance > 12 && exitDistance < 30
+      ? (1 - THREE.MathUtils.smoothstep(exitDistance, 12, 30)) * fordWeight(distVal)
+      : 0;
+    const wetApron = Math.max(localFordWater.coverage, heightWetness * nearBank, exitWetness * 0.55);
     const gravelBand =
       THREE.MathUtils.smoothstep(distVal, 250, 310) *
       (1 - THREE.MathUtils.smoothstep(distVal, 380, 440));
@@ -1164,17 +796,18 @@ export function buildRallyWorld(
     roughnessMap: textures.roadRoughness,
     bumpMap: textures.roadBump,
     bumpScale: 0.085,
-    roughness: 0.94,
+    roughness: 0.88,
     metalness: 0.0,
     polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
-  applySurfaceDetail(roadMat, 0.52, 0.28, { wetApronRoughness: 0.22 });
+  applySurfaceDetail(roadMat, 0.52, 0.28, { wetApronRoughness: 0.38 });
   disposables.push(roadMat);
 
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.name = 'road-ribbon';
+  roadMesh.castShadow = false;
   roadMesh.receiveShadow = true;
   root.add(roadMesh);
 
@@ -1287,24 +920,19 @@ export function buildRallyWorld(
   driftGroup.rotation.y = driftYaw;
   root.add(driftGroup);
 
-  // Curved river ribbon with RGBA vertex-alpha bank feathering and animated faceted golden-hour GLSL water
-  const river = createSeamlessRiverMesh(track);
-  const waterGeo = river.geometry;
-  const waterMat = river.material;
-  const waterMesh = river.mesh;
+  // Curved river ribbon with per-vertex depth and translucent shallow-water GLSL.
+  const fordWater = createFordWater(track);
+  const waterGeo = fordWater.geometry;
+  const waterMat = fordWater.material;
+  const waterMesh = fordWater.mesh;
   root.add(waterMesh);
 
   const shaderTime = { value: 0 };
-  let rippleHead = 0;
   const addWaterRipple = (x: number, z: number, strength: number) => {
-    river.uniforms.uRipples.value[rippleHead].set(x, z, river.uniforms.uTime.value, strength);
-    rippleHead = (rippleHead + 1) % river.uniforms.uRipples.value.length;
+    fordWater.addWaterRipple(x, z, strength);
   };
   const resetWaterRipples = () => {
-    for (let i = 0; i < river.uniforms.uRipples.value.length; i++) {
-      river.uniforms.uRipples.value[i].set(0, 0, -100, 0);
-    }
-    rippleHead = 0;
+    fordWater.resetWaterRipples();
   };
 
   applyFoliageWindShader(nature.pineNeedle, shaderTime, 0.18, 12);
@@ -1318,9 +946,12 @@ export function buildRallyWorld(
   // Profiled weathered concrete foundation and roadside depth markers.
   const concreteMat = new THREE.MeshStandardMaterial({
     color: 0x9e927e,
-    roughness: 0.9,
+    roughness: 0.88,
     metalness: 0.04,
-    flatShading: true,
+    flatShading: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   // Foundation sits 3cm below the road wearing surface; it cannot create an invisible step.
   const slabPositions: number[] = [];
@@ -2176,6 +1807,7 @@ export function buildRallyWorld(
   const cGrassSunlit = new THREE.Color(0x6c8d2f);
   const cGrassMid = new THREE.Color(0x476b22);
   const cGrassFern = new THREE.Color(0x28471b);
+  let culledInWaterGrassCount = 0;
   for (let i = 0; i < 9500 && grassTuftData.length < 3650; i++) {
     const dist = rand() * STAGE_TOTAL_METERS;
     const s = track.getSampleAtDistance(dist);
@@ -2190,10 +1822,15 @@ export function buildRallyWorld(
     if (!isClearOfSawmillYards(x, z, 0.8)) continue;
 
     const info = track.getTerrainHeight(x, z, true);
-    if (info.roadDist < visualHalfW + 0.52) continue;
+    if (info.roadDist < visualHalfW + 0.4) continue;
     const groundY = visualGround.heightAt(x, z, info.height + 1.5);
     if (groundY === undefined) continue;
-    if (Math.hypot(x - driftOrigin.x, z - driftOrigin.z) < 42 && groundY < track.riverSpec.waterY + 0.05) continue;
+    // Kill dry grass tufts inside the river channel (terrain below water + 0.22m)
+    // so no mid-water grass shows through the shallow ford.
+    if (Math.hypot(x - driftOrigin.x, z - driftOrigin.z) < 42 && groundY < track.riverSpec.waterY + 0.22) {
+      culledInWaterGrassCount++;
+      continue;
+    }
 
     const patchRoll = rand();
     const col = new THREE.Color().copy(
@@ -2254,10 +1891,10 @@ export function buildRallyWorld(
     if (!isClearOfSawmillYards(x, z, 0.8)) continue;
 
     const info = track.getTerrainHeight(x, z, true);
-    if (info.roadDist < visualHalfW + 0.68) continue;
+    if (info.roadDist < visualHalfW + 0.4) continue;
     const groundY = visualGround.heightAt(x, z, info.height + 1.5);
     if (groundY === undefined) continue;
-    if (Math.hypot(x - driftOrigin.x, z - driftOrigin.z) < 42 && groundY < track.riverSpec.waterY + 0.12) continue;
+    if (Math.hypot(x - driftOrigin.x, z - driftOrigin.z) < 42 && groundY < track.riverSpec.waterY + 0.22) continue;
 
     const rPick = rand();
     const col = new THREE.Color().copy(rPick < 0.32 ? cShrubBright : rPick < 0.72 ? cShrubMid : cShrubDeep);
@@ -2287,11 +1924,21 @@ export function buildRallyWorld(
     'hillside-ferns-shrubs'
   );
 
-  // Riparian River Crossing Props: 450+ Reed Clumps within 0.6m of waterY & Slender Poplars flanking Tyhume crossing
+  // Log the ford build once: geometry budget, vegetation cull count, and surface flags.
+  console.info('Tyhume ford build:', {
+    waterVertexCount: fordWater.vertexCount,
+    maxWaterDepth: fordWater.maxDepth,
+    culledInWaterGrassCount,
+    causewayFlatShading: false,
+    sunSpecularMaxClamp: fordWater.uniforms.uSpecMax.value.y,
+  });
+
+  // Riparian River Crossing Props: reed clumps on the outer banks only (mid-water tufts rejected),
+  // and slender poplars flanking the Tyhume crossing.
   const reedData: { x: number; y: number; z: number; s: number; r: number; col: THREE.Color }[] = [];
   const cReedBase = new THREE.Color(0x3b5424);
   const cReedTip = new THREE.Color(0x526e2d);
-  for (let i = 0; i < 1600 && reedData.length < 460; i++) {
+  for (let i = 0; i < 3200 && reedData.length < 460; i++) {
     const rt = 0.06 + rand() * 0.88;
     track.riverCurve.getPointAt(rt, ptTmp);
     track.riverCurve.getTangentAt(rt, tanTmp).normalize();
@@ -2936,16 +2583,20 @@ export function buildRallyWorld(
   ) => {
     void _unusedProgress;
     shaderTime.value = time;
-    river.uniforms.uTime.value = time;
-    river.uniforms.uWaterY.value = track.riverSpec.waterY;
+    fordWater.timeUniform.value = time;
+    fordWater.uniforms.uWaterY.value = track.riverSpec.waterY;
     if (carPos) {
-      river.uniforms.uCarPos.value.copy(carPos);
+      fordWater.uniforms.uCarPos.value.copy(carPos);
       mistCarPosUniform.value.copy(carPos);
     }
     if (carForward) {
-      river.uniforms.uCarForward.value.copy(carForward);
+      fordWater.uniforms.uCarForward.value.copy(carForward);
     }
-    river.uniforms.uCarSpeed.value = carSpeed;
+    fordWater.uniforms.uCarSpeed.value = carSpeed;
+    if (atmosphere) {
+      fordWater.uniforms.uFogColor.value.copy(atmosphere.fogColor);
+    }
+    fordWater.uniforms.uFogDensity.value = fogDensity;
 
     // Windsock flutter in Sawmill breeze strengthens subtly as summit cloud rolls in
     const windGain = atmosphere ? 1 + atmosphere.mistFactor * 0.65 + atmosphere.bankSurge * 0.25 : 1;
@@ -2953,6 +2604,7 @@ export function buildRallyWorld(
     windsockMesh.rotation.z = Math.sin(time * 3.8 * windGain) * (0.08 * windGain) - 0.14;
 
     waterMesh.position.y = track.riverSpec.waterY;
+    fordWater.uniforms.uFogDensity.value = fogDensity;
 
     if (atmosphere) {
       sunbeamMat.opacity = atmosphere.sunbeamOpacity;
@@ -3009,6 +2661,7 @@ export function buildRallyWorld(
     mistMesh,
     sunbeamMeshes,
     waterMesh,
+    fordWater,
     addWaterRipple,
     resetWaterRipples,
     disposeRiverCrossing,

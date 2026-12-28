@@ -77,3 +77,20 @@ export class WheelWaterEmitter {
     return anyWet;
   }
 }
+
+/** Shared visual depth model: world-space water surface and solid bed from the track. */
+export interface FordBedSample {
+  bedY: number;
+  groundY: number;
+  depth: number;
+  coverage: number;
+}
+
+export function sampleFordBed(track: RallyTrack, x: number, z: number): FordBedSample {
+  const surfaceY = track.riverSpec?.waterY ?? 0;
+  if (!track.riverSpec || Math.hypot(x - track.driftOrigin.x, z - track.driftOrigin.z) > 68) {
+    return { bedY: -Infinity, groundY: Infinity, depth: 0, coverage: 0 };
+  }
+  const water = track.getLocalWater(x, z);
+  return { bedY: surfaceY - water.depth, groundY: water.groundY, depth: water.depth, coverage: water.coverage };
+}
