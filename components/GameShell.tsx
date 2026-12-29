@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { ArrowLeftRight, Map, Play, Trash2, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeftRight, Map, Play, Settings, Trash2, Volume2, VolumeX, X } from 'lucide-react';
 import RallyHud from './RallyHud';
 import ReplayOverlay from './ReplayOverlay';
 import {
@@ -13,6 +13,7 @@ import {
   saveCustomStage,
 } from '@/lib/rally/builder/customStageStore';
 import { PACE_NOTES, STAGE_TOTAL_METERS } from '@/lib/rally/trackSpline';
+import type { DrivingMode } from '@/lib/rally/semiRealPhysics';
 import { getNextCameraMode } from '@/lib/rally/cameraModes';
 import {
   getNextReplayCameraAngle,
@@ -39,6 +40,7 @@ import {
   VEHICLE_CATALOG,
   VehicleId,
 } from '@/lib/rally/types';
+import { useGraphicsStore } from '@/lib/rally/rendering/graphicsStore';
 
 const RallyViewport = dynamic(() => import('./RallyViewport'), { ssr: false });
 const RaceBuilderOverlay = dynamic(() => import('./builder/RaceBuilderOverlay'), { ssr: false });
@@ -82,11 +84,15 @@ export default function GameShell() {
   const [phase, setPhase] = useState<GamePhase>('title');
   const [selectedStage, setSelectedStage] = useState<StageId>('alice-hogsback');
   const [builderOpen, setBuilderOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [customStages, setCustomStages] = useState<CustomStageRecipe[]>([]);
   const [activeCustomRecipe, setActiveCustomRecipe] = useState<CustomStageRecipe | null>(null);
   const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
   const [selectedVehicle, setSelectedVehicle] = useState<VehicleId>('brz');
-  const [handlingMode, setHandlingMode] = useState<'pro' | 'easy'>('easy');
+  const [handlingMode, setHandlingMode] = useState<DrivingMode>('easy');
+  const graphicsQuality = useGraphicsStore((s) => s.graphicsQuality);
+  const setGraphicsQuality = useGraphicsStore((s) => s.setGraphicsQuality);
+  const hydrateGraphics = useGraphicsStore((s) => s.hydrateFromEnvironment);
   const [vehicleLoading, setVehicleLoading] = useState(false);
   const [muted, setMuted] = useState(false);
   const [coDriverMuted, setCoDriverMuted] = useState(false);
@@ -130,6 +136,7 @@ export default function GameShell() {
     selectedStage === 'alice-hogsback' ? ([1300, 2600, 3900] as const) : KATBERG_SPLIT_DISTANCES_M;
 
   useEffect(() => {
+    hydrateGraphics();
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
@@ -137,11 +144,28 @@ export default function GameShell() {
       setBestReplay(saved);
       setLastReplay(null);
       setCustomStages(loadCustomStages());
+      try {
+        const storedMode = localStorage.getItem('rally_driving_mode');
+        if (storedMode === 'easy' || storedMode === 'drift' || storedMode === 'pro') {
+          setHandlingMode(storedMode);
+        }
+      } catch {
+        // ignore storage errors
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [stageMeta.bestReplayKey]);
+  }, [stageMeta.bestReplayKey, hydrateGraphics]);
+
+  const handleSelectHandlingMode = useCallback((mode: DrivingMode) => {
+    setHandlingMode(mode);
+    try {
+      localStorage.setItem('rally_driving_mode', mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const touchInputsRef = useRef<ControlInputs>({
     throttle: 0,
@@ -158,6 +182,7 @@ export default function GameShell() {
   }, [phase]);
 
   const handleStartStage = useCallback(() => {
+    setSettingsOpen(false);
     setFinishStats(null);
     setResetToken((n) => n + 1);
     setPhase('playing');
@@ -238,6 +263,13 @@ export default function GameShell() {
   useEffect(() => {
     if (phase !== 'title') return;
     const onKey = (e: KeyboardEvent) => {
+      if (settingsOpen) {
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          setSettingsOpen(false);
+        }
+        return;
+      }
       if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
         handleStartStage();
@@ -245,7 +277,10 @@ export default function GameShell() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [phase, handleStartStage]);
+  }, [phase, settingsOpen, handleStartStage]);
+
+  const handlingLabel = handlingMode === 'drift' ? 'Drift' : handlingMode === 'pro' ? 'Pro' : 'Easy';
+  const graphicsLabel = graphicsQuality === 'HIGH_DETAIL' ? 'High Detail' : 'Standard';
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#181412]">
@@ -465,33 +500,6 @@ export default function GameShell() {
               </div>
             </div>
 
-            {/* Handling Mode Selector */}
-            <div className="mb-4 max-w-xl">
-              <div className="text-[11px] text-[#C8BEB5] mb-1.5 uppercase tracking-wider">Handling</div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {(['easy', 'pro'] as const).map((mode) => {
-                  const active = handlingMode === mode;
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setHandlingMode(mode)}
-                      className={`text-left px-3 py-2 rounded-md border transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[#E0A82E] border-[#F7E3A6] text-[#181412]'
-                          : 'bg-[#1C1714]/85 border-white/12 text-[#D5CBC2] hover:bg-[#2A221E] hover:text-white'
-                      }`}
-                    >
-                      <div className="text-xs font-bold truncate">{mode === 'easy' ? 'Easy' : 'Pro'}</div>
-                      <div className="text-[10px] opacity-80 font-mono-tabular">
-                        {mode === 'easy' ? 'More grip & stability' : 'Raw, loose rear'}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
@@ -510,11 +518,146 @@ export default function GameShell() {
                   Replay · {formatTime(bestReplay.totalTimeSec)}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                aria-haspopup="dialog"
+                aria-expanded={settingsOpen}
+                className="px-3.5 py-2 rounded-lg bg-[#1C1714]/85 hover:bg-[#2A221E] border border-white/12 text-[#EAE2DA] hover:text-white flex items-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Settings className="w-4 h-4 text-[#C8BEB5] shrink-0" />
+                <span className="flex flex-col text-left leading-tight">
+                  <span className="text-xs font-bold tracking-wide">Settings</span>
+                  <span className="text-[10px] text-[#B5AAA2] font-mono-tabular">
+                    {handlingLabel} · {graphicsLabel}
+                  </span>
+                </span>
+              </button>
             </div>
           </div>
 
           <div className="pl-12 sm:pl-14 text-[11px] text-[#C8BEB5] tracking-wide">
             WASD · Space Handbrake · Z Rewind · C Cam · R Reset · Esc
+          </div>
+        </div>
+      )}
+
+      {/* TITLE SETTINGS MODAL */}
+      {phase === 'title' && settingsOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+          onClick={() => setSettingsOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="settings-modal-title"
+        >
+          <div
+            className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl bg-[#1A1614]/95 border border-white/15 p-5 text-[#F5EFEA] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-4 pb-3 border-b border-white/10">
+              <div className="flex items-center gap-2">
+                <Settings className="w-4 h-4 text-[#E0A82E]" />
+                <h2 id="settings-modal-title" className="font-display italic text-2xl font-bold text-white tracking-wide">
+                  Settings
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                aria-label="Close Settings"
+                className="p-1.5 rounded-md bg-white/5 hover:bg-white/12 border border-white/12 text-[#D5CBC2] hover:text-white transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Handling Mode Selector */}
+            <div className="mb-4">
+              <div className="text-[11px] text-[#C8BEB5] mb-1.5 uppercase tracking-wider">Handling</div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                {([
+                  { id: 'easy', label: 'Easy', desc: 'Snappy arcade handling' },
+                  { id: 'drift', label: 'Drift', desc: 'Nimble, spin-protected slides' },
+                  { id: 'pro', label: 'Pro', desc: 'Full weight transfer & grip' },
+                ] as const).map((option) => {
+                  const active = handlingMode === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      onClick={() => handleSelectHandlingMode(option.id)}
+                      className={`text-left px-3 py-2 rounded-md border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#E0A82E] border-[#F7E3A6] text-[#181412]'
+                          : 'bg-[#1C1714]/85 border-white/12 text-[#D5CBC2] hover:bg-[#2A221E] hover:text-white'
+                      }`}
+                    >
+                      <div className="text-xs font-bold truncate">{option.label}</div>
+                      <div className="text-[10px] opacity-80 font-mono-tabular leading-tight">
+                        {option.desc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Graphics Detail Mode Selector */}
+            <div className="mb-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-1 mb-1.5">
+                <span className="text-[11px] text-[#C8BEB5] uppercase tracking-wider">Graphics Detail</span>
+                <span className="text-[10px] text-[#B5AAA2] font-mono-tabular">
+                  {graphicsQuality === 'HIGH_DETAIL' ? 'Full PBR · Bloom · Reflections' : 'Fast 60 FPS · Direct Output'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {([
+                  {
+                    id: 'STANDARD',
+                    label: 'STANDARD',
+                    desc: 'Max FPS · 1024 Shadows · Direct Render',
+                    title: '512px PBR maps, 1024px PCFSoft shadows, 0.5x foliage, no post-processing composer or planar puddle reflections.',
+                  },
+                  {
+                    id: 'HIGH_DETAIL',
+                    label: 'HIGH DETAIL',
+                    desc: '1024px PBR · Bloom · Motion Blur · Puddles',
+                    title: 'Full 1024px PBR maps, 2048px shadows, 4x MSAA HDR bloom, velocity motion blur, sunbeams & planar puddle reflections.',
+                  },
+                ] as const).map((option) => {
+                  const active = graphicsQuality === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      title={option.title}
+                      onClick={() => setGraphicsQuality(option.id)}
+                      className={`text-left px-3 py-2 rounded-md border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#2C4F34] border-[#8EC07C] text-[#F5EFEA]'
+                          : 'bg-[#1C1714]/85 border-white/12 text-[#D5CBC2] hover:bg-[#2A221E] hover:text-white'
+                      }`}
+                    >
+                      <div className="text-xs font-bold tracking-wide">{option.label}</div>
+                      <div className="text-[10px] opacity-80 font-mono-tabular leading-tight truncate">
+                        {option.desc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end pt-3 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                className="px-5 py-2 rounded-lg bg-[#E0A82E] hover:bg-[#EBB63E] text-[#181412] font-bold text-xs tracking-wide uppercase transition-colors cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -561,6 +704,29 @@ export default function GameShell() {
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4">
           <div className="w-full max-w-sm rounded-xl bg-[#1A1614] border border-white/15 p-5 text-[#F5EFEA]">
             <h2 className="font-display italic text-2xl font-bold text-white">Paused</h2>
+
+            <div className="mt-3 pt-3 border-t border-white/10">
+              <div className="text-[10px] text-[#C8BEB5] uppercase tracking-wider mb-1.5">Graphics Detail</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(['STANDARD', 'HIGH_DETAIL'] as const).map((mode) => {
+                  const active = graphicsQuality === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setGraphicsQuality(mode)}
+                      className={`py-1.5 px-2.5 rounded-md border text-[11px] font-bold tracking-wide transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#2C4F34] border-[#8EC07C] text-white'
+                          : 'bg-white/5 border-white/12 text-[#D5CBC2] hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {mode === 'HIGH_DETAIL' ? 'HIGH DETAIL' : 'STANDARD'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             <div className="mt-4 flex flex-col gap-2">
               <button

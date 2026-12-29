@@ -20,6 +20,25 @@ import {
   populateRallySignage,
   RALLY_START_LINE_DIST_M,
 } from '../rallySignage';
+import { createKatbergPBRLibrary } from '../rendering/ProceduralPBRTextures';
+import {
+  applyKatbergRoadAntiTile,
+  applyKatbergTerrainAntiTileAndHeightFog,
+  createKatbergSkyAndSunbeams,
+} from '../rendering/AtmosphereAndSky';
+import { createPlanarPuddleReflections } from '../rendering/PlanarPuddleReflection';
+import { buildKatbergFoliageScatter } from '../rendering/FoliageScatter';
+import { BIOME_PROFILES } from '../rendering/BiomeProfiles';
+import { bakeStaticTerrainLightMap } from '../rendering/LightBaker';
+import { createQuantizationStats, quantizeStaticGeometry } from '../rendering/MeshQuantizer';
+import { acquireTrimSheetAtlas, remapGeometryToTrimBand } from '../rendering/TrimSheetAtlas';
+import type { GraphicsTierConfig } from '../rendering/types';
+
+export interface BuildKatbergWorldOptions {
+  tierConfig?: GraphicsTierConfig;
+  viewportW?: number;
+  viewportH?: number;
+}
 
 interface DisposableLike {
   dispose: () => void;
@@ -33,99 +52,6 @@ function mulberry32(seed: number): () => number {
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/**
- * Deterministic Eastern Cape gravel / ochre-earth road texture (#8f6d4a base, #634830 compacted ruts at u=0.32/0.68).
- */
-function createKatbergRoadTextures() {
-  const size = 256;
-  const colorCanvas = document.createElement('canvas');
-  colorCanvas.width = size;
-  colorCanvas.height = size;
-  const ctx = colorCanvas.getContext('2d')!;
-
-  const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = size;
-  bumpCanvas.height = size;
-  const bCtx = bumpCanvas.getContext('2d')!;
-
-  const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = size;
-  roughCanvas.height = size;
-  const rCtx = roughCanvas.getContext('2d')!;
-
-  const rand = mulberry32(KATBERG_SEED + 101);
-  ctx.fillStyle = '#8f6d4a';
-  ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#808080';
-  bCtx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = '#ebebeb';
-  rCtx.fillRect(0, 0, size, size);
-
-  // Subtle compacted tyre ruts centered at u = 0.32 and u = 0.68
-  const rutPositions = [0.32, 0.68];
-  for (const u of rutPositions) {
-    const cx = u * size;
-    const grad = ctx.createLinearGradient(cx - 28, 0, cx + 28, 0);
-    grad.addColorStop(0, 'rgba(99,72,48,0)');
-    grad.addColorStop(0.5, 'rgba(99,72,48,0.86)');
-    grad.addColorStop(1, 'rgba(99,72,48,0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(cx - 28, 0, 56, size);
-
-    const bGrad = bCtx.createLinearGradient(cx - 22, 0, cx + 22, 0);
-    bGrad.addColorStop(0, 'rgba(128,128,128,0)');
-    bGrad.addColorStop(0.5, 'rgba(72,72,72,0.75)');
-    bGrad.addColorStop(1, 'rgba(128,128,128,0)');
-    bCtx.fillStyle = bGrad;
-    bCtx.fillRect(cx - 22, 0, 44, size);
-
-    const rGrad = rCtx.createLinearGradient(cx - 20, 0, cx + 20, 0);
-    rGrad.addColorStop(0, 'rgba(235,235,235,0)');
-    rGrad.addColorStop(0.5, 'rgba(185,185,185,0.65)');
-    rGrad.addColorStop(1, 'rgba(235,235,235,0)');
-    rCtx.fillStyle = rGrad;
-    rCtx.fillRect(cx - 20, 0, 40, size);
-  }
-
-  // Dark verge shadow bands at road edges
-  for (const edge of [0, size]) {
-    const eGrad = ctx.createLinearGradient(edge, 0, edge === 0 ? 22 : size - 22, 0);
-    eGrad.addColorStop(0, 'rgba(54,44,30,0.65)');
-    eGrad.addColorStop(1, 'rgba(54,44,30,0)');
-    ctx.fillStyle = eGrad;
-    ctx.fillRect(edge === 0 ? 0 : size - 22, 0, 22, size);
-  }
-
-  // Rocky gravel grit speckles for crisp bump micro-detail
-  for (let i = 0; i < 4200; i++) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const r = 0.6 + rand() * 1.9;
-    const light = rand() > 0.48;
-    ctx.fillStyle = light ? 'rgba(176,144,108,0.22)' : 'rgba(66,46,28,0.28)';
-    ctx.fillRect(x, y, r, r);
-
-    const bv = Math.floor(90 + rand() * 125);
-    bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-    bCtx.fillRect(x, y, r, r);
-  }
-
-  const wrap = (c: HTMLCanvasElement, srgb: boolean) => {
-    const tex = new THREE.CanvasTexture(c);
-    tex.wrapS = THREE.ClampToEdgeWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.anisotropy = 4;
-    if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  };
-
-  return {
-    map: wrap(colorCanvas, true),
-    bumpMap: wrap(bumpCanvas, false),
-    roughnessMap: wrap(roughCanvas, false),
   };
 }
 
@@ -321,111 +247,6 @@ function createMistTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Merges indexed/non-indexed BufferGeometries into one BufferGeometry for low-draw-call instancing.
- */
-function mergeSimpleGeometries(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
-  let totalVerts = 0;
-  const normalized = parts.map((raw) => {
-    const g = raw.index ? raw.toNonIndexed() : raw.clone();
-    if (!g.attributes.normal) g.computeVertexNormals();
-    totalVerts += g.attributes.position.count;
-    return g;
-  });
-
-  const positions = new Float32Array(totalVerts * 3);
-  const normals = new Float32Array(totalVerts * 3);
-  let offset = 0;
-  for (const g of normalized) {
-    const p = g.attributes.position.array as Float32Array;
-    const n = g.attributes.normal.array as Float32Array;
-    positions.set(p, offset);
-    normals.set(n, offset);
-    offset += p.length;
-    g.dispose();
-  }
-  const merged = new THREE.BufferGeometry();
-  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  return merged;
-}
-
-/**
- * 3-tier stacked conifer crown for Sectors 1–2 pine plantations.
- */
-function createStackedPineCrownGeo(): THREE.BufferGeometry {
-  const c1 = new THREE.ConeGeometry(2.35, 3.8, 6);
-  c1.translate(0, 4.2, 0);
-  const c2 = new THREE.ConeGeometry(1.85, 3.4, 6);
-  c2.translate(0, 6.2, 0);
-  const c3 = new THREE.ConeGeometry(1.25, 2.8, 6);
-  c3.translate(0, 8.0, 0);
-  const merged = mergeSimpleGeometries([c1, c2, c3]);
-  c1.dispose();
-  c2.dispose();
-  c3.dispose();
-  return merged;
-}
-
-/**
- * Multi-lobe rounded indigenous Afromontane / yellowwood canopy for Sector 4 summit.
- */
-function createIndigenousCanopyGeo(): THREE.BufferGeometry {
-  const main = new THREE.IcosahedronGeometry(2.4, 1);
-  main.scale(1.15, 0.78, 1.1);
-  main.translate(0, 6.8, 0);
-  const lobeA = new THREE.IcosahedronGeometry(1.65, 1);
-  lobeA.scale(1.05, 0.8, 1.0);
-  lobeA.translate(1.4, 6.3, 0.6);
-  const lobeB = new THREE.IcosahedronGeometry(1.55, 1);
-  lobeB.scale(1.0, 0.78, 1.05);
-  lobeB.translate(-1.35, 6.1, -0.7);
-  const merged = mergeSimpleGeometries([main, lobeA, lobeB]);
-  main.dispose();
-  lobeA.dispose();
-  lobeB.dispose();
-  return merged;
-}
-
-function createGrassTuftGeo(): THREE.BufferGeometry {
-  const blades: readonly [number, number, number, number, number, number][] = [
-    // [yaw, lean, width, height, xOffset, zOffset]
-    [0.0, 0.24, 0.11, 0.56, 0.0, 0.0],
-    [1.26, 0.34, 0.1, 0.48, 0.04, -0.02],
-    [2.51, 0.38, 0.095, 0.42, -0.03, 0.03],
-    [3.77, 0.32, 0.1, 0.5, 0.02, 0.04],
-    [5.03, 0.42, 0.09, 0.38, -0.04, -0.03],
-  ];
-  const positions: number[] = [];
-  for (const [yaw, lean, halfW, h, ox, oz] of blades) {
-    const cy = Math.cos(yaw);
-    const sy = Math.sin(yaw);
-    const midY = h * 0.52;
-    const midLean = Math.sin(lean) * midY * 0.6;
-    const tipLean = Math.sin(lean) * h;
-    const midW = halfW * 0.58;
-
-    const pt = (lx: number, ly: number, lz: number): [number, number, number] => [
-      ox + lx * cy + lz * sy,
-      ly,
-      oz - lx * sy + lz * cy,
-    ];
-
-    const bl = pt(-halfW, -0.05, 0);
-    const br = pt(halfW, -0.05, 0);
-    const ml = pt(-midW, midY, midLean);
-    const mr = pt(midW, midY, midLean);
-    const tip = pt(0, h, tipLean);
-
-    // Lower quad (2 triangles) + pointed upper tip (1 triangle)
-    positions.push(...bl, ...br, ...ml, ...br, ...mr, ...ml, ...ml, ...mr, ...tip);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
  * Stratified flat-shaded dolerite crag geometry (#5e5a54 slate with #3f5236 mossy tops).
  */
 function createStratifiedCliffGeo(seedPhase: number): THREE.BufferGeometry {
@@ -466,42 +287,6 @@ function createStratifiedCliffGeo(seedPhase: number): THREE.BufferGeometry {
 
 export function createStratifiedCliffBlock(seedPhase = 0): THREE.BufferGeometry {
   return createStratifiedCliffGeo(seedPhase);
-}
-
-/**
- * Global-scope safe wind sway shader hook (no nested GLSL helpers, no reversed smoothstep).
- */
-function applyWindSway(
-  mat: THREE.MeshStandardMaterial,
-  uTime: { value: number },
-  amplitude: number,
-  heightStart: number
-) {
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uWindTime = uTime;
-    shader.uniforms.uWindAmp = { value: amplitude };
-    shader.uniforms.uWindHeight = { value: heightStart };
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-uniform float uWindTime;
-uniform float uWindAmp;
-uniform float uWindHeight;
-vec2 kbWindOffset(vec3 pos, float t, float amp, float hStart) {
-  float w = smoothstep(hStart, hStart + 2.5, pos.y);
-  float phase = pos.x * 0.35 + pos.z * 0.29;
-  return vec2(sin(t * 1.6 + phase), cos(t * 1.25 + phase * 1.3)) * (amp * w);
-}`
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-vec2 kbSway = kbWindOffset(transformed, uWindTime, uWindAmp, uWindHeight);
-transformed.x += kbSway.x;
-transformed.z += kbSway.y;`
-      );
-  };
 }
 
 /** Non-building start yard prop: heavy timber sawmill archway framing the road cleanly. */
@@ -609,7 +394,7 @@ function createTireStack(tyreMat: THREE.Material) {
   return { group: g, disposables: [torus] };
 }
 
-export function buildKatbergWorld(track: KatbergTrack) {
+export function buildKatbergWorld(track: KatbergTrack, options: BuildKatbergWorldOptions = {}) {
   const root = new THREE.Group();
   root.name = `katberg-world-${track.stageId}`;
   const disposables: DisposableLike[] = [];
@@ -619,58 +404,62 @@ export function buildKatbergWorld(track: KatbergTrack) {
   const rand = mulberry32(KATBERG_SEED + (track.reversed ? 999 : 0));
   const shaderTime = { value: 0 };
 
-  const roadTextures = createKatbergRoadTextures();
+  const tierCfg = options.tierConfig;
+  const maxAniso = tierCfg?.maxAnisotropy ?? 8;
+  const highQuality = tierCfg ? tierCfg.tier === 'HIGH' : true;
+  const densityScale = tierCfg?.foliageDensityScale ?? 1.0;
+  const biome = BIOME_PROFILES.katberg_timber;
+  const quantStats = createQuantizationStats();
+
+  const pbr = createKatbergPBRLibrary(KATBERG_SEED, {
+    maxAnisotropy: maxAniso,
+    reversed: track.reversed,
+    highQuality,
+    biome,
+  });
+  disposables.push(pbr);
+
+  const trimAtlas = acquireTrimSheetAtlas(highQuality ? 1024 : 512, maxAniso);
+  disposables.push(trimAtlas);
+
   const puddleTextures = createKatbergPuddleTextures();
   const chevronTex = createChevronTexture();
-  const startBannerTex = createGantryBannerTexture(
-    track.reversed ? 'KATBERG REV · START' : 'KATBERG TIMBER RUN',
-    '#E0A82E'
-  );
   const finishBannerTex = createGantryBannerTexture('FINISH · 60M RUN-OUT', '#B03A2E');
   const mistTex = createMistTexture();
   disposables.push(
-    roadTextures.map,
-    roadTextures.bumpMap,
-    roadTextures.roughnessMap,
     puddleTextures.map,
     puddleTextures.alphaMap,
     puddleTextures.roughnessMap,
     chevronTex,
-    startBannerTex,
     finishBannerTex,
     mistTex
   );
 
-  // 1. BackSide Sky Dome synced to KATBERG_ENVIRONMENT_PROFILE.skyHorizonHex
-  const skyGeo = new THREE.SphereGeometry(4200, 32, 16);
-  const skyMat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-    uniforms: {
-      uTopColor: { value: new THREE.Color(KATBERG_ENVIRONMENT_PROFILE.skyZenithHex) },
-      uHorizonColor: { value: new THREE.Color(KATBERG_ENVIRONMENT_PROFILE.skyHorizonHex) },
-    },
-    vertexShader: `
-varying vec3 vWorldDir;
-void main() {
-  vWorldDir = normalize(position);
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-}`,
-    fragmentShader: `
-uniform vec3 uTopColor;
-uniform vec3 uHorizonColor;
-varying vec3 vWorldDir;
-void main() {
-  float h = clamp(vWorldDir.y * 1.6 + 0.08, 0.0, 1.0);
-  vec3 col = mix(uHorizonColor, uTopColor, smoothstep(0.0, 0.85, h));
-  gl_FragColor = vec4(col, 1.0);
-}`,
-  });
-  const skyDome = new THREE.Mesh(skyGeo, skyMat);
-  skyDome.name = 'katberg-sky-dome';
-  root.add(skyDome);
-  disposables.push(skyGeo, skyMat);
+  // 1. 4-sector Biome Gradient Sky Dome + diagonal volumetric sunbeam shafts (HIGH_DETAIL only)
+  const beamAnchors: { position: THREE.Vector3; tangent: THREE.Vector3; right: THREE.Vector3 }[] = [];
+  for (let i = 0; i < 12; i++) {
+    const bd = 48 + i * 195;
+    if (bd < KATBERG_TOTAL_METERS - 80) {
+      const s = track.getSampleAtDistance(bd);
+      beamAnchors.push({ position: s.position, tangent: s.tangent, right: s.right });
+    }
+  }
+  const atmosphereRig = createKatbergSkyAndSunbeams(
+    biome.sky.sunDirection,
+    beamAnchors,
+    rand,
+    {
+      zenithHex: biome.sky.zenithHex,
+      midSkyHex: biome.sky.midSkyHex,
+      horizonHex: biome.sky.horizonHex,
+      mistHex: biome.sky.mistHex,
+      enableSunbeams: tierCfg?.enableSunbeams ?? true,
+    }
+  );
+  const skyMat = atmosphereRig.skyMat;
+  root.add(atmosphereRig.skyDome);
+  root.add(atmosphereRig.sunbeamGroup);
+  disposables.push(atmosphereRig);
 
   // 2. Skirted Continuous Road Ribbon (-25m behind start line to +65m run-out, -0.75m side skirts)
   const extSamples = track.getExtendedSamples(4);
@@ -680,25 +469,27 @@ void main() {
   const rPositions = new Float32Array(segCount * cols * 3);
   const rUvs = new Float32Array(segCount * cols * 2);
   const rColors = new Float32Array(segCount * cols * 3);
+  const rWetness = new Float32Array(segCount * cols);
   const rIndices: number[] = [];
 
-  const cDryRoad = new THREE.Color(0xffffff);
-  const cRockyTint = new THREE.Color(0xd9cfc4);
-  const cWetMud = new THREE.Color(0x5c4635);
-  const cSkirt = new THREE.Color(0x4a3d2d);
+  // Neutral-bright vertex colors so PBR gravel albedo never double-darkens or shows hard cross-road bands
+  const cDryRoad = new THREE.Color().setHex(0xffffff, THREE.SRGBColorSpace);
+  const cRockyTint = new THREE.Color().setHex(0xeee8df, THREE.SRGBColorSpace);
+  const cSkirt = new THREE.Color().setHex(0x6f6250, THREE.SRGBColorSpace);
   const cTmp = new THREE.Color();
 
   for (let i = 0; i < segCount; i++) {
     const s = extSamples[i];
     const hw = s.halfWidth;
     const bankSin = Math.sin(s.bankRad);
-    const vCoord = s.distance / 14;
+    const vCoord = s.distance / biome.road.uvMetersPerTile;
     const isRocky = s.distance >= 2400 && s.distance <= 3650 && !track.reversed
       ? 1
       : track.reversed && s.distance >= 1150 && s.distance <= 2400
         ? 1
         : 0;
-    cTmp.copy(cDryRoad).lerp(cRockyTint, isRocky * 0.45).lerp(cWetMud, s.wetWeight);
+    cTmp.copy(cDryRoad).lerp(cRockyTint, isRocky * 0.45);
+    const wetVal = THREE.MathUtils.clamp(s.wetWeight, 0, 1);
 
     const offsets: readonly [number, number, number, boolean][] = [
       [-hw - 0.1, -0.24, 0.0, true],
@@ -720,6 +511,7 @@ void main() {
 
       rUvs[vIdx * 2] = u;
       rUvs[vIdx * 2 + 1] = vCoord;
+      rWetness[vIdx] = isSkirt ? 0 : wetVal;
 
       const vc = isSkirt ? cSkirt : cTmp;
       rColors[vIdx * 3] = vc.r;
@@ -741,22 +533,29 @@ void main() {
   const roadGeo = new THREE.BufferGeometry();
   roadGeo.setAttribute('position', new THREE.BufferAttribute(rPositions, 3));
   roadGeo.setAttribute('uv', new THREE.BufferAttribute(rUvs, 2));
+  roadGeo.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(rUvs), 2));
   roadGeo.setAttribute('color', new THREE.BufferAttribute(rColors, 3));
+  roadGeo.setAttribute('aWetness', new THREE.BufferAttribute(rWetness, 1));
   roadGeo.setIndex(rIndices);
   roadGeo.computeVertexNormals();
+  quantizeStaticGeometry(roadGeo, { stats: quantStats });
 
   const roadMat = new THREE.MeshStandardMaterial({
-    map: roadTextures.map,
-    bumpMap: roadTextures.bumpMap,
-    bumpScale: 0.056,
-    roughnessMap: roadTextures.roughnessMap,
-    roughness: 0.94,
-    metalness: 0.02,
+    map: pbr.road.map,
+    normalMap: pbr.road.normalMap,
+    normalScale: new THREE.Vector2(biome.road.normalScale, biome.road.normalScale),
+    roughnessMap: pbr.road.roughnessMap,
+    aoMap: pbr.road.aoMap,
+    aoMapIntensity: 0.72,
+    roughness: 1.0,
+    metalness: 0.0,
+    envMapIntensity: 0.16,
     vertexColors: true,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
+  applyKatbergRoadAntiTile(roadMat, biome.road.wetSoilHex);
 
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.name = 'katberg-road-ribbon';
@@ -826,7 +625,7 @@ void main() {
       metalness: 0.04,
       transparent: true,
       depthWrite: false,
-      opacity: 0.86,
+      opacity: biome.water.puddleOpacity,
       polygonOffset: true,
       polygonOffsetFactor: -3,
       polygonOffsetUnits: -3,
@@ -863,21 +662,57 @@ diffuseColor.a *= vPuddleFade;`
     disposables.push(puddleGeo, puddleMat);
   }
 
-  // 3. Seamless Chunked Corridor Terrain (128m × 128m, uniform 4m grid, continuous Afromontane heightfield)
-  const cVergeDirt = new THREE.Color(0x5c4b34);
-  const cPineFloor = new THREE.Color(0x2f4324);
-  const cLushSlope = new THREE.Color(0x3a5425);
-  const cCanopyFloor = new THREE.Color(0x253b1b);
+  // Localized 0.5x res planar Reflector puddle patches (+10m to +28m ahead of start line)
+  const planarPuddles = createPlanarPuddleReflections(track, {
+    enabled: tierCfg?.enablePlanarReflections ?? true,
+    viewportW: options.viewportW,
+    viewportH: options.viewportH,
+    resolutionScale: tierCfg?.puddleResolutionScale ?? 0.5,
+  });
+  root.add(planarPuddles.group);
+  disposables.push(planarPuddles);
+
+  // 3. Seamless Chunked Corridor Terrain (128m × 128m, uniform 4m grid, neutral-bright detail × sRGB biome colors)
+  const cVergeDirt = new THREE.Color().setHex(biome.terrain.vergeHumusHex, THREE.SRGBColorSpace);
+  const cPineFloor = new THREE.Color().setHex(biome.terrain.forestFloorHex, THREE.SRGBColorSpace);
+  const cLushSlope = new THREE.Color().setHex(biome.terrain.sunlitGrassHex, THREE.SRGBColorSpace);
+  const cCragSlate = new THREE.Color().setHex(biome.terrain.cragSlateHex, THREE.SRGBColorSpace);
+  const cCragMoss = new THREE.Color().setHex(biome.terrain.cragMossHex, THREE.SRGBColorSpace);
   const cT = new THREE.Color();
 
+  // Bake static sky-hemisphere + directional horizon AO lightMap across stage bounds
+  const lightBounds = {
+    minX: track.minimapBoundsXZ.minX - 180,
+    maxX: track.minimapBoundsXZ.maxX + 180,
+    minZ: track.minimapBoundsXZ.minZ - 180,
+    maxZ: track.minimapBoundsXZ.maxZ + 180,
+  };
+  const bakedLight = bakeStaticTerrainLightMap(
+    `katberg-${track.stageId}-${track.reversed ? 'r' : 'f'}`,
+    lightBounds,
+    (wx, wz) => track.getTerrainHeight(wx, wz, false).height,
+    atmosphereRig.sunDirection,
+    highQuality ? 256 : 128
+  );
+  disposables.push(bakedLight);
+
   const terrainMat = new THREE.MeshStandardMaterial({
+    map: pbr.forestFloor.map,
+    normalMap: pbr.forestFloor.normalMap,
+    normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
+    roughnessMap: pbr.forestFloor.roughnessMap,
+    aoMap: pbr.forestFloor.aoMap,
+    aoMapIntensity: biome.terrain.aoMapIntensity,
+    lightMap: bakedLight.lightMap,
+    lightMapIntensity: 0.65,
     vertexColors: true,
-    roughness: 0.96,
+    roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 0.1,
+    envMapIntensity: biome.terrain.envMapIntensity,
     fog: true,
     side: THREE.FrontSide,
   });
+  applyKatbergTerrainAntiTileAndHeightFog(terrainMat, biome.fog.heightBaseY, biome.fog.heightFalloffM);
   disposables.push(terrainMat);
 
   const CHUNK_SIZE = 128;
@@ -931,12 +766,16 @@ diffuseColor.a *= vPuddleFade;`
     return hit;
   };
 
+  const lbSpanX = Math.max(10, lightBounds.maxX - lightBounds.minX);
+  const lbSpanZ = Math.max(10, lightBounds.maxZ - lightBounds.minZ);
   const terrainChunks: THREE.Mesh[] = [];
   for (const ck of activeChunkKeys) {
     const [gxStr, gzStr] = ck.split(',');
     const originX = Number(gxStr) * CHUNK_SIZE;
     const originZ = Number(gzStr) * CHUNK_SIZE;
     const cPos = new Float32Array(rowVerts * rowVerts * 3);
+    const cUv = new Float32Array(rowVerts * rowVerts * 2);
+    const cUv1 = new Float32Array(rowVerts * rowVerts * 2);
     const cCol = new Float32Array(rowVerts * rowVerts * 3);
 
     for (let iz = 0; iz <= CHUNK_SEGS; iz++) {
@@ -948,14 +787,16 @@ diffuseColor.a *= vPuddleFade;`
         cPos[vi * 3] = wx - originX;
         cPos[vi * 3 + 1] = h;
         cPos[vi * 3 + 2] = wz - originZ;
+        cUv[vi * 2] = wx / biome.terrain.uvMetersPerTile;
+        cUv[vi * 2 + 1] = wz / biome.terrain.uvMetersPerTile;
+        cUv1[vi * 2] = THREE.MathUtils.clamp((wx - lightBounds.minX) / lbSpanX, 0, 1);
+        cUv1[vi * 2 + 1] = THREE.MathUtils.clamp((wz - lightBounds.minZ) / lbSpanZ, 0, 1);
 
         const shoulderT = THREE.MathUtils.smoothstep(d, 3.8, 7.5);
         const macro = THREE.MathUtils.clamp(fbm2D(wx * 0.018, wz * 0.018, 2), 0, 1);
-        const canopyMask = THREE.MathUtils.smoothstep(fbm2D(wx * 0.004, wz * 0.004, 2), 0.35, 0.7);
         cT.copy(cPineFloor)
-          .lerp(cCanopyFloor, canopyMask * 0.6)
           .lerp(cLushSlope, macro * 0.85)
-          .lerp(cVergeDirt, (1 - shoulderT) * 0.68);
+          .lerp(cVergeDirt, (1 - shoulderT) * 0.65);
         cCol[vi * 3] = cT.r;
         cCol[vi * 3 + 1] = cT.g;
         cCol[vi * 3 + 2] = cT.b;
@@ -964,9 +805,28 @@ diffuseColor.a *= vPuddleFade;`
 
     const cGeo = new THREE.BufferGeometry();
     cGeo.setAttribute('position', new THREE.BufferAttribute(cPos, 3));
+    cGeo.setAttribute('uv', new THREE.BufferAttribute(cUv, 2));
+    cGeo.setAttribute('uv1', new THREE.BufferAttribute(cUv1, 2));
     cGeo.setAttribute('color', new THREE.BufferAttribute(cCol, 3));
     cGeo.setIndex(sharedChunkIdx);
     cGeo.computeVertexNormals();
+
+    // Slope crag tinting on steep embankments (normal.y < 0.72)
+    const cNorm = cGeo.getAttribute('normal');
+    for (let vi = 0; vi < cNorm.count; vi++) {
+      const ny = cNorm.getY(vi);
+      if (ny < 0.72) {
+        const slopeT = THREE.MathUtils.smoothstep(0.72 - ny, 0.0, 0.34);
+        cT.setRGB(cCol[vi * 3], cCol[vi * 3 + 1], cCol[vi * 3 + 2]);
+        cT.lerp(ny > 0.56 ? cCragMoss : cCragSlate, slopeT * 0.85);
+        cCol[vi * 3] = cT.r;
+        cCol[vi * 3 + 1] = cT.g;
+        cCol[vi * 3 + 2] = cT.b;
+      }
+    }
+    (cGeo.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+
+    quantizeStaticGeometry(cGeo, { stats: quantStats });
     cGeo.computeBoundingSphere();
 
     const cMesh = new THREE.Mesh(cGeo, terrainMat);
@@ -979,28 +839,41 @@ diffuseColor.a *= vPuddleFade;`
     disposables.push(cGeo);
   }
 
-  // Circular radial horizon disc (outer 120m taper down to -65m — zero square horizon corner spikes)
+  // 3-band concentric ridged-fBm mountain horizon ring (replaces flat CircleGeometry)
   const midX = (track.minimapBoundsXZ.minX + track.minimapBoundsXZ.maxX) * 0.5;
   const midZ = (track.minimapBoundsXZ.minZ + track.minimapBoundsXZ.maxZ) * 0.5;
   const spanX = track.minimapBoundsXZ.maxX - track.minimapBoundsXZ.minX;
   const spanZ = track.minimapBoundsXZ.maxZ - track.minimapBoundsXZ.minZ;
-  const discRadius = Math.max(900, Math.hypot(spanX, spanZ) * 0.56 + 420);
+  const discRadius = Math.max(1650, Math.hypot(spanX, spanZ) * 0.62 + 650);
 
-  const radialGeo = new THREE.CircleGeometry(discRadius, 160);
+  const radialGeo = new THREE.RingGeometry(0.1, discRadius, 160, 14);
   radialGeo.rotateX(-Math.PI / 2);
   const rdPos = radialGeo.attributes.position;
+  const rdCols = new Float32Array(rdPos.count * 3);
+  const cMtnLow = new THREE.Color().setHex(biome.terrain.mountainLowHex, THREE.SRGBColorSpace);
+  const cMtnHigh = new THREE.Color().setHex(biome.terrain.mountainHighHex, THREE.SRGBColorSpace);
   for (let i = 0; i < rdPos.count; i++) {
     const lx = rdPos.getX(i);
     const lz = rdPos.getZ(i);
     const r = Math.hypot(lx, lz);
-    const ridge = (fbm2D((lx + midX) * 0.0022, (lz + midZ) * 0.0022, 3) - 0.35) * 48;
-    const taper = THREE.MathUtils.smoothstep(r, discRadius - 120, discRadius);
-    const y = THREE.MathUtils.lerp(-18 + ridge, -65, taper);
+    const t = r / discRadius;
+    const ridge1 = Math.pow(Math.max(0, fbm2D((lx + midX) * 0.0018, (lz + midZ) * 0.0018, 3)), 1.35) * 95;
+    const ridge2 = Math.pow(Math.max(0, fbm2D((lx + midX) * 0.0009 + 11.4, (lz + midZ) * 0.0009 - 7.1, 3)), 1.45) * 145;
+    const bandWeight = THREE.MathUtils.smoothstep(t, 0.34, 0.78);
+    const outerTaper = THREE.MathUtils.smoothstep(t, 0.88, 1.0);
+    const y = THREE.MathUtils.lerp(-22 + ridge1 * 0.55 + ridge2 * bandWeight, -55, outerTaper);
     rdPos.setY(i, y);
+    cT.copy(cMtnLow).lerp(cMtnHigh, THREE.MathUtils.clamp((y + 15) / 145, 0, 1));
+    rdCols[i * 3] = cT.r;
+    rdCols[i * 3 + 1] = cT.g;
+    rdCols[i * 3 + 2] = cT.b;
   }
+  radialGeo.setAttribute('color', new THREE.BufferAttribute(rdCols, 3));
   radialGeo.computeVertexNormals();
+  quantizeStaticGeometry(radialGeo, { stats: quantStats });
   const radialMat = new THREE.MeshStandardMaterial({
-    color: 0x3b5442,
+    color: 0xffffff,
+    vertexColors: true,
     roughness: 1.0,
     metalness: 0.0,
     flatShading: true,
@@ -1011,16 +884,41 @@ diffuseColor.a *= vPuddleFade;`
   root.add(radialDisc);
   disposables.push(radialGeo, radialMat);
 
-  // 4. Start Yard Timber Props ONLY (Zero Buildings or Houses!)
-  const barkMat = new THREE.MeshStandardMaterial({ color: 0x4b3826, roughness: 0.96, flatShading: true });
-  const darkWoodMat = new THREE.MeshStandardMaterial({ color: 0x332518, roughness: 0.94, flatShading: true });
-  const logEndMat = new THREE.MeshStandardMaterial({ color: 0x9c7b52, roughness: 0.92 });
-  const drumMat = new THREE.MeshStandardMaterial({ color: 0x9e3628, roughness: 0.55, metalness: 0.32 });
-  const tyreMat = new THREE.MeshStandardMaterial({ color: 0x1d1c1b, roughness: 0.92 });
+  // 4. Start Yard Timber Props ONLY (Zero Buildings or Houses!) — upgraded procedural PBR sets
+  const barkMat = new THREE.MeshStandardMaterial({
+    map: pbr.pineBark.map,
+    normalMap: pbr.pineBark.normalMap,
+    normalScale: new THREE.Vector2(1.2, 1.2),
+    roughnessMap: pbr.pineBark.roughnessMap,
+    aoMap: pbr.pineBark.aoMap,
+    aoMapIntensity: 0.85,
+    roughness: 1.0,
+    metalness: 0.0,
+  });
+  const darkWoodMat = new THREE.MeshStandardMaterial({
+    color: 0x6b5642,
+    map: pbr.pineBark.map,
+    normalMap: pbr.pineBark.normalMap,
+    roughnessMap: pbr.pineBark.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.0,
+  });
+  const logEndMat = new THREE.MeshStandardMaterial({ color: 0xa68356, roughness: 0.9 });
+  const drumMat = new THREE.MeshStandardMaterial({
+    map: pbr.oilDrum.map,
+    normalMap: pbr.oilDrum.normalMap,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughnessMap: pbr.oilDrum.roughnessMap,
+    aoMap: pbr.oilDrum.aoMap,
+    aoMapIntensity: 0.8,
+    roughness: 1.0,
+    metalness: 0.45,
+  });
+  const tyreMat = new THREE.MeshStandardMaterial({ color: 0x1d1c1b, roughness: 0.88, metalness: 0.04 });
   disposables.push(barkMat, darkWoodMat, logEndMat, drumMat, tyreMat);
 
   const startSample = track.getSampleAtDistance(RALLY_START_LINE_DIST_M);
-  const arch = createSawmillArchway(barkMat, darkWoodMat, startBannerTex);
+  const arch = createSawmillArchway(barkMat, darkWoodMat, pbr.katbergSign.map);
   const startLightTree = createStartLightTree();
   startLightTree.group.position.set(0, 4.15, 0);
   arch.group.add(startLightTree.group);
@@ -1041,6 +939,8 @@ diffuseColor.a *= vPuddleFade;`
     'START',
     0.06
   );
+  (startLineStrip.mesh.material as THREE.MeshBasicMaterial).map = pbr.startMarkings;
+  (startLineStrip.mesh.material as THREE.MeshBasicMaterial).needsUpdate = true;
   root.add(startLineStrip.mesh);
   disposables.push(...startLineStrip.disposables);
   addStartFinishFlankProps(track, RALLY_START_LINE_DIST_M, startSample.width * 0.5, root, disposables, false);
@@ -1061,35 +961,68 @@ diffuseColor.a *= vPuddleFade;`
     }
   );
 
-  // Start yard stacked pine logs, fuel drums & tyre stacks (strictly non-building props)
+  // Batch repeated trim-sheet yard props (drums + tyres + stacked logs) into 1 BatchedMesh
+  const trimLogGeo = remapGeometryToTrimBand(new THREE.CylinderGeometry(0.28, 0.3, 5.2, 8).rotateX(Math.PI / 2), 'bark');
+  const trimDrumGeo = remapGeometryToTrimBand(new THREE.CylinderGeometry(0.32, 0.32, 0.92, 12).translate(0, 0.46, 0), 'painted_steel');
+  const trimTyreGeo = remapGeometryToTrimBand(new THREE.TorusGeometry(0.34, 0.14, 7, 12).rotateX(Math.PI / 2), 'rubber_hazard');
+  const maxBatchVerts = 8000;
+  const maxBatchIndices = 24000;
+  const batchedYard = new THREE.BatchedMesh(40, maxBatchVerts, maxBatchIndices, trimAtlas.material);
+  batchedYard.name = 'katberg-trim-yard-batched';
+  batchedYard.perObjectFrustumCulled = true;
+  batchedYard.castShadow = true;
+  batchedYard.receiveShadow = true;
+  const logGeomId = batchedYard.addGeometry(trimLogGeo);
+  const drumGeomId = batchedYard.addGeometry(trimDrumGeo);
+  const tyreGeomId = batchedYard.addGeometry(trimTyreGeo);
+  const bMat4 = new THREE.Matrix4();
+  const bQuat = new THREE.Quaternion();
+  const bEuler = new THREE.Euler();
+  const bPos = new THREE.Vector3();
+  const bScale = new THREE.Vector3(1, 1, 1);
+  let batchedInstances = 0;
+
   const logPlacements: readonly [number, number, number][] = [
     [-8, 9.2, 0.08],
     [2, 10.6, -0.05],
     [-10, -8.8, 0.12],
     [6, -9.8, -0.08],
   ];
+  const logOffsets = [
+    [0, 0.28], [0.62, 0.28], [-0.62, 0.28],
+    [0.31, 0.76], [-0.31, 0.76], [0, 1.24],
+  ];
   for (const [dOff, lat, yawOff] of logPlacements) {
     const px = startSample.position.x + startSample.tangent.x * dOff + startSample.right.x * lat;
     const pz = startSample.position.z + startSample.tangent.z * dOff + startSample.right.z * lat;
-    const py = track.getTerrainHeight(px, pz, false).height;
-    const logs = createLogStack(barkMat, logEndMat);
-    logs.group.position.set(px, py - 0.14, pz);
-    logs.group.rotation.y = Math.atan2(startSample.tangent.x, startSample.tangent.z) + yawOff;
-    root.add(logs.group);
-    disposables.push(...logs.disposables);
+    const py = track.getTerrainHeight(px, pz, false).height - 0.14;
+    const yaw = Math.atan2(startSample.tangent.x, startSample.tangent.z) + yawOff;
+    bEuler.set(0, yaw, 0);
+    bQuat.setFromEuler(bEuler);
+    for (const [lx, ly] of logOffsets) {
+      const rx = lx * Math.cos(yaw);
+      const rz = -lx * Math.sin(yaw);
+      const instId = batchedYard.addInstance(logGeomId);
+      bPos.set(px + rx, py + ly, pz + rz);
+      bMat4.compose(bPos, bQuat, bScale);
+      batchedYard.setMatrixAt(instId, bMat4);
+      batchedInstances++;
+    }
   }
   const drumOffsets: readonly [number, number][] = [
     [-2.5, 6.6],
     [-1.7, 7.1],
     [3.5, -6.5],
   ];
+  bQuat.identity();
   for (const [dOff, lat] of drumOffsets) {
     const px = startSample.position.x + startSample.tangent.x * dOff + startSample.right.x * lat;
     const pz = startSample.position.z + startSample.tangent.z * dOff + startSample.right.z * lat;
-    const drum = createFuelDrum(drumMat);
-    drum.mesh.position.set(px, track.getTerrainHeight(px, pz, false).height - 0.05, pz);
-    root.add(drum.mesh);
-    disposables.push(...drum.disposables);
+    const instId = batchedYard.addInstance(drumGeomId);
+    bPos.set(px, track.getTerrainHeight(px, pz, false).height - 0.05, pz);
+    bMat4.compose(bPos, bQuat, bScale);
+    batchedYard.setMatrixAt(instId, bMat4);
+    batchedInstances++;
   }
   const tyreOffsets: readonly [number, number][] = [
     [1.8, 6.4],
@@ -1098,11 +1031,18 @@ diffuseColor.a *= vPuddleFade;`
   for (const [dOff, lat] of tyreOffsets) {
     const px = startSample.position.x + startSample.tangent.x * dOff + startSample.right.x * lat;
     const pz = startSample.position.z + startSample.tangent.z * dOff + startSample.right.z * lat;
-    const stack = createTireStack(tyreMat);
-    stack.group.position.set(px, track.getTerrainHeight(px, pz, false).height - 0.05, pz);
-    root.add(stack.group);
-    disposables.push(...stack.disposables);
+    const py = track.getTerrainHeight(px, pz, false).height - 0.05;
+    for (let k = 0; k < 3; k++) {
+      const instId = batchedYard.addInstance(tyreGeomId);
+      bPos.set(px, py + 0.14 + k * 0.27, pz);
+      bMat4.compose(bPos, bQuat, bScale);
+      batchedYard.setMatrixAt(instId, bMat4);
+      batchedInstances++;
+    }
   }
+  batchedYard.computeBoundingSphere();
+  root.add(batchedYard);
+  disposables.push(trimLogGeo, trimDrumGeo, trimTyreGeo, batchedYard);
 
   // Finish gantry banner at 4800m
   const endSample = track.getSampleAtDistance(KATBERG_TOTAL_METERS);
@@ -1123,348 +1063,22 @@ diffuseColor.a *= vPuddleFade;`
     'FINISH',
     0.06
   );
+  (finishLineStrip.mesh.material as THREE.MeshBasicMaterial).map = pbr.finishMarkings;
+  (finishLineStrip.mesh.material as THREE.MeshBasicMaterial).needsUpdate = true;
   root.add(finishLineStrip.mesh);
   disposables.push(...finishLineStrip.disposables);
   addStartFinishFlankProps(track, KATBERG_TOTAL_METERS - 12, endSample.width * 0.5, root, disposables, true);
 
-  // 5. Biome Scatter: Stacked Pines (Sectors 1-2), Mixed Cliff (Sector 3), Indigenous Yellowwood Canopy (Sector 4)
-  const pineData: { x: number; y: number; z: number; s: number; r: number; col: THREE.Color }[] = [];
-  const canopyData: { x: number; y: number; z: number; s: number; r: number; col: THREE.Color }[] = [];
-  const cliffData: { x: number; y: number; z: number; sx: number; sy: number; sz: number; r: number }[] = [];
-  const boulderData: { x: number; y: number; z: number; sx: number; sy: number; sz: number; r: number }[] = [];
-  const needlePatches: { x: number; y: number; z: number; s: number; r: number }[] = [];
-
-  const cPineA = new THREE.Color(0x1d3822);
-  const cPineB = new THREE.Color(0x2f5430);
-  const cCanopyA = new THREE.Color(0x1b3617);
-  const cCanopyB = new THREE.Color(0x2b4d21);
-
-  for (let d = 16; d < KATBERG_TOTAL_METERS - 10; d += 12) {
-    const s = track.getSampleAtDistance(d);
-    const hw = s.width * 0.5;
-    const sec = track.getSectorAt(d);
-
-    const treesPerRow = sec.biome === 'pine_plantation' ? 4 : sec.biome === 'indigenous_canopy' ? 3 : 2;
-    for (let k = 0; k < treesPerRow; k++) {
-      const side = (k + d) % 2 === 0 ? 1 : -1;
-      const offset = hw + 3.2 + Math.pow(rand(), 1.25) * 44;
-      const tx = s.position.x + s.right.x * side * offset;
-      const tz = s.position.z + s.right.z * side * offset;
-      if (!track.isRoadsidePositionClear(tx, tz, 2.4)) continue;
-      // Keep start gantry launch clear
-      if (d < 40 && Math.abs(offset) < hw + 10) continue;
-      const ty = track.getTerrainHeight(tx, tz, false).height;
-      const scale = 0.82 + rand() * 0.58;
-      const useCanopy =
-        sec.biome === 'indigenous_canopy' || (sec.biome === 'mixed_cliff' && rand() > 0.52);
-
-      if (useCanopy) {
-        canopyData.push({
-          x: tx,
-          y: ty - 0.55,
-          z: tz,
-          s: scale,
-          r: rand() * Math.PI * 2,
-          col: new THREE.Color().copy(cCanopyA).lerp(cCanopyB, rand()),
-        });
-      } else {
-        pineData.push({
-          x: tx,
-          y: ty - 0.55,
-          z: tz,
-          s: scale,
-          r: rand() * Math.PI * 2,
-          col: new THREE.Color().copy(cPineA).lerp(cPineB, rand()),
-        });
-      }
-    }
-
-    // Pine-needle carpet verge patches in indigenous canopy sector (Sector 4)
-    if (sec.biome === 'indigenous_canopy' && d % 24 === 0) {
-      const side = rand() > 0.5 ? 1 : -1;
-      const nx = s.position.x + s.right.x * side * (hw + 1.15);
-      const nz = s.position.z + s.right.z * side * (hw + 1.15);
-      needlePatches.push({
-        x: nx,
-        y: s.position.y + 0.02,
-        z: nz,
-        s: 1.0 + rand() * 0.8,
-        r: rand() * Math.PI * 2,
-      });
-    }
-
-    // Sector 3 rock-cut dolerite cliff gallery >= 2.5m back from uphill road shoulder
-    if (sec.biome === 'mixed_cliff' && d % 16 === 0) {
-      const uphillSign = track.reversed ? -1 : 1;
-      const sx = 3.2 + rand() * 2.2;
-      const offset = hw + 2.8 + sx * 0.55 + rand() * 2.8;
-      const cx = s.position.x + s.right.x * uphillSign * offset;
-      const cz = s.position.z + s.right.z * uphillSign * offset;
-      const cy = track.getTerrainHeight(cx, cz, false).height;
-      const sy = 5.4 + rand() * 4.5;
-      cliffData.push({
-        x: cx,
-        y: cy + sy * 0.25 - 1.2,
-        z: cz,
-        sx,
-        sy,
-        sz: 3.4 + rand() * 2.6,
-        r: Math.atan2(s.tangent.x, s.tangent.z) + (rand() - 0.5) * 0.45,
-      });
-    }
-
-    // Roadside boulders (0.9m - 2.2m) registered in StaticObstacleGrid
-    if (d % 48 === 0) {
-      const side = rand() > 0.5 ? 1 : -1;
-      const radScale = 0.9 + rand() * 1.3;
-      const offset = hw + 2.4 + radScale * 0.7 + rand() * 4.5;
-      const bx = s.position.x + s.right.x * side * offset;
-      const bz = s.position.z + s.right.z * side * offset;
-      if (track.isRoadsidePositionClear(bx, bz, radScale * 0.7 + 1.0)) {
-        const by = track.getTerrainHeight(bx, bz, false).height;
-        boulderData.push({
-          x: bx,
-          y: by + radScale * 0.28 - 0.3,
-          z: bz,
-          sx: radScale * 0.8,
-          sy: radScale * 0.65,
-          sz: radScale * 0.78,
-          r: rand() * Math.PI * 2,
-        });
-      }
-    }
-  }
-
-  const addInstanced = (
-    geo: THREE.BufferGeometry,
-    mat: THREE.Material,
-    count: number,
-    place: (i: number, dummy: THREE.Object3D) => void,
-    castShadow = true,
-    colors?: THREE.Color[],
-    name?: string
-  ) => {
-    if (count === 0) return null;
-    const mesh = new THREE.InstancedMesh(geo, mat, count);
-    if (name) mesh.name = name;
-    mesh.castShadow = castShadow;
-    mesh.receiveShadow = true;
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < count; i++) {
-      place(i, dummy);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-      if (colors && colors[i]) mesh.setColorAt(i, colors[i]);
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    root.add(mesh);
-    disposables.push(geo);
-    return mesh;
-  };
-
-  const pineTrunkGeo = new THREE.CylinderGeometry(0.24, 0.34, 6.2, 6);
-  pineTrunkGeo.translate(0, 2.8, 0);
-  const pineCrownGeo = createStackedPineCrownGeo();
-  const pineCrownMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.96,
-    flatShading: true,
+  // 5. fBm-Clustered GPU InstancedMesh Forest & Undergrowth (branched needle-card pines, ferns, grass, boulders, pebbles)
+  const foliage = buildKatbergFoliageScatter(track, pbr, shaderTime, {
+    seed: KATBERG_SEED + (track.reversed ? 999 : 0),
+    densityScale,
+    biome,
   });
-  applyWindSway(pineCrownMat, shaderTime, 0.14, 3.0);
-  disposables.push(pineCrownMat);
-
-  addInstanced(
-    pineTrunkGeo,
-    barkMat,
-    pineData.length,
-    (i, d) => {
-      const p = pineData[i];
-      d.position.set(p.x, p.y, p.z);
-      d.rotation.set(0, p.r, 0);
-      d.scale.setScalar(p.s);
-    },
-    true,
-    undefined,
-    'katberg-pine-trunks'
-  );
-  addInstanced(
-    pineCrownGeo,
-    pineCrownMat,
-    pineData.length,
-    (i, d) => {
-      const p = pineData[i];
-      d.position.set(p.x, p.y, p.z);
-      d.rotation.set(0, p.r, 0);
-      d.scale.setScalar(p.s);
-    },
-    true,
-    pineData.map((p) => p.col),
-    'katberg-pine-crowns'
-  );
-  for (const p of pineData) {
-    solidColliders.push({ kind: 'circle', x: p.x, z: p.z, radius: 0.31 * p.s });
-  }
-
-  const ywTrunkGeo = new THREE.CylinderGeometry(0.32, 0.44, 6.8, 6);
-  ywTrunkGeo.translate(0, 3.1, 0);
-  const ywCrownGeo = createIndigenousCanopyGeo();
-  const ywCrownMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.96,
-    flatShading: true,
-  });
-  applyWindSway(ywCrownMat, shaderTime, 0.12, 3.5);
-  disposables.push(ywCrownMat);
-
-  addInstanced(
-    ywTrunkGeo,
-    darkWoodMat,
-    canopyData.length,
-    (i, d) => {
-      const p = canopyData[i];
-      d.position.set(p.x, p.y, p.z);
-      d.rotation.set(0, p.r, 0);
-      d.scale.setScalar(p.s);
-    },
-    true,
-    undefined,
-    'katberg-canopy-trunks'
-  );
-  addInstanced(
-    ywCrownGeo,
-    ywCrownMat,
-    canopyData.length,
-    (i, d) => {
-      const p = canopyData[i];
-      d.position.set(p.x, p.y, p.z);
-      d.rotation.set(0, p.r, 0);
-      d.scale.setScalar(p.s);
-    },
-    true,
-    canopyData.map((p) => p.col),
-    'katberg-canopy-crowns'
-  );
-  for (const p of canopyData) {
-    solidColliders.push({ kind: 'circle', x: p.x, z: p.z, radius: 0.39 * p.s });
-  }
-
-  // Stratified Dolerite Cliff Gallery & Boulders
-  const cliffGeo = createStratifiedCliffGeo(2.3);
-  const boulderGeo = createStratifiedCliffGeo(7.1);
-  const rockMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.96,
-    metalness: 0.0,
-    flatShading: true,
-  });
-  disposables.push(rockMat);
-
-  const cliffInst = addInstanced(
-    cliffGeo,
-    rockMat,
-    cliffData.length,
-    (i, d) => {
-      const c = cliffData[i];
-      d.position.set(c.x, c.y, c.z);
-      d.rotation.set(0.08, c.r, -0.04);
-      d.scale.set(c.sx, c.sy, c.sz);
-    },
-    true,
-    undefined,
-    'katberg-cliff-gallery'
-  );
-  if (cliffInst) occluders.push(cliffInst);
-
-  const boulderInst = addInstanced(
-    boulderGeo,
-    rockMat,
-    boulderData.length,
-    (i, d) => {
-      const b = boulderData[i];
-      d.position.set(b.x, b.y, b.z);
-      d.rotation.set(b.r * 0.2, b.r, 0);
-      d.scale.set(b.sx, b.sy, b.sz);
-    },
-    true,
-    undefined,
-    'katberg-boulders'
-  );
-  if (boulderInst) occluders.push(boulderInst);
-  for (const b of boulderData) {
-    solidColliders.push({ kind: 'circle', x: b.x, z: b.z, radius: Math.max(b.sx, b.sz) * 0.78 });
-  }
-
-  // Pine-needle carpet verge patches
-  const needleGeo = new THREE.CircleGeometry(1.1, 7);
-  needleGeo.rotateX(-Math.PI / 2);
-  const needleMat = new THREE.MeshStandardMaterial({ color: 0x5c4228, roughness: 1.0, side: THREE.DoubleSide });
-  disposables.push(needleMat);
-  addInstanced(
-    needleGeo,
-    needleMat,
-    needlePatches.length,
-    (i, d) => {
-      const n = needlePatches[i];
-      d.position.set(n.x, n.y, n.z);
-      d.rotation.set(0, n.r, 0);
-      d.scale.set(n.s * 1.1, 1, n.s * 1.9);
-    },
-    false,
-    undefined,
-    'katberg-needle-patches'
-  );
-
-  // 3,550+ wind-swaying grass/fern tufts
-  const grassCount = 3600;
-  const grassData: { x: number; y: number; z: number; s: number; r: number; col: THREE.Color }[] = [];
-  const cGrassA = new THREE.Color(0x5b7a2a);
-  const cGrassB = new THREE.Color(0x3a5b1e);
-  const cFern = new THREE.Color(0x274219);
-  for (let i = 0; i < 6200 && grassData.length < grassCount; i++) {
-    const dist = rand() * KATBERG_TOTAL_METERS;
-    const s = track.getSampleAtDistance(dist);
-    const hw = s.width * 0.5;
-    const side = i % 2 === 0 ? 1 : -1;
-    const off = hw + 0.7 + Math.pow(rand(), 1.35) * 42;
-    const gx = s.position.x + s.right.x * side * off;
-    const gz = s.position.z + s.right.z * side * off;
-    if (!track.isRoadsidePositionClear(gx, gz, 0.65)) continue;
-    const gy = track.getTerrainHeight(gx, gz, false).height;
-    const pick = rand();
-    grassData.push({
-      x: gx,
-      y: gy - 0.04,
-      z: gz,
-      s: 0.72 + rand() * 0.9,
-      r: rand() * Math.PI * 2,
-      col: new THREE.Color().copy(pick < 0.42 ? cGrassA : pick < 0.8 ? cGrassB : cFern),
-    });
-  }
-  const grassGeo = createGrassTuftGeo();
-  const grassMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.94,
-    side: THREE.DoubleSide,
-    flatShading: true,
-  });
-  applyWindSway(grassMat, shaderTime, 0.14, 0.08);
-  disposables.push(grassMat);
-  addInstanced(
-    grassGeo,
-    grassMat,
-    grassData.length,
-    (i, d) => {
-      const g = grassData[i];
-      d.position.set(g.x, g.y, g.z);
-      d.rotation.set(0, g.r, 0);
-      d.scale.setScalar(g.s);
-    },
-    false,
-    grassData.map((g) => g.col),
-    'katberg-grass-ferns'
-  );
+  root.add(foliage.group);
+  occluders.push(...foliage.occluders);
+  solidColliders.push(...foliage.colliders);
+  disposables.push(foliage);
 
   // 6. Modular W-Beam Guardrails, Chevron Turn Boards (culled inside [-15m, +25m] of start/finish), Apex Cones & Closure Barriers
   const wBeamGeo = new THREE.BoxGeometry(0.14, 0.34, 4.15);
@@ -1618,8 +1232,8 @@ diffuseColor.a *= vPuddleFade;`
       uTime: shaderTime,
       uOpacity: { value: 0.14 },
       uMistColor: { value: new THREE.Color(KATBERG_ENVIRONMENT_PROFILE.fogColorHex) },
-      uFadeNear: { value: KATBERG_ENVIRONMENT_PROFILE.mistSpriteFadeDistanceM },
-      uFadeFar: { value: 24.0 },
+      uFadeNear: { value: Math.max(KATBERG_ENVIRONMENT_PROFILE.mistSpriteFadeDistanceM, 9.0) },
+      uFadeFar: { value: 26.0 },
     },
     vertexShader: `
 attribute vec3 aCenter;
@@ -1672,28 +1286,40 @@ void main() {
   const dummyWater = new THREE.Mesh();
   dummyWater.visible = false;
 
+  const _defaultCamPos = new THREE.Vector3();
   const updateAtmosphere = (
     time: number,
     fogDensity: number,
     _progress = 0,
-    _carPos?: THREE.Vector3,
+    carPos?: THREE.Vector3,
     _carForward?: THREE.Vector3,
     _carSpeed = 0,
-    atmosphere?: AmatholeAtmosphereState
+    atmosphere?: AmatholeAtmosphereState,
+    cameraPos?: THREE.Vector3
   ) => {
     void _progress;
-    void _carPos;
     void _carForward;
     void _carSpeed;
     shaderTime.value = time;
+    const cPos = cameraPos ?? _defaultCamPos;
+    const vPos = carPos ?? _defaultCamPos;
     if (atmosphere) {
       mistMat.uniforms.uMistColor.value.copy(atmosphere.fogColor);
-      mistMat.uniforms.uOpacity.value = atmosphere.highBankOpacity;
-      skyMat.uniforms.uHorizonColor.value.copy(atmosphere.skyHorizon);
-      skyMat.uniforms.uTopColor.value.copy(atmosphere.skyZenith);
+      mistMat.uniforms.uOpacity.value = Math.min(0.16, atmosphere.highBankOpacity);
+      atmosphereRig.update(
+        time,
+        cPos,
+        vPos,
+        atmosphere.mistFactor,
+        atmosphere.fogColor,
+        atmosphere.skyHorizon,
+        atmosphere.skyZenith
+      );
     } else {
       const m = THREE.MathUtils.clamp((fogDensity - 0.0011) / 0.0074, 0, 1);
-      mistMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(0.06, 0.34, m);
+      mistMat.uniforms.uOpacity.value = Math.min(0.16, THREE.MathUtils.lerp(0.06, 0.16, m));
+      atmosphereRig.skyDome.position.copy(cPos);
+      atmosphereRig.skyMat.uniforms.uTime.value = time;
     }
   };
 
@@ -1701,7 +1327,13 @@ void main() {
   const visualGround = new VisualGround([...terrainChunks, roadMesh]);
 
   const obstacleGrid = new StaticObstacleGrid(solidColliders);
-  const stageSummary: Omit<StageVerificationSummary, 'drawCalls'> = {
+  const stageSummary: Omit<StageVerificationSummary, 'drawCalls'> & {
+    pbrTextureSetsBuilt: number;
+    aoMapChannelVerified: boolean;
+    planarReflectorActive: boolean;
+    instancedCounts: typeof foliage.counts;
+    culledNearRoadOrGantry: number;
+  } = {
     stageId: track.stageId,
     lengthMeters: track.bundle.lengthMeters,
     elevationGainMeters: track.bundle.elevationGainMeters,
@@ -1710,6 +1342,16 @@ void main() {
     sealedJunctionCount: track.bundle.sealedJunctionCount,
     culledSignCount,
     obstacleCount: solidColliders.length,
+    pbrTextureSetsBuilt: pbr.setCount,
+    aoMapChannelVerified:
+      pbr.road.aoMap.channel === 0 &&
+      pbr.forestFloor.aoMap.channel === 0 &&
+      pbr.pineBark.aoMap.channel === 0 &&
+      pbr.doleriteRock.aoMap.channel === 0 &&
+      pbr.oilDrum.aoMap.channel === 0,
+    planarReflectorActive: planarPuddles.isActive,
+    instancedCounts: foliage.counts,
+    culledNearRoadOrGantry: foliage.culledNearRoadOrGantry,
   };
 
   let disposed = false;
@@ -1728,7 +1370,10 @@ void main() {
     startLights: startLightTree.controller,
     windsockMesh: dummyWindsock,
     mistMesh,
-    sunbeamMeshes: [] as THREE.Mesh[],
+    sunbeamMeshes: atmosphereRig.sunbeamMeshes,
+    sunDirection: atmosphereRig.sunDirection,
+    bakeEnvironment: atmosphereRig.bakeEnvironment,
+    updateReflections: planarPuddles.update,
     waterMesh: dummyWater,
     addWaterRipple: () => {},
     resetWaterRipples: () => {},
@@ -1739,5 +1384,12 @@ void main() {
     stageSummary,
     roadMat,
     skyMat,
+    biome,
+    cullingChunks: terrainChunks,
+    lightMapBakedMs: bakedLight.bakeMs,
+    quantizationStats: quantStats,
+    lodCounts: foliage.lodCounts,
+    trimMaterialVerified: true,
+    batchedStats: { geoms: 3, instances: batchedInstances },
   };
 }

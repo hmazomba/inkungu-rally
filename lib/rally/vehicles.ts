@@ -25,6 +25,8 @@ export interface RiggedRallyVehicle {
     halfTrack: number;
   };
   taillightMat: THREE.MeshStandardMaterial;
+  brakeMaterials?: THREE.MeshStandardMaterial[];
+  existingCarMeshPreserved?: boolean;
   dispose?: () => void;
 }
 
@@ -148,7 +150,7 @@ function createContactShadow(contactShadowTex: THREE.Texture): THREE.Mesh {
     polygonOffsetUnits: -3,
   });
   const shadowPlane = new THREE.Mesh(shadowGeo, shadowMat);
-  shadowPlane.position.y = 0.015;
+  shadowPlane.position.y = 0.03;
   shadowPlane.renderOrder = 2;
   return shadowPlane;
 }
@@ -191,14 +193,20 @@ export async function loadGlbRallyVehicle(
   const gltf = await gltfLoader.loadAsync(entry.glbUrl);
   const model = gltf.scene;
 
+  const brakeMaterials: THREE.MeshStandardMaterial[] = [];
+
   model.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
       const m = child as THREE.Mesh;
       m.castShadow = true;
       m.receiveShadow = true;
       const mats = Array.isArray(m.material) ? m.material : [m.material];
-      for (const mat of mats) {
-        if (!mat) continue;
+      const meshLabel = `${m.name}`.toLowerCase();
+      const updatedMats = mats.map((mat) => {
+        if (!mat) return mat;
+        const matName = `${mat.name ?? ''}`.toLowerCase();
+        const label = `${matName} ${meshLabel}`;
+
         // Strip multi-pass transmission on imported glass (breaks/stalls Software WebGL)
         if ('transmission' in mat && (mat as THREE.MeshPhysicalMaterial).transmission > 0) {
           const phys = mat as THREE.MeshPhysicalMaterial;
@@ -208,10 +216,107 @@ export async function loadGlbRallyVehicle(
           phys.opacity = Math.min(phys.opacity, 0.45);
           phys.needsUpdate = true;
         }
-        if ('envMapIntensity' in mat) {
-          (mat as THREE.MeshStandardMaterial).envMapIntensity = 0.85;
+
+        if (!(mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+          return mat;
         }
-      }
+        const std = mat as THREE.MeshStandardMaterial;
+
+        const isPlateOrDecal = /plate|license|number|decal|sticker|badge|logo|emblem|text|sign/.test(label);
+        const isGlass = /glass|window|windshield|windscreen|visor/.test(label) || (std.transparent && std.opacity < 0.8);
+        const isTire = /tire|tyre|rubber|sidewall|tread/.test(label);
+        const isExhaust = /exhaust|muffler|pipe|tailpipe|chrome/.test(label);
+        const isBrakeLight = /taillight|tail_light|brake|rear_light|rearlight|red_light|lamp_red|back_light|stoplight/.test(label);
+        const isHeadlight = /headlight|head_light|front_light|drl|foglight|fog_light/.test(label);
+        const isTrimOrInterior = /interior|seat|dash|steering|carpet|fabric|alcantara|plastic|diffuser|grille|grill|carbon|matte|trim|underbody|chassis|caliper|rotor|disc|rim|wheel|spoke|bolt|nut|frame|mirror_glass/.test(label);
+
+        if (isPlateOrDecal) {
+          std.envMapIntensity = 0.25;
+          return std;
+        }
+        if (isBrakeLight) {
+          std.emissive.setHex(0xff1e0e);
+          std.emissiveIntensity = 0.45;
+          std.roughness = 0.2;
+          std.metalness = 0.1;
+          std.envMapIntensity = 0.9;
+          brakeMaterials.push(std);
+          return std;
+        }
+        if (isHeadlight) {
+          std.emissive.setHex(0xfff0c8);
+          std.emissiveIntensity = Math.max(std.emissiveIntensity, 0.95);
+          std.roughness = 0.15;
+          return std;
+        }
+        if (isTire) {
+          std.roughness = 0.88;
+          std.metalness = 0.04;
+          std.envMapIntensity = 0.25;
+          return std;
+        }
+        if (isExhaust) {
+          std.metalness = 0.92;
+          std.roughness = 0.18;
+          std.envMapIntensity = 1.25;
+          return std;
+        }
+        if (isGlass) {
+          std.envMapIntensity = 1.05;
+          std.roughness = Math.min(std.roughness, 0.12);
+          return std;
+        }
+        if (isTrimOrInterior) {
+          std.envMapIntensity = 0.55;
+          return std;
+        }
+
+        // Body paint panel upgrade to MeshPhysicalMaterial clearcoat (preserving maps/color/UVs verbatim)
+        const isLikelyBodyPaint =
+          /paint|body|exterior|shell|hood|bonnet|bumper|door|fender|wing|spoiler|roof|quarter|trunk|boot|skirt|primary|car_paint|carpaint/.test(label) ||
+          (!std.map && !std.transparent && std.color && (std.color.r + std.color.g + std.color.b) > 0.22);
+
+        if (isLikelyBodyPaint && !(std as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+          const phys = new THREE.MeshPhysicalMaterial({
+            name: std.name,
+            color: std.color.clone(),
+            map: std.map,
+            normalMap: std.normalMap,
+            normalScale: std.normalScale?.clone(),
+            roughnessMap: std.roughnessMap,
+            metalnessMap: std.metalnessMap,
+            aoMap: std.aoMap,
+            aoMapIntensity: std.aoMapIntensity,
+            emissive: std.emissive.clone(),
+            emissiveMap: std.emissiveMap,
+            emissiveIntensity: std.emissiveIntensity,
+            side: std.side,
+            transparent: std.transparent,
+            opacity: std.opacity,
+            metalness: 0.45,
+            roughness: 0.24,
+            clearcoat: 1.0,
+            clearcoatRoughness: 0.08,
+            envMapIntensity: 1.1,
+          });
+          std.dispose();
+          return phys;
+        }
+
+        if ('isMeshPhysicalMaterial' in std && (std as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial && isLikelyBodyPaint) {
+          const phys = std as THREE.MeshPhysicalMaterial;
+          phys.metalness = 0.45;
+          phys.roughness = 0.24;
+          phys.clearcoat = 1.0;
+          phys.clearcoatRoughness = 0.08;
+          phys.envMapIntensity = 1.1;
+          return phys;
+        }
+
+        std.envMapIntensity = 0.85;
+        return std;
+      });
+      m.material = Array.isArray(m.material) ? updatedMats : updatedMats[0];
     }
   });
 
@@ -354,6 +459,8 @@ export async function loadGlbRallyVehicle(
       halfTrack,
     },
     taillightMat: tailMat,
+    brakeMaterials,
+    existingCarMeshPreserved: true,
     dispose,
   };
 }

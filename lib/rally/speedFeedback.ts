@@ -6,8 +6,8 @@ export const SPEED_FEEDBACK = {
   startKmh: 45,
   fullKmh: 125,
   baseFov: 58,
-  maxFov: 70,
-  maxBlur: 0.024,
+  maxFov: 74,
+  maxBlur: 0.028,
   maxRibbonAlpha: 0.35,
 } as const;
 

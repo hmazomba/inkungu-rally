@@ -8,11 +8,16 @@ import {
 import type { CarSpec, ControlInputs, PaceNote, StageZone, SurfaceType } from './types';
 import { CAR_SPECS } from './types';
 import {
+  DRIVING_MODE_PROFILES,
   GEOMETRY as SEMI_REAL_GEOMETRY,
   solveAxleForces,
   createAxleForces,
-  type AxleForces,
+  type DrivingMode,
+  type DrivingModeProfile,
+  type SemiRealDrivingMode,
 } from './semiRealPhysics';
+export { DRIVING_MODE_PROFILES };
+export type { DrivingMode, DrivingModeProfile, SemiRealDrivingMode };
 import type { StaticObstacleGrid } from './obstacles';
 import { FORD, fordWeight } from './water';
 import type { KatbergTrack } from './stages/katbergTimberRun';
@@ -187,6 +192,8 @@ export interface CarPhysicsState {
   latAccelFiltered: number;
   frontWashout01: number;
   rearSlide01: number;
+  steerTapRamp: number;
+  tcActive01: number;
 }
 
 export interface RivalState {
@@ -338,6 +345,8 @@ export function createInitialCarState(track: AnyRallyTrack): CarPhysicsState {
     latAccelFiltered: 0,
     frontWashout01: 0,
     rearSlide01: 0,
+    steerTapRamp: 0,
+    tcActive01: 0,
   };
 }
 
@@ -366,23 +375,22 @@ export function createInitialRivalState(track: AnyRallyTrack): RivalState {
   };
 }
 
-/** Named handling mode. `easy` runs the original arcade solver; `pro` runs the semi-realistic bicycle model. */
-export interface HandlingOverride {
-  id: 'pro' | 'easy';
-  /** Extra yaw-rate damping (1 = none, >1 = more stable). */
-  yawDampFactor: number;
-  /** Rear grip multiplier (1 = spec, >1 = more planted rear). */
-  rearGripFactor: number;
-  /** Steering rate multiplier (1 = spec). */
-  steerRateFactor: number;
-  /** Lateral slip damping applied to vLat each step (0 = none). */
-  latDamp: number;
-}
-
-export const HANDLING_PROFILES: Record<'pro' | 'easy', HandlingOverride> = {
-  pro: { id: 'pro', yawDampFactor: 1, rearGripFactor: 1, steerRateFactor: 1, latDamp: 0 },
-  easy: { id: 'easy', yawDampFactor: 1.2, rearGripFactor: 1.1, steerRateFactor: 1, latDamp: 0 },
+/** Handling profiles: `easy` routes to ArcadePhysics; `drift` and `pro` route to SemiRealisticRallyPhysics. */
+export type HandlingOverride = DrivingModeProfile | { id: 'easy' };
+export const HANDLING_PROFILES: Record<DrivingMode, HandlingOverride> = {
+  easy: { id: 'easy' },
+  drift: DRIVING_MODE_PROFILES.drift,
+  pro: DRIVING_MODE_PROFILES.pro,
 };
+
+/** Clears transient solver state when switching modes mid-run without jumping position/velocity/heading. */
+export function resetTransientSolverState(state: CarPhysicsState): void {
+  state.steerTapRamp = 0;
+  state.tcActive01 = 0;
+  state.brakePressure = 0;
+  state.handbrakePressure = 0;
+  state.reverseDelay = 0;
+}
 
 export function stepCarPhysics120Hz(
   state: CarPhysicsState,
@@ -485,14 +493,7 @@ export function stepCarPhysics120Hz(
   const curKmh = state.speedMs * 3.6;
   if (curKmh > state.topSpeedKmh) state.topSpeedKmh = curKmh;
 
-  const prof = handling ?? HANDLING_PROFILES.easy;
-  const isEasy = prof.id === 'easy';
-  const steerRatio = spec.turnRate / 2.35;
-  const maxSteer =
-    THREE.MathUtils.lerp(0.58, 0.31, THREE.MathUtils.clamp(state.speedMs / 44, 0, 1)) *
-    THREE.MathUtils.clamp(steerRatio, 0.9, 1.18);
-  const targetSteer = -inputs.steer * maxSteer;
-  state.steerAngle = THREE.MathUtils.damp(state.steerAngle, targetSteer, 11.5 * prof.steerRateFactor, clampedDt);
+  const activeMode: DrivingMode = handling?.id ?? 'drift';
 
   // Per-car torque curve shaped by engine architecture (Boxer-4 rally, high-rev NA V6 DTM, twin-turbo V8)
   const topSpeedMs = spec.topSpeedKmh / 3.6;
@@ -512,8 +513,7 @@ export function stepCarPhysics120Hz(
   const driveTraction =
     spec.drivetrain === 'AWD'
       ? THREE.MathUtils.lerp(0.76, 1.04, surf.lateralGrip)
-      : THREE.MathUtils.lerp(0.62, 0.96, surf.lateralGrip);
-  // Subtle combined-slip traction circle so full throttle mid-hairpin loses a touch of forward bite
+      : THREE.MathUtils.lerp(0.68, 0.98, surf.lateralGrip);
   const aeroGripBonus = Math.min(0.32, vFwd * vFwd * spec.aeroDownforce * 0.00028);
 
   // Smooth brake pressure ramp (~0.15s build, faster release) so tapping S never spikes full G on frame 1
@@ -535,108 +535,140 @@ export function stepCarPhysics120Hz(
   );
   const hbPressure = state.handbrakePressure;
 
-  let newFwd: number;
-  let newLat: number;
-
-  if (isEasy) {
+  if (activeMode === 'easy') {
     // ---------------------------------------------------------------
-    // EASY: original arcade solver (NFS-style, easy control).
-    // Yaw-rate target controller + lateral grip bleed + power-slide
-    // assist. This is the pre-upgrade behavior, kept exactly as shipped.
+    // EASY: restored original ArcadePhysics solver with minimal
+    // frame-rate, progressive braking, and handbrake retention fixes.
+    // Sign convention: fwd = (-sin yaw, -cos yaw), right = (cos yaw, -sin yaw),
+    // +inputs.steer (D) = right, so steerLeft = -inputs.steer (+yaw = left).
     // ---------------------------------------------------------------
-    const driveTraction =
-      spec.drivetrain === 'AWD'
-        ? THREE.MathUtils.lerp(0.76, 1.04, surf.lateralGrip)
-        : THREE.MathUtils.lerp(0.62, 0.96, surf.lateralGrip);
-    const latSlipRadPre = state.speedMs > 1.2 ? Math.atan2(vLat, Math.abs(vFwd) + 0.5) : 0;
-    const latSlipFrac = THREE.MathUtils.clamp(Math.abs(THREE.MathUtils.radToDeg(latSlipRadPre)) / 42, 0, 1);
-    const cornerTractionLoss = 1 - latSlipFrac * (spec.drivetrain === 'RWD' ? 0.22 : 0.11);
+    const steerLeft = -THREE.MathUtils.clamp(inputs.steer, -1, 1);
+    const visualMaxSteer = THREE.MathUtils.lerp(0.56, 0.28, THREE.MathUtils.clamp(state.speedMs / 42, 0, 1));
+    state.steerAngle = THREE.MathUtils.damp(state.steerAngle, steerLeft * visualMaxSteer, 14.0, clampedDt);
+    state.steerTapRamp = 0;
+    state.tcActive01 = 0;
 
-    let longAccel =
-      inputs.throttle * spec.accel * torqueCurve * topEndFade * driveTraction * cornerTractionLoss;
+    // Frame-rate independent heading rotation (dt * 60 matches original 60 Hz tuning)
+    const maxArcadeSteer = THREE.MathUtils.lerp(0.04, 0.012, THREE.MathUtils.clamp(state.speedMs / 40, 0, 1));
+    const handbrakeFactor = inputs.handbrake ? 2.2 : 1.0;
+    const speedSteerScale =
+      state.speedMs > 0.25 ? THREE.MathUtils.clamp(vFwd / 10, -1.2, 2.4) : 0;
+    const prevYaw = state.yaw;
+    state.yaw += steerLeft * maxArcadeSteer * speedSteerScale * handbrakeFactor * (clampedDt * 60);
+    const rawYawRate = (state.yaw - prevYaw) / clampedDt;
+    state.yawRate = THREE.MathUtils.damp(state.yawRate, rawYawRate, 18.0, clampedDt);
 
-    const rollSpeedRamp = THREE.MathUtils.clamp(Math.abs(vFwd) / 2.5, 0, 1);
-    const rollRes = surf.rollingDrag * rollSpeedRamp;
-    const speedRatioLong = THREE.MathUtils.clamp(Math.abs(vFwd) / topSpeedMs, 0, 1);
+    // Project pre-turn world velocity onto the NEW heading basis so sharp turns
+    // and handbrake kicks produce genuine velocity-projected slides.
+    const rSin = Math.sin(state.yaw);
+    const rCos = Math.cos(state.yaw);
+    const rFwdX = -rSin;
+    const rFwdZ = -rCos;
+    const rRightX = rCos;
+    const rRightZ = -rSin;
+    const projFwd = state.vel.x * rFwdX + state.vel.z * rFwdZ;
+    const projLat = state.vel.x * rRightX + state.vel.z * rRightZ;
+
+    // Single longitudinal solver (no double-stacked drag)
+    const driveAccel = inputs.throttle * spec.accel * torqueCurve * topEndFade * driveTraction;
+    const rollSpeedRamp = THREE.MathUtils.clamp(Math.abs(projFwd) / 2.5, 0, 1);
     const engineBrake =
-      inputs.throttle < 0.05 && brakePressure < 0.05 && Math.abs(vFwd) > 1.2
-        ? THREE.MathUtils.lerp(0.45, 1.35, speedRatioLong) * rollSpeedRamp
+      inputs.throttle < 0.05 && brakePressure < 0.05 && Math.abs(projFwd) > 1.2
+        ? THREE.MathUtils.lerp(0.45, 1.35, speedFrac) * rollSpeedRamp
         : 0;
-    const viscousDecel = surf.viscousDrag * Math.abs(vFwd);
-    const aeroDrag = vFwd * Math.abs(vFwd) * spec.aeroDrag;
-    longAccel -= Math.sign(vFwd) * (rollRes + engineBrake + viscousDecel) + aeroDrag;
-
+    const resistance =
+      Math.sign(projFwd) * (surf.rollingDrag * rollSpeedRamp + engineBrake + surf.viscousDrag * Math.abs(projFwd)) +
+      projFwd * Math.abs(projFwd) * spec.aeroDrag;
+    let slopeAccel = 0;
     if (state.isGrounded && preOffRoadBlend < 0.5) {
-      const slope = proj.sample.tangent.y * (fwdX * proj.sample.tangent.x + fwdZ * proj.sample.tangent.z);
-      longAccel -= 9.81 * THREE.MathUtils.clamp(slope, -0.45, 0.45) * 0.65;
+      const slope = proj.sample.tangent.y * (rFwdX * proj.sample.tangent.x + rFwdZ * proj.sample.tangent.z);
+      slopeAccel = -9.81 * THREE.MathUtils.clamp(slope, -0.45, 0.45) * 0.65;
     }
 
-    newFwd = vFwd + longAccel * clampedDt;
+    let longAccel = driveAccel - resistance + slopeAccel;
+    let newFwd = projFwd + longAccel * clampedDt;
 
     if (brakePressure > 0.01) {
-      if (vFwd > 0.8) {
+      if (projFwd > 0.35) {
         const decel = spec.brakeForce * (surf.brakeGripMult + aeroGripBonus * 0.35) * brakePressure;
         newFwd = Math.max(0, newFwd - decel * clampedDt);
-      } else if (inputs.brake > 0.05) {
-        const revCap = spec.reverseAccel * 1.18;
-        const revFade = vFwd < 0 ? 1 - THREE.MathUtils.smoothstep(Math.abs(vFwd) / revCap, 0.75, 1.0) : 1;
-        newFwd -= inputs.brake * spec.reverseAccel * revFade * clampedDt;
+        longAccel -= decel;
+        state.reverseDelay = 0.22;
+      } else if (inputs.brake > 0.1) {
+        if (state.reverseDelay > 0) {
+          state.reverseDelay = Math.max(0, state.reverseDelay - clampedDt);
+          newFwd = Math.max(0, newFwd);
+        } else {
+          const revCap = spec.reverseAccel * 1.18;
+          const revFade = projFwd < 0 ? 1 - THREE.MathUtils.smoothstep(Math.abs(projFwd) / revCap, 0.75, 1.0) : 1;
+          const revAccel = inputs.brake * spec.reverseAccel * revFade;
+          newFwd -= revAccel * clampedDt;
+          longAccel -= revAccel;
+        }
       }
+    } else {
+      state.reverseDelay = 0;
     }
 
-    if (inputs.handbrake && Math.abs(newFwd) > 1.5) {
-      const hbDecel = 3.5 * surf.brakeGripMult;
-      const sign = Math.sign(newFwd);
-      newFwd -= sign * Math.min(hbDecel * clampedDt, Math.abs(newFwd));
+    if (hbPressure > 0.01 && Math.abs(newFwd) > 1.0) {
+      const hbDecel = 3.2 * surf.brakeGripMult * hbPressure;
+      newFwd -= Math.sign(newFwd) * Math.min(hbDecel * clampedDt, Math.abs(newFwd));
     }
 
-    const brakeTransfer = vFwd > 4 ? brakePressure : 0;
-    const effectiveGrip =
-      (inputs.handbrake ? surf.lateralGrip * 0.34 : surf.lateralGrip + aeroGripBonus) *
-      spec.lateralGrip *
-      (1 - brakeTransfer * 0.05);
-    const yawGain = inputs.handbrake
-      ? 5.35 * (spec.driftYawBoost / 1.75)
-      : (4.05 + brakeTransfer * 0.35) * steerRatio;
-    const steerYawDrive =
-      state.steerAngle *
-      THREE.MathUtils.clamp(state.speedMs / 5.0, 0, 1.42) *
-      (vFwd >= -0.5 ? 1 : -1) *
-      yawGain;
+    // Frame-rate independent lateral grip: 0.97 on handbrake preserves drift momentum; 0.94 normal
+    const latKeep = Math.pow(inputs.handbrake ? 0.97 : 0.94, clampedDt * 60);
+    let newLat = projLat * latKeep;
 
-    const slipAngleRad = latSlipRadPre;
-    state.driftAngleDeg = Math.abs(THREE.MathUtils.radToDeg(slipAngleRad));
+    if (state.speedMs < 0.45 && inputs.throttle < 0.05 && inputs.brake < 0.05) {
+      const stopDamp = Math.exp(-10 * clampedDt);
+      newFwd *= stopDamp;
+      newLat *= stopDamp;
+      state.yawRate *= Math.exp(-12 * clampedDt);
+    }
 
-    const targetYawRate =
-      steerYawDrive - slipAngleRad * (inputs.handbrake ? 0.62 : 1.58 + brakeTransfer * 0.85);
-    state.yawRate = THREE.MathUtils.damp(state.yawRate, targetYawRate, inputs.handbrake ? 8.5 : 11.8, clampedDt);
-    state.yaw += state.yawRate * clampedDt;
+    state.vel.x = rFwdX * newFwd + rRightX * newLat;
+    state.vel.z = rFwdZ * newFwd + rRightZ * newLat;
 
-    const slideRamp = THREE.MathUtils.smoothstep(state.driftAngleDeg, 7.5, 24);
-    const steerRamp = THREE.MathUtils.clamp(state.steerAngle * 3.5, -1, 1);
-    const throttleOversteer =
-      1 - inputs.throttle * Math.abs(steerRamp) * (spec.drivetrain === 'RWD' ? 0.22 : 0.08 * spec.awdRearBias);
-    const latRate = inputs.handbrake ? 2.15 : (6.25 + brakeTransfer * 0.95) * effectiveGrip * throttleOversteer;
-    const latKeep = Math.exp(-latRate * clampedDt);
-    const powerSlidePush =
-      inputs.throttle * slideRamp * steerRamp * 3.45 * spec.driftFactor * (0.72 + spec.awdRearBias * 0.32);
-
-    newLat = vLat * latKeep + powerSlidePush * clampedDt;
-    state.longAccelFiltered = THREE.MathUtils.lerp(state.longAccelFiltered, longAccel, 1 - Math.exp(-9 * clampedDt));
-    state.latAccelFiltered = THREE.MathUtils.lerp(state.latAccelFiltered, 0, 1 - Math.exp(-11 * clampedDt));
+    const slipRad = Math.atan2(newLat, Math.max(Math.abs(newFwd), 1.0));
+    state.driftAngleDeg = Math.abs(THREE.MathUtils.radToDeg(slipRad));
     state.frontWashout01 = 0;
-    state.rearSlide01 = THREE.MathUtils.clamp(state.driftAngleDeg / 38, 0, 1);
+    state.rearSlide01 = THREE.MathUtils.clamp((Math.abs(slipRad) - 0.12) / 0.35, 0, 1);
+    const estLatAccel = (newLat - projLat) / clampedDt;
+    state.longAccelFiltered = THREE.MathUtils.lerp(state.longAccelFiltered, longAccel, 1 - Math.exp(-9.0 * clampedDt));
+    state.latAccelFiltered = THREE.MathUtils.lerp(state.latAccelFiltered, estLatAccel, 1 - Math.exp(-11.0 * clampedDt));
   } else {
     // ---------------------------------------------------------------
-    // PRO: semi-realistic two-axle bicycle model.
+    // DRIFT & PRO: SemiRealisticRallyPhysics two-axle bicycle model
     // ---------------------------------------------------------------
+    const prof = DRIVING_MODE_PROFILES[activeMode];
+    const rawSteer = THREE.MathUtils.clamp(inputs.steer, -1, 1);
+    const shapedSteer = Math.sign(rawSteer) * Math.pow(Math.abs(rawSteer), prof.steerGamma);
+    const speedSteerFrac = THREE.MathUtils.clamp(state.speedMs / 42, 0, 1);
+    const steerSpecRatio = THREE.MathUtils.clamp(spec.turnRate / 2.75, 0.94, 1.08);
+    const maxSteer =
+      THREE.MathUtils.lerp(0.56, prof.maxLockHighSpeed, Math.pow(speedSteerFrac, 0.55)) *
+      steerSpecRatio;
+    const targetTap = Math.abs(rawSteer) > 0.05 ? 1 : 0;
+    const tapRate = targetTap > state.steerTapRamp ? prof.tapRateIn : 12.0;
+    state.steerTapRamp = THREE.MathUtils.lerp(
+      state.steerTapRamp,
+      targetTap,
+      1 - Math.exp(-tapRate * clampedDt)
+    );
+    const tapScale = THREE.MathUtils.lerp(prof.tapFloor, 1.0, state.steerTapRamp);
+    const targetSteer = -shapedSteer * maxSteer * tapScale;
+    const isReturning =
+      Math.abs(targetSteer) < Math.abs(state.steerAngle) ||
+      (targetSteer * state.steerAngle < 0 && Math.abs(targetSteer) > 0.005);
+    const steerRate = isReturning ? prof.steerRateOut : prof.steerRateIn;
+    state.steerAngle = THREE.MathUtils.damp(state.steerAngle, targetSteer, steerRate, clampedDt);
+
     const geo = SEMI_REAL_GEOMETRY[spec.id];
     const mass = spec.massKg;
     const gravityAccel = 9.81;
-    const lf = geo.wheelbaseM * (1 - geo.frontWeightBias);
-    const lr = geo.wheelbaseM * geo.frontWeightBias;
 
-    const loadTransfer = (mass * geo.cgHeightM / geo.wheelbaseM) * state.longAccelFiltered;
+    const clampedLongAccel = THREE.MathUtils.clamp(state.longAccelFiltered, -14, 14);
+    const loadTransfer = (mass * geo.cgHeightM / geo.wheelbaseM) * clampedLongAccel;
     const fzFront = THREE.MathUtils.clamp(
       mass * gravityAccel * geo.frontWeightBias - loadTransfer,
       0.18 * mass * gravityAccel,
@@ -648,18 +680,18 @@ export function stepCarPhysics120Hz(
       0.82 * mass * gravityAccel
     );
 
-    const surfaceMu = THREE.MathUtils.clamp(surf.lateralGrip + aeroGripBonus, 0.05, 1.4);
-    const rearHbCut = THREE.MathUtils.lerp(1.0, 0.36, hbPressure);
+    const surfaceMu = THREE.MathUtils.clamp((surf.lateralGrip + aeroGripBonus) * prof.muMult, 0.05, 1.5);
+    const rearHbCut = THREE.MathUtils.lerp(1.0, 0.34, hbPressure);
     const maxFrontF = surfaceMu * spec.lateralGrip * fzFront;
-    const maxRearF = surfaceMu * spec.lateralGrip * geo.rearGripBias * prof.rearGripFactor * rearHbCut * fzRear;
-    const peakSlipRad = THREE.MathUtils.lerp(0.22, 0.30, THREE.MathUtils.clamp(1 - surf.lateralGrip, 0, 1));
+    const maxRearF = surfaceMu * spec.lateralGrip * geo.rearGripBias * rearHbCut * fzRear;
+    const peakSlipRad = THREE.MathUtils.lerp(0.20, 0.28, THREE.MathUtils.clamp(1 - surf.lateralGrip, 0, 1));
 
-    const driveAccel =
-      inputs.throttle * spec.accel * torqueCurve * topEndFade * driveTraction;
-    // Drive is applied directly as longitudinal acceleration below, so the
-    // friction circle only limits cornering/braking—not normal throttle.
-    let fxFrontDrive = 0;
-    let fxRearDrive = 0;
+    // Route drive thrust through the axle friction circle (capped by lonDriveCap) so
+    // both Drift and Pro share real longitudinal-vs-lateral traction trade-offs.
+    const driveForceTotal =
+      mass * inputs.throttle * spec.accel * torqueCurve * topEndFade * driveTraction;
+    let fxFrontDrive = driveForceTotal * geo.awdFrontTorque;
+    let fxRearDrive = driveForceTotal * (1 - geo.awdFrontTorque);
 
     if (brakePressure > 0.01 && vFwd > 0.35) {
       const totalBrake = mass * spec.brakeForce * brakePressure * surf.brakeGripMult;
@@ -679,13 +711,22 @@ export function stepCarPhysics120Hz(
     }
 
     if (hbPressure > 0.01 && Math.abs(vFwd) > 0.5) {
-      fxRearDrive -= Math.sign(vFwd) * mass * 3.8 * hbPressure;
+      fxRearDrive -= Math.sign(vFwd) * mass * 4.2 * hbPressure;
     }
 
     const axle = solveAxleForces(
-      vFwd, vLat, state.yawRate, state.steerAngle,
-      maxFrontF, maxRearF, peakSlipRad,
-      fxFrontDrive, fxRearDrive, geo, scratchAxle
+      vFwd,
+      vLat,
+      state.yawRate,
+      state.steerAngle,
+      maxFrontF,
+      maxRearF,
+      peakSlipRad,
+      fxFrontDrive,
+      fxRearDrive,
+      geo,
+      scratchAxle,
+      prof.lonDriveCap
     );
 
     const rollSpeedRamp = THREE.MathUtils.clamp(Math.abs(vFwd) / 2.5, 0, 1);
@@ -702,36 +743,58 @@ export function stepCarPhysics120Hz(
       slopeAccel = -gravityAccel * THREE.MathUtils.clamp(slope, -0.45, 0.45) * 0.65;
     }
 
-    const aLongNow = (axle.fxFront + axle.fxRear) / mass - resistance + slopeAccel + driveAccel;
+    const aLongNow = (axle.fxFront + axle.fxRear) / mass - resistance + slopeAccel;
     const aLatNow = (axle.fyFront + axle.fyRear) / mass;
     state.longAccelFiltered = THREE.MathUtils.lerp(state.longAccelFiltered, aLongNow, 1 - Math.exp(-9.0 * clampedDt));
     state.latAccelFiltered = THREE.MathUtils.lerp(state.latAccelFiltered, aLatNow, 1 - Math.exp(-11.0 * clampedDt));
-    const longAccel = aLongNow;
 
-    newFwd = vFwd + (aLongNow + slopeAccel) * clampedDt;
-    newLat = vLat + aLatNow * clampedDt;
-    if (prof.latDamp > 0) {
-      newLat *= Math.exp(-prof.latDamp * clampedDt);
+    let newFwd = vFwd + aLongNow * clampedDt;
+    let newLat = vLat + aLatNow * clampedDt;
+
+    // Integrate physical yaw torque scaled by mode inertia (lighter on Drift, full on Pro).
+    // Under this repo's frame (fwd = (-sin yaw, -cos yaw), right = (cos yaw, -sin yaw),
+    // vLat right-positive), over-rotating into a slide has yawRate * vLat > 0, counter-steer < 0.
+    const effInertia = geo.yawInertiaKgM2 * prof.yawInertiaMult;
+    state.yawRate += (axle.yawTorque / effInertia) * clampedDt;
+    const hbAssistCut = 1 - hbPressure * 0.85;
+    const slipRadSigned = Math.atan2(vLat, Math.max(Math.abs(vFwd), 1.0));
+    const absSlip = Math.abs(slipRadSigned);
+
+    state.yawRate *= Math.exp(-prof.baseYawDamp * hbAssistCut * clampedDt);
+
+    const isOverRotating = state.yawRate * vLat > 0;
+    if (prof.spinDamp > 0 && isOverRotating && absSlip > 0.24) {
+      const spinExcess = THREE.MathUtils.clamp((absSlip - 0.24) / 0.28, 0, 1);
+      state.yawRate *= Math.exp(-prof.spinDamp * spinExcess * hbAssistCut * clampedDt);
     }
-    const yawDamp = Math.exp(-(prof.yawDampFactor - 1) * 2.2 * clampedDt);
-    state.yawRate *= yawDamp;
-    state.yawRate += (axle.yawTorque / geo.yawInertiaKgM2) * clampedDt;
 
+    state.tcActive01 = 0;
+    if (prof.tcBrakeScrub > 0 && state.speedMs > 3.0 && absSlip > prof.tcSlipThreshold) {
+      const excess = THREE.MathUtils.clamp((absSlip - prof.tcSlipThreshold) / 0.32, 0, 1) * hbAssistCut;
+      const scrub = Math.max(0, 1 - (prof.tcBrakeScrub * excess * clampedDt) / Math.max(state.speedMs, 1));
+      newFwd *= scrub;
+      newLat *= scrub;
+      state.tcActive01 = excess;
+    }
+
+    // Standstill settle & clean straight-line launch damping (no micro-yaw twitch at rest)
     if (state.speedMs < 0.45 && inputs.throttle < 0.05 && inputs.brake < 0.05) {
       const stopDamp = Math.exp(-10 * clampedDt);
       newFwd *= stopDamp;
       newLat *= stopDamp;
       state.yawRate *= Math.exp(-12 * clampedDt);
+    } else if (Math.abs(inputs.steer) < 0.01 && Math.abs(vLat) < 0.03 && Math.abs(state.yawRate) < 0.015) {
+      state.yawRate *= Math.exp(-6 * clampedDt);
     }
 
     state.yaw += state.yawRate * clampedDt;
     state.driftAngleDeg = Math.abs(THREE.MathUtils.radToDeg(Math.atan2(vLat, Math.max(Math.abs(vFwd), 1.0))));
     state.frontWashout01 = axle.frontWashout01;
     state.rearSlide01 = axle.rearSlide01;
-  }
 
-  state.vel.x = fwdX * newFwd + rightX * newLat;
-  state.vel.z = fwdZ * newFwd + rightZ * newLat;
+    state.vel.x = fwdX * newFwd + rightX * newLat;
+    state.vel.z = fwdZ * newFwd + rightZ * newLat;
+  }
 
   const nSin = Math.sin(state.yaw);
   const nCos = Math.cos(state.yaw);

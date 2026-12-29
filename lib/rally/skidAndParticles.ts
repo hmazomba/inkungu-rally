@@ -8,11 +8,12 @@ import type { CustomStageTrack } from './builder/customStageTrack';
 const MAX_SKID_QUADS = 1200;
 const MAX_PARTICLES = 480;
 const MAX_GRAVEL_CHIPS = 240;
-const MAX_WATER_SPRITES = 40;
+const MAX_WATER_SPRITES = 64;
 const SKID_FADE_SECONDS = 14;
 
 interface GravelSlot {
   active: boolean;
+  isWater: boolean;
   age: number;
   life: number;
   pos: THREE.Vector3;
@@ -108,11 +109,12 @@ export class SkidAndParticleSystem {
   private spawnAccum = 0;
   private waterEmitter = new WheelWaterEmitter();
 
-  // Pooled white-water spray sprites with 7.0m camera sightline fade
+  // Pooled cool-grey water spray sprites with camera sightline fade
   private splashTexture: THREE.CanvasTexture | null;
   private splashSprites: SplashSpriteSlot[] = [];
   private splashHead = 0;
   private splashDisposed = false;
+  private splashHidden = false;
 
   // Flying gravel / water droplet chips
   private chipMesh: THREE.InstancedMesh;
@@ -131,7 +133,7 @@ export class SkidAndParticleSystem {
   private cClayDust = new THREE.Color(0xd6c3a5);
   private cGravelDust = new THREE.Color(0xd8d2c6);
   private cTyreSmoke = new THREE.Color(0xf4f0ea);
-  private cWaterDroplet = new THREE.Color(0xf2f7f5);
+  private cWaterDroplet = new THREE.Color(0xd4e0e4);
   private cForestMud = new THREE.Color(0x9c866d);
   private cClayChip = new THREE.Color(0x594836);
   private cGravelChip = new THREE.Color(0x4a4640);
@@ -278,6 +280,7 @@ export class SkidAndParticleSystem {
     for (let i = 0; i < MAX_GRAVEL_CHIPS; i++) {
       this.chips.push({
         active: false,
+        isWater: false,
         age: 0,
         life: 0.6,
         pos: new THREE.Vector3(),
@@ -295,11 +298,11 @@ export class SkidAndParticleSystem {
     if (this.chipMesh.instanceColor) this.chipMesh.instanceColor.needsUpdate = true;
     this.group.add(this.chipMesh);
 
-    // 4. Pre-allocated THREE.Sprite water splash pool (zero render-loop allocations)
+    // 4. Pre-allocated THREE.Sprite water splash pool (cool-grey mist #d4e0e4, zero render-loop allocations)
     for (let i = 0; i < MAX_WATER_SPRITES; i++) {
       const material = new THREE.SpriteMaterial({
         map: spriteMap,
-        color: 0xf2f7f5,
+        color: 0xd4e0e4,
         transparent: true,
         opacity: 0,
         depthWrite: false,
@@ -450,6 +453,7 @@ export class SkidAndParticleSystem {
     const slot = this.chips[this.chipHead];
     this.chipHead = (this.chipHead + 1) % MAX_GRAVEL_CHIPS;
     slot.active = true;
+    slot.isWater = color === this.cWaterDroplet;
     slot.age = 0;
     slot.life = life;
     slot.pos.set(x, y, z);
@@ -457,6 +461,33 @@ export class SkidAndParticleSystem {
     slot.rotSpeed = 6 + Math.random() * 10;
     slot.scale = scale;
     slot.color.copy(color);
+  }
+
+  /** Hides/restores water spray sprites & water droplet chips during offscreen refraction/reflection passes. */
+  setSplashVisible(visible: boolean) {
+    this.splashHidden = !visible;
+    for (let i = 0; i < this.splashSprites.length; i++) {
+      const slot = this.splashSprites[i];
+      if (!slot.active) continue;
+      slot.sprite.visible = visible && slot.material.opacity > 0.002;
+    }
+    let changed = false;
+    for (let i = 0; i < MAX_GRAVEL_CHIPS; i++) {
+      const c = this.chips[i];
+      if (!c.active || !c.isWater) continue;
+      changed = true;
+      if (!visible) {
+        this.dummy.scale.setScalar(0);
+      } else {
+        const t = c.age / Math.max(c.life, 0.001);
+        this.dummy.position.copy(c.pos);
+        this.dummy.rotation.set(c.age * c.rotSpeed, c.age * c.rotSpeed * 0.7, 0);
+        this.dummy.scale.setScalar(c.scale * (1 - t * 0.35));
+      }
+      this.dummy.updateMatrix();
+      this.chipMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    if (changed) this.chipMesh.instanceMatrix.needsUpdate = true;
   }
 
   private spawnWaterSplashSprite(
@@ -479,22 +510,22 @@ export class SkidAndParticleSystem {
     slot.life = life;
     slot.startScale = startScale;
     slot.endScale = endScale;
-    slot.baseAlpha = baseAlpha;
+    slot.baseAlpha = Math.min(0.34, baseAlpha);
     slot.pos.set(x, y, z);
     slot.vel.set(vx, vy, vz);
     slot.rotSpeed = (Math.random() - 0.5) * 3.8;
     slot.material.rotation = Math.random() * Math.PI * 2;
     slot.sprite.position.copy(slot.pos);
     slot.sprite.scale.setScalar(startScale);
-    slot.material.opacity = this.computeSightlineOpacity(slot.pos, baseAlpha * 0.4);
-    slot.sprite.visible = slot.material.opacity > 0.002;
+    slot.material.opacity = this.computeSightlineOpacity(slot.pos, slot.baseAlpha * 0.45);
+    slot.sprite.visible = !this.splashHidden && slot.material.opacity > 0.002;
   }
 
   private computeSightlineOpacity(pos: THREE.Vector3, alpha: number): number {
     if (!this.hasCamPos) return alpha;
     const dist = this._camDelta.subVectors(pos, this._lastCamPos).length();
-    // Fade particle opacity strictly to 0.0 within 7.0m of camera.position
-    const sightlineFade = THREE.MathUtils.smoothstep(dist, 7.0, 9.0);
+    // Fade spray opacity smoothly between 3.5m and 9.0m so it never blinds the chase camera or roof
+    const sightlineFade = THREE.MathUtils.smoothstep(dist, 3.5, 9.0);
     return alpha * sightlineFade;
   }
 
@@ -525,11 +556,13 @@ export class SkidAndParticleSystem {
       wet = this.waterEmitter.update(contact.track, [rearL, rearR, frontL ?? rearL, frontR ?? rearR],
         contact.grounded, speedMs, dt, (wheel, sideSign, waterY, entry) => {
           const speedFrac = THREE.MathUtils.clamp(speedMs / 25, 0.14, 1.0);
-          const arcGain = speedFrac * (1 + THREE.MathUtils.clamp(slipFactor, 0, 1.2) * 0.65);
-          const outSpeed = (1.6 + Math.random() * 1.4) * arcGain;
-          const backSpeed = (1.1 + Math.random() * 1.2) * arcGain;
-          const upSpeed = (2.1 + Math.random() * 1.5) * arcGain * (entry ? 1.28 : 1.0);
-          const life = THREE.MathUtils.clamp(0.35 + speedFrac * 0.22 + Math.random() * 0.08, 0.35, 0.65);
+          const wDepth = contact.track?.getLocalWater(wheel.x, wheel.z).depth ?? 0.12;
+          const depthGain = THREE.MathUtils.clamp(wDepth / 0.18, 0.25, 1.4);
+          const arcGain = speedFrac * depthGain * (1 + THREE.MathUtils.clamp(slipFactor, 0, 1.2) * 0.65);
+          const outSpeed = (1.6 + Math.random() * 1.4) * Math.min(1.5, arcGain);
+          const backSpeed = (1.1 + Math.random() * 1.2) * Math.min(1.5, arcGain);
+          const upSpeed = (2.1 + Math.random() * 1.5) * Math.min(1.5, arcGain) * (entry ? 1.28 : 1.0);
+          const life = THREE.MathUtils.clamp(0.45 + speedFrac * 0.30 + Math.random() * 0.10, 0.45, 0.85);
           this.spawnWaterSplashSprite(
             wheel.x + (Math.random() - 0.5) * 0.18,
             waterY + 0.08,
@@ -537,21 +570,21 @@ export class SkidAndParticleSystem {
             right.x * sideSign * outSpeed + backX * backSpeed,
             upSpeed,
             right.z * sideSign * outSpeed + backZ * backSpeed,
-            0.32 + arcGain * 0.22,
-            0.85 + arcGain * 0.72,
+            0.70,
+            THREE.MathUtils.lerp(1.4, 2.8, Math.min(1, arcGain * 0.85)),
             life,
-            entry ? 0.78 : 0.62
+            entry ? 0.34 : 0.28
           );
           this.spawnChip(
             wheel.x,
             waterY + 0.04,
             wheel.z,
-            right.x * sideSign * outSpeed * 1.1 + backX * backSpeed,
-            upSpeed * 1.25,
-            right.z * sideSign * outSpeed * 1.1 + backZ * backSpeed,
+            right.x * sideSign * outSpeed * 1.15 + backX * backSpeed,
+            upSpeed * 1.28,
+            right.z * sideSign * outSpeed * 1.15 + backZ * backSpeed,
             this.cWaterDroplet,
-            0.36 + speedFrac * 0.36,
-            0.35 + speedFrac * 0.22
+            0.34 + speedFrac * 0.34,
+            0.40 + speedFrac * 0.24
           );
         }, contact.ripple);
     } else if (contact.isWet && speedMs > 4.0) {
@@ -570,10 +603,10 @@ export class SkidAndParticleSystem {
           right.x * sideSign * outSpeed + backX * backSpeed,
           upSpeed,
           right.z * sideSign * outSpeed + backZ * backSpeed,
-          0.28 + speedFrac * 0.2,
-          0.78 + speedFrac * 0.6,
-          0.42 + speedFrac * 0.18,
-          0.66
+          0.70,
+          THREE.MathUtils.lerp(1.2, 2.2, speedFrac),
+          0.45 + speedFrac * 0.28,
+          0.26
         );
       }
     }
@@ -792,7 +825,7 @@ export class SkidAndParticleSystem {
       const lifeAlpha = slot.baseAlpha * Math.min(t * 7.0, 1.0) * (1.0 - t * t);
       const finalAlpha = this.computeSightlineOpacity(slot.pos, lifeAlpha);
       slot.material.opacity = finalAlpha;
-      slot.sprite.visible = finalAlpha > 0.002;
+      slot.sprite.visible = !this.splashHidden && finalAlpha > 0.002;
     }
   }
 

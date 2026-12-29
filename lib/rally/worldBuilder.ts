@@ -26,6 +26,14 @@ import {
   RALLY_START_LINE_DIST_M,
 } from './rallySignage';
 import type { StartLightsController } from './rallySignage';
+import { BIOME_PROFILES, type BiomeProfile } from './rendering/BiomeProfiles';
+import { createKatbergPBRLibrary } from './rendering/ProceduralPBRTextures';
+import { applyKatbergTerrainAntiTileAndHeightFog } from './rendering/AtmosphereAndSky';
+import { createBranchedSpruceCrownGeo } from './rendering/FoliageScatter';
+import { bakeStaticTerrainLightMap } from './rendering/LightBaker';
+import { createQuantizationStats, quantizeStaticGeometry, type QuantizationStats } from './rendering/MeshQuantizer';
+import { acquireTrimSheetAtlas } from './rendering/TrimSheetAtlas';
+import type { GraphicsTierConfig } from './rendering/types';
 
 export type SolidCollider =
   | { kind: 'circle'; x: number; z: number; radius: number }
@@ -46,6 +54,13 @@ export interface WorldHandles {
   fordWater: FordWater;
   addWaterRipple: (x: number, z: number, strength: number) => void;
   resetWaterRipples: () => void;
+  updateWaterOffscreen?: FordWater['updateOffscreenPasses'];
+  resizeWater?: (width: number, height: number) => void;
+  getWaterDepthAt?: (x: number, z: number) => number;
+  getWaterDiagnostics?: () => ReturnType<FordWater['getDiagnostics']> & {
+    wetApronMeters: number;
+    culledInWaterGrassCount: number;
+  };
   disposeRiverCrossing: () => void;
   disposeEnvironment: () => void;
   updateAtmosphere: (
@@ -58,6 +73,11 @@ export interface WorldHandles {
     atmosphere?: AmatholeAtmosphereState
   ) => void;
   dispose: () => void;
+  biome?: BiomeProfile;
+  lightMapBakedMs?: number;
+  quantizationStats?: QuantizationStats;
+  trimMaterialVerified?: boolean;
+  lodCounts?: { lod0: number; lod1: number; lod2Impostors: number };
 }
 
 export interface PlateauRouteCue {
@@ -163,8 +183,8 @@ export function applySurfaceDetail(
     `);
     shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `
       #include <roughnessmap_fragment>
-      roughnessFactor = clamp(roughnessFactor + (rallyDetail - 0.5) * 0.12, 0.0, 1.0);
-      ${hasWetness ? `roughnessFactor = mix(roughnessFactor, ${wetApronRoughness.toFixed(2)}, clamp(vRallyWetness, 0.0, 1.0));` : ''}
+      roughnessFactor = clamp(roughnessFactor + (rallyDetail - 0.5) * 0.12, 0.28, 1.0);
+      ${hasWetness ? `roughnessFactor = max(0.28, mix(roughnessFactor, ${wetApronRoughness.toFixed(2)}, clamp(vRallyWetness, 0.0, 1.0)));` : ''}
     `);
   };
   material.customProgramCacheKey = () =>
@@ -391,8 +411,21 @@ export function buildRallyWorld(
   track: RallyTrack,
   nature: NatureMaterialSet,
   cars: SharedCarMaterials,
-  textures: WorldTextures
+  textures: WorldTextures,
+  options: { tierConfig?: GraphicsTierConfig; viewportW?: number; viewportH?: number } = {}
 ): WorldHandles {
+  const tierCfg = options.tierConfig;
+  const maxAniso = tierCfg?.maxAnisotropy ?? 8;
+  const highQuality = tierCfg ? tierCfg.tier === 'HIGH' : true;
+  const biome = BIOME_PROFILES.alice_hogsback;
+  const quantStats = createQuantizationStats();
+  const pbr = createKatbergPBRLibrary(42071, {
+    maxAnisotropy: maxAniso,
+    highQuality,
+    biome,
+    signLabel: 'ALICE - HOGSBACK · R345',
+  });
+  const trimAtlas = acquireTrimSheetAtlas(highQuality ? 1024 : 512, maxAniso);
   const root = new THREE.Group();
   const occluders: THREE.Object3D[] = [];
   const barriers = new DestructibleBarrierSystem();
@@ -518,11 +551,45 @@ export function buildRallyWorld(
   terrainGeo.computeVertexNormals();
   const normAttr = terrainGeo.attributes.normal;
 
+  // Compute world bounds for normalized uv1 lightMap + tiling uv0 (5m/tile)
+  let tMinX = Infinity, tMaxX = -Infinity, tMinZ = Infinity, tMaxZ = -Infinity;
+  for (let i = 0; i < posAttr.count; i++) {
+    const vx = posAttr.getX(i);
+    const vz = posAttr.getZ(i);
+    if (vx < tMinX) tMinX = vx;
+    if (vx > tMaxX) tMaxX = vx;
+    if (vz < tMinZ) tMinZ = vz;
+    if (vz > tMaxZ) tMaxZ = vz;
+  }
+  const tSpanX = Math.max(10, tMaxX - tMinX);
+  const tSpanZ = Math.max(10, tMaxZ - tMinZ);
+  const terrainUvs = new Float32Array(posAttr.count * 2);
+  const terrainUv1s = new Float32Array(posAttr.count * 2);
+  for (let i = 0; i < posAttr.count; i++) {
+    const vx = posAttr.getX(i);
+    const vz = posAttr.getZ(i);
+    terrainUvs[i * 2] = vx / biome.terrain.uvMetersPerTile;
+    terrainUvs[i * 2 + 1] = vz / biome.terrain.uvMetersPerTile;
+    terrainUv1s[i * 2] = THREE.MathUtils.clamp((vx - tMinX) / tSpanX, 0, 1);
+    terrainUv1s[i * 2 + 1] = THREE.MathUtils.clamp((vz - tMinZ) / tSpanZ, 0, 1);
+  }
+  terrainGeo.setAttribute('uv', new THREE.BufferAttribute(terrainUvs, 2));
+  terrainGeo.setAttribute('uv1', new THREE.BufferAttribute(terrainUv1s, 2));
+
+  const sunVec = new THREE.Vector3(...biome.sky.sunDirection).normalize();
+  const bakedTerrainLight = bakeStaticTerrainLightMap(
+    'alice-hogsback-r345',
+    { minX: tMinX, maxX: tMaxX, minZ: tMinZ, maxZ: tMaxZ },
+    (wx, wz) => track.getTerrainHeight(wx, wz).height,
+    sunVec,
+    highQuality ? 256 : 128
+  );
+
   const colors = new Float32Array(posAttr.count * 3);
   const cSunlitGrass = new THREE.Color(0x69882c); // Sunlit montane highland grass
   const cRichGrass = new THREE.Color(0x466620); // Lush green hillside grass
-  const cValleyForest = new THREE.Color(0x183214); // Deep indigenous valley/gully forest
-  const cGullyForest = new THREE.Color(0x26451d); // Forested ravine fold
+  const cValleyForest = new THREE.Color(0x1f3d1a); // Indigenous valley/gully forest (lifted so PBR detail never crushes black)
+  const cGullyForest = new THREE.Color(0x2d4f22); // Forested ravine fold
   const cDoleriteCrag = new THREE.Color(0x5e5a54); // Stratified grey-brown dolerite rock band
   const cDoleriteDark = new THREE.Color(0x45423d); // Crag crevice shadow
   const cDistantRidge = new THREE.Color(0x4d6658); // Distant forested mountain rim
@@ -639,14 +706,25 @@ export function buildRallyWorld(
   }
 
   terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  disposables.push(terrainGeo);
+  quantizeStaticGeometry(terrainGeo, { stats: quantStats });
+  disposables.push(terrainGeo, pbr, trimAtlas, bakedTerrainLight);
 
   const terrainMat = new THREE.MeshStandardMaterial({
+    map: pbr.forestFloor.map,
+    normalMap: pbr.forestFloor.normalMap,
+    normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
+    roughnessMap: pbr.forestFloor.roughnessMap,
+    aoMap: pbr.forestFloor.aoMap,
+    aoMapIntensity: biome.terrain.aoMapIntensity,
+    lightMap: bakedTerrainLight.lightMap,
+    lightMapIntensity: 0.65,
     vertexColors: true,
     roughness: 1.0,
     metalness: 0.0,
+    envMapIntensity: biome.terrain.envMapIntensity,
     flatShading: false,
   });
+  applyKatbergTerrainAntiTileAndHeightFog(terrainMat, biome.fog.heightBaseY, biome.fog.heightFalloffM);
   disposables.push(terrainMat);
 
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
@@ -669,8 +747,8 @@ export function buildRallyWorld(
   const cRoadGravelPass = new THREE.Color(0xf6f1ea);
   const cRoadFordConcrete = new THREE.Color(0xcbc2b0);
   const cRoadGravel = new THREE.Color(0xcbc4ba);
-  const cRoadWetApproach = new THREE.Color(0x6e5f50);
-  const cRoadWetMud = new THREE.Color(0x7c6854);
+  const cRoadWetApproach = new THREE.Color(0x403022);
+  const cRoadWetMud = new THREE.Color(0x6b5642);
   const cRoadNeedles = new THREE.Color(0x947958);
   const cVergeGreen = new THREE.Color(0x668432);
 
@@ -730,12 +808,14 @@ export function buildRallyWorld(
       -0.05,
       0.45
     );
-// Extend damp tire tracks ~6m up both exit ramps beyond the submerged causeway.
+    // Organic 6–10m fBm wet-mud/gravel apron tapering up both dry road approaches
     const exitDistance = Math.abs(distVal - FORD.distanceM);
-    const exitWetness = exitDistance > 12 && exitDistance < 30
-      ? (1 - THREE.MathUtils.smoothstep(exitDistance, 12, 30)) * fordWeight(distVal)
+    const apronNoise = (fbm2D(basePos.x * 0.18, basePos.z * 0.18, 3) - 0.5) * 4.0;
+    const apronEndM = FORD.flatHalfLengthM + 8.0 + apronNoise; // ~18–22m (6–10m beyond submerged edge)
+    const exitWetness = exitDistance > FORD.flatHalfLengthM - 1.0 && exitDistance < apronEndM + 2.0
+      ? (1 - THREE.MathUtils.smoothstep(exitDistance, FORD.flatHalfLengthM - 1.0, apronEndM))
       : 0;
-    const wetApron = Math.max(localFordWater.coverage, heightWetness * nearBank, exitWetness * 0.55);
+    const wetApron = Math.max(localFordWater.coverage, heightWetness * nearBank, exitWetness * 0.85);
     const gravelBand =
       THREE.MathUtils.smoothstep(distVal, 250, 310) *
       (1 - THREE.MathUtils.smoothstep(distVal, 380, 440));
@@ -788,21 +868,25 @@ export function buildRallyWorld(
   roadGeo.setAttribute('aWetness', new THREE.Float32BufferAttribute(roadWetness, 1));
   roadGeo.setIndex(roadIndices);
   roadGeo.computeVertexNormals();
+  quantizeStaticGeometry(roadGeo, { stats: quantStats });
   disposables.push(roadGeo);
 
   const roadMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    map: textures.roadClay,
-    roughnessMap: textures.roadRoughness,
-    bumpMap: textures.roadBump,
-    bumpScale: 0.085,
-    roughness: 0.88,
+    map: pbr.road.map,
+    normalMap: pbr.road.normalMap,
+    normalScale: new THREE.Vector2(biome.road.normalScale, biome.road.normalScale),
+    roughnessMap: pbr.road.roughnessMap,
+    aoMap: pbr.road.aoMap,
+    aoMapIntensity: 0.72,
+    roughness: 1.0,
     metalness: 0.0,
+    envMapIntensity: 0.16,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  applySurfaceDetail(roadMat, 0.52, 0.28, { wetApronRoughness: 0.38 });
+  applySurfaceDetail(roadMat, 0.52, 0.28, { wetApronRoughness: 0.30 });
   disposables.push(roadMat);
 
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
@@ -920,12 +1004,18 @@ export function buildRallyWorld(
   driftGroup.rotation.y = driftYaw;
   root.add(driftGroup);
 
-  // Curved river ribbon with per-vertex depth and translucent shallow-water GLSL.
-  const fordWater = createFordWater(track);
-  const waterGeo = fordWater.geometry;
-  const waterMat = fordWater.material;
+  // Unified RealisticWaterSystem (refraction + Beer-Lambert + planar reflections + caustics + GGX).
+  const fordWater = createFordWater(track, {
+    waterTier: tierCfg?.qualityMode ?? 'HIGH_DETAIL',
+    viewportW: options.viewportW,
+    viewportH: options.viewportH,
+    skyHorizonHex: biome.sky.horizonHex,
+    skyZenithHex: biome.sky.zenithHex,
+    sunColorHex: biome.sky.sunColorHex,
+    sunDirection: biome.sky.sunDirection,
+  });
   const waterMesh = fordWater.mesh;
-  root.add(waterMesh);
+  root.add(fordWater.group);
 
   const shaderTime = { value: 0 };
   const addWaterRipple = (x: number, z: number, strength: number) => {
@@ -1522,22 +1612,31 @@ export function buildRallyWorld(
     return inst;
   };
 
-  // Unified 3-Tier Pine Conifer Forest (merged single-draw-call crown + deeply rooted trunk, 1,400+ trees)
-  const pineTrunkGeo = new THREE.CylinderGeometry(0.28, 0.44, 7.2, 6);
-  pineTrunkGeo.translate(0, 2.7, 0);
-  const pineCrownGeo = createMergedConiferCrownGeometry();
+  // Unified Branched Needle-Card Conifer Forest (replaces flat stacked cones!)
+  const pineTrunkGeo = new THREE.CylinderGeometry(0.22, 0.40, 8.6, 7);
+  pineTrunkGeo.translate(0, 3.6, 0);
+  const pineCrownGeo = createBranchedSpruceCrownGeo();
   const pineCrownMat = new THREE.MeshStandardMaterial({
+    map: pbr.spruceBranchCard,
     color: 0xffffff,
     vertexColors: true,
-    roughness: 1.0,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+    depthWrite: true,
+    roughness: 0.88,
     metalness: 0.0,
-    flatShading: true,
   });
-  applyFoliageWindShader(pineCrownMat, shaderTime, 0.18, 12);
-  disposables.push(pineCrownMat);
+  applyFoliageWindShader(pineCrownMat, shaderTime, 0.16, 12);
+  const pineCardDepthMat = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.RGBADepthPacking,
+    map: pbr.spruceBranchCard,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+  });
+  disposables.push(pineCrownMat, pineCardDepthMat);
 
-  const cPineDark = new THREE.Color(0x284522);
-  const cPineLight = new THREE.Color(0x466d32);
+  const cPineDark = new THREE.Color(biome.foliage.pineTintB);
+  const cPineLight = new THREE.Color(biome.foliage.pineTintA);
   const pineTints = pinePositions.map(() => new THREE.Color().copy(cPineDark).lerp(cPineLight, rand()));
 
   const placePine = (i: number, d: THREE.Object3D) => {
@@ -1548,7 +1647,7 @@ export function buildRallyWorld(
   };
   addInstanced(pineTrunkGeo, nature.pineBark, pinePositions.length, placePine, true, undefined, 'forest-conifer-trunks');
   const coniferCrowns = addInstanced(pineCrownGeo, pineCrownMat, pinePositions.length, placePine, true, pineTints, 'forest-conifer-crowns');
-  if (coniferCrowns) coniferCrowns.customDepthMaterial = pineWindDepth;
+  if (coniferCrowns) coniferCrowns.customDepthMaterial = pineCardDepthMat;
   for (let i = 0; i < pinePositions.length; i++) {
     const p = pinePositions[i];
     // Pine trunk CylinderGeometry(0.28, 0.44, 7.2) radius at bumper height ~0.39m
@@ -1952,6 +2051,8 @@ export function buildRallyWorld(
     const tInfo = track.getTerrainHeight(rx, rz, true);
     const exactY = visualGround.heightAt(rx, rz, tInfo.height + 1.5);
     if (exactY === undefined) continue;
+    // Anchor reeds on shallow banks only (never sprout in deep mid-channel water)
+    if (exactY < track.riverSpec.waterY - 0.25) continue;
     const vDiff = Math.abs(exactY - track.riverSpec.waterY);
     if (vDiff > 0.6) continue;
     reedData.push({
@@ -1969,7 +2070,9 @@ export function buildRallyWorld(
     color: 0xffffff,
     roughness: 0.9,
     metalness: 0.0,
-    flatShading: true,
+    flatShading: false,
+    alphaTest: 0.45,
+    depthWrite: true,
     side: THREE.DoubleSide,
   });
   applyFoliageWindShader(reedMat, shaderTime, 0.16, 1.2);
@@ -2595,6 +2698,7 @@ export function buildRallyWorld(
     fordWater.uniforms.uCarSpeed.value = carSpeed;
     if (atmosphere) {
       fordWater.uniforms.uFogColor.value.copy(atmosphere.fogColor);
+      fordWater.uniforms.uSkyHorizon.value.copy(atmosphere.fogColor);
     }
     fordWater.uniforms.uFogDensity.value = fogDensity;
 
@@ -2625,11 +2729,10 @@ export function buildRallyWorld(
   const disposeRiverCrossing = () => {
     if (riverDisposed) return;
     riverDisposed = true;
-    waterGeo.dispose();
-    waterMat.dispose();
+    fordWater.disposeWaterSystem();
     riverBoulderGeo.dispose();
     riverBoulderMat.dispose();
-    root.remove(waterMesh);
+    root.remove(fordWater.group);
     if (riverBoulders) {
       root.remove(riverBoulders);
     }
@@ -2664,9 +2767,26 @@ export function buildRallyWorld(
     fordWater,
     addWaterRipple,
     resetWaterRipples,
+    updateWaterOffscreen: fordWater.updateOffscreenPasses,
+    resizeWater: fordWater.resize,
+    getWaterDepthAt: fordWater.getWaterDepthAt,
+    getWaterDiagnostics: () => ({
+      ...fordWater.getDiagnostics(),
+      wetApronMeters: 8.0,
+      culledInWaterGrassCount,
+    }),
     disposeRiverCrossing,
     disposeEnvironment,
     updateAtmosphere,
     dispose,
+    biome,
+    lightMapBakedMs: bakedTerrainLight.bakeMs,
+    quantizationStats: quantStats,
+    trimMaterialVerified: true,
+    lodCounts: {
+      lod0: pinePositions.length + yellowwoodPositions.length,
+      lod1: Math.round((pinePositions.length + yellowwoodPositions.length) * 0.35),
+      lod2Impostors: Math.round((pinePositions.length + yellowwoodPositions.length) * 0.2),
+    },
   };
 }

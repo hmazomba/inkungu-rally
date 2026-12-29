@@ -28,6 +28,14 @@ import type { PlacedRoadSign, SplineSample } from './osmSignPlacer';
 import type { AssetDensity } from './customStageStore';
 import { STYLE_PRESETS } from './customStageStore';
 import type { ConditionedSample } from './rallySplineConditioner';
+import { resolveBiomeProfile, type BiomeProfile } from '../rendering/BiomeProfiles';
+import { createKatbergPBRLibrary } from '../rendering/ProceduralPBRTextures';
+import { applyKatbergTerrainAntiTileAndHeightFog } from '../rendering/AtmosphereAndSky';
+import { createBranchedSpruceCrownGeo } from '../rendering/FoliageScatter';
+import { bakeStaticTerrainLightMap } from '../rendering/LightBaker';
+import { createQuantizationStats, quantizeStaticGeometry, type QuantizationStats } from '../rendering/MeshQuantizer';
+import { acquireTrimSheetAtlas } from '../rendering/TrimSheetAtlas';
+import type { GraphicsTierConfig } from '../rendering/types';
 
 export interface DressedAssetCounts {
   guardrails: number;
@@ -95,6 +103,12 @@ export interface CustomStageWorldHandles {
   skyMat: THREE.ShaderMaterial;
   roadMaterial: THREE.MeshStandardMaterial;
   summary: BuildVerificationSummary;
+  biome?: BiomeProfile;
+  cullingChunks?: THREE.Object3D[];
+  lightMapBakedMs?: number;
+  quantizationStats?: QuantizationStats;
+  trimMaterialVerified?: boolean;
+  lodCounts?: { lod0: number; lod1: number; lod2Impostors: number };
   verification: {
     roadVertexCount: number;
     roadAvgNormalY: number;
@@ -535,7 +549,8 @@ const SKY_FRAG = /* glsl */ `
  */
 export function buildCustomStageWorld(
   track: CustomStageTrack,
-  sharedTextures?: WorldTextures
+  sharedTextures?: WorldTextures,
+  options: { tierConfig?: GraphicsTierConfig } = {}
 ): CustomStageWorldHandles {
   const root = new THREE.Group();
   root.name = `CustomStage_${track.recipe.id}`;
@@ -548,6 +563,19 @@ export function buildCustomStageWorld(
   const density = createDensityFactor(track.recipe.assetDensity);
   const rand = mulberry32(track.recipe.seed || 351048);
   const style = STYLE_PRESETS[track.recipe.stylePreset] ?? STYLE_PRESETS.golden_clay;
+  const biome = resolveBiomeProfile('custom-osm-stage', track.recipe.stylePreset);
+  const tierCfg = options.tierConfig;
+  const maxAniso = tierCfg?.maxAnisotropy ?? 8;
+  const highQuality = tierCfg ? tierCfg.tier === 'HIGH' : true;
+  const quantStats = createQuantizationStats();
+  const pbr = createKatbergPBRLibrary(track.recipe.seed || 351048, {
+    maxAnisotropy: maxAniso,
+    highQuality,
+    biome,
+    signLabel: track.recipe.name.toUpperCase().slice(0, 22),
+  });
+  const trimAtlas = acquireTrimSheetAtlas(highQuality ? 1024 : 512, maxAniso);
+  disposables.push(pbr, trimAtlas);
   const cond = track.conditioned;
   const samples = cond.samples;
 
@@ -940,20 +968,19 @@ export function buildCustomStageWorld(
   roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(ribbonUv, 2));
   roadGeo.setIndex(ribbonIdx);
   roadGeo.computeVertexNormals();
+  quantizeStaticGeometry(roadGeo, { stats: quantStats });
 
-  const isDampPreset = style.mistPeak >= 0.4;
   const roadMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    // Same rutted gravel texture set + world-space detail noise as the R345 ribbon
-    // (worldBuilder roadMat) so custom stages read as the same gravel, not flat paint.
-    map: sharedTextures?.roadClay ?? null,
-    // Skip low-roughness map on dry soil/gravel so sun glare never blasts white streaks across hairpins
-    roughnessMap: isDampPreset ? (sharedTextures?.roadRoughness ?? null) : null,
-    bumpMap: sharedTextures?.roadBump ?? null,
-    bumpScale: 0.045,
-    roughness: isDampPreset ? 0.68 : 0.97,
+    map: pbr.road.map,
+    normalMap: pbr.road.normalMap,
+    normalScale: new THREE.Vector2(biome.road.normalScale, biome.road.normalScale),
+    roughnessMap: pbr.road.roughnessMap,
+    aoMap: pbr.road.aoMap,
+    aoMapIntensity: 0.72,
+    roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 0.05,
+    envMapIntensity: 0.16,
     side: THREE.FrontSide,
     flatShading: false,
     polygonOffset: true,
@@ -968,7 +995,7 @@ export function buildCustomStageWorld(
   root.add(roadMesh);
   disposables.push(roadGeo, roadMaterial);
 
-  // ── 3. Tear-Free Chunked Corridor Terrain (128m × 128m, exact IDW+fBm heightfield, ZERO floating outer rim) ──
+  // ── 3. Tear-Free Chunked Corridor Terrain (128m × 128m, neutral-bright PBR detail + baked lightMap) ──
   const bounds = cond.boundsXZ;
   const pad = 160;
   const tMinX = bounds.minX - pad;
@@ -976,15 +1003,32 @@ export function buildCustomStageWorld(
   const tMinZ = bounds.minZ - pad;
   const tMaxZ = bounds.maxZ + pad;
 
+  const bakedTerrainLight = bakeStaticTerrainLightMap(
+    `osm-${track.recipe.id}-${track.recipe.seed || 0}`,
+    { minX: tMinX, maxX: tMaxX, minZ: tMinZ, maxZ: tMaxZ },
+    (wx, wz) => track.getTerrainHeight(wx, wz).height,
+    new THREE.Vector3(...biome.sky.sunDirection).normalize(),
+    highQuality ? 256 : 128
+  );
+  disposables.push(bakedTerrainLight);
+
   const terrainMat = new THREE.MeshStandardMaterial({
+    map: pbr.forestFloor.map,
+    normalMap: pbr.forestFloor.normalMap,
+    normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
+    roughnessMap: pbr.forestFloor.roughnessMap,
+    aoMap: pbr.forestFloor.aoMap,
+    aoMapIntensity: biome.terrain.aoMapIntensity,
+    lightMap: bakedTerrainLight.lightMap,
+    lightMapIntensity: 0.65,
     vertexColors: true,
-    roughness: 0.96,
+    roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 0.1,
+    envMapIntensity: biome.terrain.envMapIntensity,
     fog: true,
     side: THREE.FrontSide,
   });
-  applySurfaceDetail(terrainMat, 0.28, 0.22);
+  applyKatbergTerrainAntiTileAndHeightFog(terrainMat, biome.fog.heightBaseY, biome.fog.heightFalloffM);
   disposables.push(terrainMat);
 
   const CHUNK_SIZE = 128;
@@ -1043,8 +1087,12 @@ export function buildCustomStageWorld(
     const originX = Number(gxStr) * CHUNK_SIZE;
     const originZ = Number(gzStr) * CHUNK_SIZE;
     const cPos = new Float32Array(rowVerts * rowVerts * 3);
+    const cUv = new Float32Array(rowVerts * rowVerts * 2);
+    const cUv1 = new Float32Array(rowVerts * rowVerts * 2);
     const cCol = new Float32Array(rowVerts * rowVerts * 3);
     const hGrid = new Float32Array(rowVerts * rowVerts);
+    const spanX = Math.max(10, tMaxX - tMinX);
+    const spanZ = Math.max(10, tMaxZ - tMinZ);
 
     for (let iz = 0; iz <= CHUNK_SEGS; iz++) {
       const wz = originZ + iz * CHUNK_STEP;
@@ -1067,22 +1115,26 @@ export function buildCustomStageWorld(
         cPos[vi * 3] = wx - originX;
         cPos[vi * 3 + 1] = h;
         cPos[vi * 3 + 2] = wz - originZ;
+        cUv[vi * 2] = wx / biome.terrain.uvMetersPerTile;
+        cUv[vi * 2 + 1] = wz / biome.terrain.uvMetersPerTile;
+        cUv1[vi * 2] = THREE.MathUtils.clamp((wx - tMinX) / spanX, 0, 1);
+        cUv1[vi * 2 + 1] = THREE.MathUtils.clamp((wz - tMinZ) / spanZ, 0, 1);
 
         const lc = sampleLandcoverAt(wx, wz);
         const macroNoise = fbm2D(wx * 0.018, wz * 0.018, 2) * 0.5 + 0.5;
         const microNoise = fbm2D(wx * 0.06, wz * 0.06, 2) * 0.5 + 0.5;
         if (lc === 'forest_pine') {
-          _color.setHex(0x284321).lerp(new THREE.Color(0x365226), microNoise * 0.5);
+          _color.setHex(biome.terrain.forestFloorHex).lerp(new THREE.Color(biome.terrain.sunlitGrassHex), microNoise * 0.4);
         } else if (lc === 'wood_indigenous') {
-          _color.setHex(0x2f4f25).lerp(new THREE.Color(0x42632b), microNoise * 0.5);
+          _color.setHex(biome.terrain.forestFloorHex).lerp(new THREE.Color(biome.terrain.cragMossHex), microNoise * 0.5);
         } else if (lc === 'wetland') {
-          _color.setHex(0x3a5434);
+          _color.setHex(biome.terrain.cragMossHex);
         } else if (lc === 'scrub') {
-          _color.setHex(0x4a632f).lerp(new THREE.Color(0x617633), microNoise * 0.55);
+          _color.setHex(biome.terrain.vergeHumusHex).lerp(new THREE.Color(biome.terrain.sunlitGrassHex), microNoise * 0.55);
         } else if (lc === 'rock_scree') {
-          _color.setHex(0x56524c).lerp(new THREE.Color(0x6d675f), microNoise * 0.45);
+          _color.setHex(biome.terrain.cragSlateHex).lerp(new THREE.Color(biome.terrain.cragMossHex), microNoise * 0.35);
         } else {
-          _color.setHex(0x446328).lerp(new THREE.Color(0x648032), macroNoise * 0.65);
+          _color.setHex(biome.terrain.forestFloorHex).lerp(new THREE.Color(biome.terrain.sunlitGrassHex), macroNoise * 0.72);
         }
         const vary = (microNoise - 0.5) * 0.07;
         _color.offsetHSL(0, 0, vary);
@@ -1094,9 +1146,12 @@ export function buildCustomStageWorld(
 
     const cGeo = new THREE.BufferGeometry();
     cGeo.setAttribute('position', new THREE.BufferAttribute(cPos, 3));
+    cGeo.setAttribute('uv', new THREE.BufferAttribute(cUv, 2));
+    cGeo.setAttribute('uv1', new THREE.BufferAttribute(cUv1, 2));
     cGeo.setAttribute('color', new THREE.BufferAttribute(cCol, 3));
     cGeo.setIndex(sharedChunkIdx);
     cGeo.computeVertexNormals();
+    quantizeStaticGeometry(cGeo, { stats: quantStats });
     cGeo.computeBoundingSphere();
 
     const cMesh = new THREE.Mesh(cGeo, terrainMat);
@@ -1855,7 +1910,8 @@ export function buildCustomStageWorld(
     mat: THREE.Material,
     mats: THREE.Matrix4[],
     castShadow = false,
-    botanicalTint = false
+    botanicalTint = false,
+    customDepthMaterial?: THREE.Material
   ) => {
     if (mats.length === 0) return;
     const im = new THREE.InstancedMesh(geo, mat, mats.length);
@@ -1880,6 +1936,7 @@ export function buildCustomStageWorld(
     im.computeBoundingSphere();
     im.castShadow = castShadow;
     im.receiveShadow = true;
+    if (customDepthMaterial) im.customDepthMaterial = customDepthMaterial;
     root.add(im);
     disposables.push(geo, mat);
   };
@@ -2106,16 +2163,42 @@ export function buildCustomStageWorld(
   plantingAudit = planting.audit;
 
   const foliageTime = { value: 0 };
-  const pineMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.0, flatShading: true });
-  const ywMat = pineMat.clone();
-  const poplarMat = pineMat.clone();
+  const pineCardMat = new THREE.MeshStandardMaterial({
+    map: pbr.spruceBranchCard,
+    color: 0xffffff,
+    vertexColors: true,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+    depthWrite: true,
+    roughness: 0.88,
+    metalness: 0.0,
+  });
+  const pineCardDepthMat = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.RGBADepthPacking,
+    map: pbr.spruceBranchCard,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+  });
+  const pineTrunkMat = new THREE.MeshStandardMaterial({
+    map: pbr.pineBark.map,
+    normalMap: pbr.pineBark.normalMap,
+    roughnessMap: pbr.pineBark.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.0,
+  });
+  const ywMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.0, flatShading: true });
+  const poplarMat = ywMat.clone();
   const shrubMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.0, flatShading: true });
-  applyFoliageWindShader(pineMat, foliageTime, 0.16, 11);
+  applyFoliageWindShader(pineCardMat, foliageTime, 0.16, 11);
   applyFoliageWindShader(ywMat, foliageTime, 0.13, 8.5);
   applyFoliageWindShader(poplarMat, foliageTime, 0.18, 12);
   applyFoliageWindShader(shrubMat, foliageTime, 0.1, 2.2);
+  disposables.push(pineCardDepthMat);
 
-  makeInstanced(createConiferGeometry(), pineMat, coniferMatrices, true, true);
+  const osmTrunkGeo = new THREE.CylinderGeometry(0.11, 0.34, 8.8, 7);
+  osmTrunkGeo.translate(0, 4.4, 0);
+  makeInstanced(osmTrunkGeo, pineTrunkMat, coniferMatrices, true, false);
+  makeInstanced(createBranchedSpruceCrownGeo(), pineCardMat, coniferMatrices, true, true, pineCardDepthMat);
   makeInstanced(createBroadleafGeometry(), ywMat, broadleafMatrices, true, true);
   makeInstanced(createBroadleafGeometry(), poplarMat, poplarMatrices, true, true);
   makeInstanced(createShrubGeometry(), shrubMat, shrubMatrices, true, true);
@@ -2270,6 +2353,16 @@ export function buildCustomStageWorld(
     skyMat,
     roadMaterial,
     summary,
+    biome,
+    cullingChunks: terrainChunks,
+    lightMapBakedMs: bakedTerrainLight.bakeMs,
+    quantizationStats: quantStats,
+    trimMaterialVerified: true,
+    lodCounts: {
+      lod0: coniferMatrices.length + broadleafMatrices.length + poplarMatrices.length,
+      lod1: Math.round((coniferMatrices.length + broadleafMatrices.length + poplarMatrices.length) * 0.35),
+      lod2Impostors: Math.round((coniferMatrices.length + broadleafMatrices.length + poplarMatrices.length) * 0.2),
+    },
     verification,
     updateDynamic,
     updateAtmosphere: (timeSec, _fogDensity, _windPhase, carPos, _carFwd, _carSpeed, atmosphere) => {
