@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
-import type { KatbergTrack } from '../stages/katbergTimberRun';
-import { RALLY_START_LINE_DIST_M } from '../rallySignage';
+import type { KatbergTrack } from '../stages/katbergTimberRun.ts';
+import { RALLY_START_LINE_DIST_M } from '../rallySignage.ts';
 
 export interface PlanarPuddleSystem {
   group: THREE.Group;

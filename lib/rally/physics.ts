@@ -4,9 +4,9 @@ import {
   PACE_NOTES,
   RallyTrack,
   STAGE_TOTAL_METERS,
-} from './trackSpline';
-import type { CarSpec, ControlInputs, PaceNote, StageZone, SurfaceType } from './types';
-import { CAR_SPECS } from './types';
+} from './trackSpline.ts';
+import type { CarSpec, ControlInputs, PaceNote, StageZone, SurfaceType } from './types.ts';
+import { CAR_SPECS } from './types.ts';
 import {
   DRIVING_MODE_PROFILES,
   GEOMETRY as SEMI_REAL_GEOMETRY,
@@ -15,13 +15,13 @@ import {
   type DrivingMode,
   type DrivingModeProfile,
   type SemiRealDrivingMode,
-} from './semiRealPhysics';
+} from './semiRealPhysics.ts';
 export { DRIVING_MODE_PROFILES };
 export type { DrivingMode, DrivingModeProfile, SemiRealDrivingMode };
-import type { StaticObstacleGrid } from './obstacles';
-import { FORD, fordWeight } from './water';
-import type { KatbergTrack } from './stages/katbergTimberRun';
-import type { CustomStageTrack } from './builder/customStageTrack';
+import type { StaticObstacleGrid } from './obstacles.ts';
+import { FORD, fordWeight } from './water.ts';
+import type { KatbergTrack } from './stages/katbergTimberRun.ts';
+import type { CustomStageTrack } from './builder/customStageTrack.ts';
 
 export type AnyRallyTrack = RallyTrack | KatbergTrack | CustomStageTrack;
 

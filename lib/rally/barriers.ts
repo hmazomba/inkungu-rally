@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { resolveCarBoxVsCircle, resolveCarBoxVsObb } from './obstacles';
+import { resolveCarBoxVsCircle, resolveCarBoxVsObb } from './obstacles.ts';
 
 export interface BarrierObb {
   halfW: number;

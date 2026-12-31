@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { SolidCollider } from './worldBuilder';
+import type { SolidCollider } from './worldBuilder.ts';
 
 const DEFAULT_CAR_HALF_W = 0.88;
 const DEFAULT_CAR_HALF_L = 2.12;

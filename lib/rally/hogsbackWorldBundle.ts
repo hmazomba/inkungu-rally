@@ -1,4 +1,5 @@
-import rawBundle from '../../public/data/hogsback-world-v2.json';
+// Node ESM requires an import attribute for JSON modules; Next's bundler ignores it.
+import rawBundle from '../../public/data/hogsback-world-v2.json' with { type: 'json' };
 
 export type GraphSurface = 'asphalt' | 'gravel' | 'soil' | 'wet_mud';
 

@@ -1,4 +1,4 @@
-import type { AnyRallyTrack } from './physics';
+import type { AnyRallyTrack } from './physics.ts';
 
 export type RadarSurfaceCode = 0 | 1 | 2 | 3; // 0: asphalt, 1: gravel, 2: soil/dirt, 3: wet_mud
 

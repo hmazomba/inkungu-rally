@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { SPEED_FEEDBACK } from './speedFeedback';
+import { SPEED_FEEDBACK } from './speedFeedback.ts';
 
 export const RadialMotionBlurShader = {
   name: 'RadialMotionBlurShader',

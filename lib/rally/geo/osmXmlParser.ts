@@ -1,4 +1,4 @@
-import type { GraphSurface } from '../hogsbackWorldBundle';
+import type { GraphSurface } from '../hogsbackWorldBundle.ts';
 
 export type OsmRallySurface = GraphSurface;
 export type Vec2 = [number, number]; // [x, z] local meters

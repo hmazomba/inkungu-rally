@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import type { AnyRallyTrack } from './physics';
-import type { DestructibleBarrierSystem } from './barriers';
+import type { AnyRallyTrack } from './physics.ts';
+import type { DestructibleBarrierSystem } from './barriers.ts';
 
 export type StartLightPhase = 'off' | '3' | '2' | '1' | 'go';
 

@@ -14,7 +14,7 @@ const buildDir = mkdtempSync(path.join(cacheDir, 'rally-camera-modes-'));
 const compile = spawnSync(process.execPath, [
   require.resolve('typescript/bin/tsc'), 'lib/rally/cameraModes.ts',
   '--outDir', buildDir, '--target', 'es2020', '--module', 'commonjs',
-  '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--strict',
+  '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--allowImportingTsExtensions', '--rewriteRelativeImportExtensions', '--strict',
 ], { cwd: root, encoding: 'utf8' });
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);
 const {

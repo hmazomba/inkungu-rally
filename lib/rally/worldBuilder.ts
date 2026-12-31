@@ -258,7 +258,7 @@ function mergeNonIndexedParts(
   return merged;
 }
 
-function createGrassTuftGeometry(): THREE.BufferGeometry {
+export function createGrassTuftGeometry(): THREE.BufferGeometry {
   const verts: number[] = [];
   const bladeCount = 4;
   for (let b = 0; b < bladeCount; b++) {
@@ -291,7 +291,7 @@ function createGrassTuftGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-function createFernShrubGeometry(): THREE.BufferGeometry {
+export function createFernShrubGeometry(): THREE.BufferGeometry {
   const verts: number[] = [];
   const frondCount = 5;
   for (let f = 0; f < frondCount; f++) {
@@ -345,7 +345,7 @@ function createReedClumpGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-function createMergedConiferCrownGeometry(): THREE.BufferGeometry {
+export function createMergedConiferCrownGeometry(): THREE.BufferGeometry {
   const c1 = new THREE.ConeGeometry(2.9, 4.9, 6);
   c1.translate(0, 6.2, 0);
   const c2 = new THREE.ConeGeometry(2.25, 4.4, 6);
@@ -374,7 +374,7 @@ function createMergedConiferCrownGeometry(): THREE.BufferGeometry {
   return merged;
 }
 
-function createIndigenousCanopyGeometry(): THREE.BufferGeometry {
+export function createIndigenousCanopyGeometry(): THREE.BufferGeometry {
   const l1 = new THREE.IcosahedronGeometry(2.8, 0);
   l1.scale(1.22, 0.78, 1.12);
   l1.translate(0, 7.6, 0);

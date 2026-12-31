@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { SurfaceType } from './types';
-import { WheelWaterEmitter } from './water';
-import type { RallyTrack } from './trackSpline';
-import type { KatbergTrack } from './stages/katbergTimberRun';
-import type { CustomStageTrack } from './builder/customStageTrack';
+import { SurfaceType } from './types.ts';
+import { WheelWaterEmitter } from './water.ts';
+import type { RallyTrack } from './trackSpline.ts';
+import type { KatbergTrack } from './stages/katbergTimberRun.ts';
+import type { CustomStageTrack } from './builder/customStageTrack.ts';
 
 const MAX_SKID_QUADS = 1200;
 const MAX_PARTICLES = 480;

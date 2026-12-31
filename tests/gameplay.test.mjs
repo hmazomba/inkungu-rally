@@ -17,7 +17,7 @@ const compile = spawnSync(process.execPath, [
   require.resolve('typescript/bin/tsc'),
   'lib/rally/physics.ts', 'lib/rally/speedFx.ts',
   '--outDir', buildDir, '--target', 'es2020', '--module', 'commonjs',
-  '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--strict',
+  '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--allowImportingTsExtensions', '--rewriteRelativeImportExtensions', '--strict',
   '--resolveJsonModule',
 ], { cwd: root, encoding: 'utf8' });
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);

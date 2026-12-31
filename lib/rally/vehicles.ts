@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { SharedCarMaterials } from './materials';
-import { CAR_SPECS, VEHICLE_CATALOG, VehicleId } from './types';
-import { getHoodAnchorOffset } from './cameraModes';
+import { SharedCarMaterials } from './materials.ts';
+import { CAR_SPECS, VEHICLE_CATALOG, VehicleId } from './types.ts';
+import { getHoodAnchorOffset } from './cameraModes.ts';
 
 export interface RiggedRallyVehicle {
   id: string;

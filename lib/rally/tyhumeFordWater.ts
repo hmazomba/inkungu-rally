@@ -1,11 +1,11 @@
 import * as THREE from 'three';
-import type { RallyTrack } from './trackSpline';
+import type { RallyTrack } from './trackSpline.ts';
 import {
   createRealisticWaterSystem,
   type RealisticWaterSystem,
   type RealisticWaterUniforms,
   type WaterQualityTier,
-} from './rendering/RealisticWaterSystem';
+} from './rendering/RealisticWaterSystem.ts';
 
 export type { RealisticWaterSystem, RealisticWaterUniforms, WaterQualityTier };
 

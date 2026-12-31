@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { RallyTrack } from '../trackSpline';
+import type { RallyTrack } from '../trackSpline.ts';
 
 export type WaterQualityTier = 'HIGH_DETAIL' | 'STANDARD';
 
@@ -258,10 +258,8 @@ float gerstnerHeight(vec2 p, float t, vec2 flowDir) {
   vec2 q0 = p - flow * (t * 0.44);
   vec2 q1 = p - flow * (t * 0.29);
   float h = 0.0;
-  h += sin(dot(q0, d0) * 1.698 - t * 1.45) * 0.011;
-  h += sin(dot(q1, d1) * 2.992 - t * 1.92) * 0.0085;
-  h += sin(dot(q0, d2) * 5.463 - t * 2.55) * 0.006;
-  h += sin(dot(q1, d3) * 10.134 - t * 3.15) * 0.0038;
+  h += (fbm2(q0 * 1.45 - flow * (t * 0.42)) - 0.5) * 0.022;
+  h += (fbm2(q1 * 2.85 + vec2(t * 0.18, -t * 0.24)) - 0.5) * 0.014;
   return h;
 }
 

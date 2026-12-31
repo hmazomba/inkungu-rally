@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { RallyTrack } from './trackSpline';
+import type { RallyTrack } from './trackSpline.ts';
 
 export const FORD = {
   distanceM: 178,

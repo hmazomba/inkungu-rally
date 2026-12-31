@@ -25,7 +25,7 @@ const compile = spawnSync(
     '--moduleResolution',
     'node',
     '--esModuleInterop',
-    '--skipLibCheck',
+    '--skipLibCheck', '--allowImportingTsExtensions', '--rewriteRelativeImportExtensions',
     '--strict',
   ],
   { cwd: root, encoding: 'utf8' }

@@ -2407,6 +2407,26 @@ export default function RallyViewport({
         }
         if (!loggedStageSummary) {
           loggedStageSummary = true;
+          // QA probe: read live renderer metrics from the browser console / Playwright.
+          (window as unknown as { __rallyQa?: unknown }).__rallyQa = {
+            quality: tierCfg.qualityMode,
+            stageId,
+            biomeId: biome.id,
+            calls: renderer.info.render.calls,
+            triangles: renderer.info.render.triangles,
+            textures: renderer.info.memory.textures,
+            geometries: renderer.info.memory.geometries,
+            programs: renderer.info.programs?.length ?? 0,
+            pixelRatio: renderer.getPixelRatio(),
+            composer: Boolean(postPipeline),
+            fingerprint: world.root.children.length,
+            metrics: () => ({
+              calls: renderer.info.render.calls,
+              triangles: renderer.info.render.triangles,
+              textures: renderer.info.memory.textures,
+              geometries: renderer.info.memory.geometries,
+            }),
+          };
           const qStats = 'quantizationStats' in world ? world.quantizationStats : undefined;
           const batched = 'batchedStats' in world ? world.batchedStats : undefined;
           console.info('[RallyGraphicsVerification]', {

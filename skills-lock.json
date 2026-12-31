@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "browser-qa": {
+      "commit": "b5aa19e15c8fd370319ea22f8d1104d42aa0af34",
+      "computedHash": "0d853f8cd9eb310a933e7fc460c3c399e343a0894c03d9ac60c971e3a6b6f9aa",
+      "skillPath": "skills/browser-qa/SKILL.md",
+      "source": "affaan-m/ECC",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

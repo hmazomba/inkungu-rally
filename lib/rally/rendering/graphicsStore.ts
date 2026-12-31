@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import {
   detectDefaultGraphicsQuality,
   type GraphicsQualityMode,
-} from './types';
+} from './types.ts';
 
 export const GRAPHICS_QUALITY_STORAGE_KEY = 'rally.graphicsQuality';
 

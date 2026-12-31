@@ -6,3 +6,7 @@ artifacts/rally-audit*/
 *.log
 .env*
 !.env.example
+
+# Downloaded 3D environment asset packs (large binaries; not needed for STANDARD procedural mode)
+environments/
+public/environments/

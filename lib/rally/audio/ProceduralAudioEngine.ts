@@ -1,5 +1,5 @@
-import type { SurfaceType, VehicleId } from '../types';
-import type { BiomeProfile } from '../rendering/BiomeProfiles';
+import type { SurfaceType, VehicleId } from '../types.ts';
+import type { BiomeProfile } from '../rendering/BiomeProfiles.ts';
 
 const ENGINE_WORKLET_CODE = `
 class RallyCombustionProcessor extends AudioWorkletProcessor {

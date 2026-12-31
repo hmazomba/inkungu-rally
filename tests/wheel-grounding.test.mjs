@@ -13,7 +13,7 @@ mkdirSync(cache, { recursive: true });
 const build = mkdtempSync(path.join(cache, 'wheel-ground-'));
 const compile = spawnSync(process.execPath, [require.resolve('typescript/bin/tsc'),
   'lib/rally/visualGround.ts', '--outDir', build, '--target', 'es2020', '--module', 'commonjs',
-  '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--strict'], { cwd: root, encoding: 'utf8' });
+  '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--allowImportingTsExtensions', '--rewriteRelativeImportExtensions', '--strict'], { cwd: root, encoding: 'utf8' });
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);
 const THREE = require('three');
 const { VisualGround } = require(path.join(build, 'visualGround.js'));

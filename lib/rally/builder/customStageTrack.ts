@@ -1,14 +1,14 @@
 import * as THREE from 'three';
-import type { BiomeKind, GraphSurface } from '../hogsbackWorldBundle';
-import { queryBiomeAt } from '../hogsbackWorldBundle';
-import type { TrackSample } from '../trackSpline';
-import type { PaceNote, StageId } from '../types';
-import type { KatbergBlendedSurface, KatbergSectorSpec, BlindCrestSpec } from '../stages/katbergTimberRun';
-import type { ConditionedStageSpline, ConditionedSample } from './rallySplineConditioner';
-import type { CustomStageRecipe } from './customStageStore';
-import { STYLE_PRESETS } from './customStageStore';
-import { computeRallyRoute } from './rallyPathRouter';
-import { conditionRallySpline } from './rallySplineConditioner';
+import type { BiomeKind, GraphSurface } from '../hogsbackWorldBundle.ts';
+import { queryBiomeAt } from '../hogsbackWorldBundle.ts';
+import type { TrackSample } from '../trackSpline.ts';
+import type { PaceNote, StageId } from '../types.ts';
+import type { KatbergBlendedSurface, KatbergSectorSpec, BlindCrestSpec } from '../stages/katbergTimberRun.ts';
+import type { ConditionedStageSpline, ConditionedSample } from './rallySplineConditioner.ts';
+import type { CustomStageRecipe } from './customStageStore.ts';
+import { STYLE_PRESETS } from './customStageStore.ts';
+import { computeRallyRoute } from './rallyPathRouter.ts';
+import { conditionRallySpline } from './rallySplineConditioner.ts';
 
 export function sampleLandcoverAt(x: number, z: number): BiomeKind | 'open' {
   return queryBiomeAt(x, z);

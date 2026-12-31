@@ -1,5 +1,5 @@
-import { RallyTrack, STAGE_SECTORS, STAGE_TOTAL_METERS } from './trackSpline';
-import { StageZone } from './types';
+import { RallyTrack, STAGE_SECTORS, STAGE_TOTAL_METERS } from './trackSpline.ts';
+import { StageZone } from './types.ts';
 
 export interface ElevationProfilePoint {
   distanceM: number;

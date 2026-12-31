@@ -17,7 +17,7 @@ const libRoot = existsSync(path.join(build, 'trackSpline.js')) ? build : path.jo
 const compile = spawnSync(process.execPath, [require.resolve('typescript/bin/tsc'),
   'lib/rally/physics.ts', 'lib/rally/worldBuilder.ts', 'lib/rally/skidAndParticles.ts', '--outDir', build,
   '--target', 'es2020', '--module', 'commonjs', '--moduleResolution', 'node',
-  '--esModuleInterop', '--skipLibCheck', '--strict', '--resolveJsonModule'], { cwd: root, encoding: 'utf8' });
+  '--esModuleInterop', '--skipLibCheck', '--allowImportingTsExtensions', '--rewriteRelativeImportExtensions', '--strict', '--resolveJsonModule'], { cwd: root, encoding: 'utf8' });
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);
 const THREE = require('three');
 const { RallyTrack } = require(path.join(libRoot, 'trackSpline.js'));

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import type { CarPhysicsState } from './physics';
-import type { ControlInputs, StageZone, SurfaceType } from './types';
+import type { CarPhysicsState } from './physics.ts';
+import type { ControlInputs, StageZone, SurfaceType } from './types.ts';
 
 export const REWIND_MAX_SECONDS = 10;
 export const REWIND_SAMPLE_HZ = 30;

@@ -1,4 +1,4 @@
-import type { OsmPoint, OsmRallySurface } from '../geo/osmXmlParser';
+import type { OsmPoint, OsmRallySurface } from '../geo/osmXmlParser.ts';
 
 export interface SplineSample {
   s: number;

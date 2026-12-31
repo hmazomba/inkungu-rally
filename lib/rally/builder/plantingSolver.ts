@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import type { CustomStageTrack } from './customStageTrack';
-import { sampleLandcoverAt } from './customStageTrack';
-import type { StageClearanceMap } from './stageClearanceMap';
-import { nearestWaterwayInfo } from '../hogsbackWorldBundle';
+import type { CustomStageTrack } from './customStageTrack.ts';
+import { sampleLandcoverAt } from './customStageTrack.ts';
+import type { StageClearanceMap } from './stageClearanceMap.ts';
+import { nearestWaterwayInfo } from '../hogsbackWorldBundle.ts';
 
 /**
  * PlantingSolver — deterministic, terrain-verified vegetation & rock placement for

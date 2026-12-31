@@ -5,7 +5,7 @@ import {
   periodicNoise2D,
   periodicRidged2D,
   scalarFieldToDataTexture,
-} from './ProceduralNoise';
+} from './ProceduralNoise.ts';
 
 export type TrimBandName =
   | 'bark'

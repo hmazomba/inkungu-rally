@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { RallyTrack, STAGE_TOTAL_METERS } from './trackSpline';
-import { CAR_SPECS, ControlInputs, VehicleId } from './types';
-import type { CarPhysicsState, AnyRallyTrack } from './physics';
+import { RallyTrack, STAGE_TOTAL_METERS } from './trackSpline.ts';
+import { CAR_SPECS, ControlInputs, VehicleId } from './types.ts';
+import type { CarPhysicsState, AnyRallyTrack } from './physics.ts';
 
 export type ReplayCameraAngle = 'director' | 'trackside' | 'heli' | 'low' | 'hood';
 export type ResolvedReplayShot = 'trackside' | 'heli' | 'low' | 'hood';

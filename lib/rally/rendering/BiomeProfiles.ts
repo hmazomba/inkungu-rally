@@ -1,5 +1,5 @@
-import type { StageId } from '../types';
-import type { StageStylePreset } from '../builder/customStageStore';
+import type { StageId } from '../types.ts';
+import type { StageStylePreset } from '../builder/customStageStore.ts';
 
 export type BiomeId =
   | 'alice_hogsback'

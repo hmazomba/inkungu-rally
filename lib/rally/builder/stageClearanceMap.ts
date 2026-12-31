@@ -1,4 +1,4 @@
-import type { CustomStageTrack } from './customStageTrack';
+import type { CustomStageTrack } from './customStageTrack.ts';
 
 /**
  * Global Obstacle & Road Exclusion Spatial Hash for the custom-stage PlantingSolver.

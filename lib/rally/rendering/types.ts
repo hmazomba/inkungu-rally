@@ -29,17 +29,8 @@ export function tierToQualityMode(tier: GraphicsTier): GraphicsQualityMode {
   return tier === 'HIGH' ? 'HIGH_DETAIL' : 'STANDARD';
 }
 
-export function detectDefaultGraphicsQuality(isSoftwareGl: boolean, maxTextureSize = 4096): GraphicsQualityMode {
-  if (isSoftwareGl) return 'STANDARD';
-  if (typeof window !== 'undefined') {
-    const mobile = /Mobi|Android|iPhone|iPad/i.test(window.navigator?.userAgent ?? '');
-    if (mobile) return 'STANDARD';
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2');
-    if (!gl) return 'STANDARD';
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-  }
-  return maxTextureSize >= 4096 ? 'HIGH_DETAIL' : 'STANDARD';
+export function detectDefaultGraphicsQuality(_isSoftwareGl: boolean, _maxTextureSize = 4096): GraphicsQualityMode {
+  return 'STANDARD';
 }
 
 export function detectDefaultGraphicsTier(isSoftwareGl: boolean): GraphicsTier {
@@ -64,10 +55,10 @@ export function getGraphicsTierConfig(
       foliageDensityScale: isSoftwareGl ? 0.45 : 0.5,
       composerSamples: 0,
       puddleResolutionScale: 0.5,
-      lod0CutoffM: 35,
-      lod1CutoffM: 90,
-      impostorStartM: 90,
-      dprCap: 1.25,
+      lod0CutoffM: 100,
+      lod1CutoffM: 240,
+      impostorStartM: 240,
+      dprCap: 1.0,
       dustPoolSize: 90,
       drawCallBudget: 85,
     };
@@ -84,10 +75,10 @@ export function getGraphicsTierConfig(
     foliageDensityScale: 1.0,
     composerSamples: 4,
     puddleResolutionScale: 0.5,
-    lod0CutoffM: 70,
-    lod1CutoffM: 170,
-    impostorStartM: 170,
-    dprCap: 2.0,
+    lod0CutoffM: 180,
+    lod1CutoffM: 420,
+    impostorStartM: 420,
+    dprCap: 1.75,
     dustPoolSize: 180,
     drawCallBudget: 160,
   };

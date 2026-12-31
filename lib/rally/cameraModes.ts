@@ -1,4 +1,4 @@
-import type { CameraMode } from './types';
+import type { CameraMode } from './types.ts';
 
 export const CAMERA_MODE_ORDER = ['auto', 'elevated', 'chase', 'hood'] as const satisfies readonly CameraMode[];
 

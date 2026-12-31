@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CarSpec, VehicleId } from './types';
+import type { CarSpec, VehicleId } from './types.ts';
 
 /**
  * Two-axle bicycle-model tire forces for the rally physics solver.

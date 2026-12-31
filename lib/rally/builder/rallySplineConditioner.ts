@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import type { GraphSurface } from '../hogsbackWorldBundle';
-import { queryBiomeAt } from '../hogsbackWorldBundle';
-import type { PaceNote } from '../types';
-import type { RallyRouteResult, RoutedSpurStub } from './rallyPathRouter';
+import type { GraphSurface } from '../hogsbackWorldBundle.ts';
+import { queryBiomeAt } from '../hogsbackWorldBundle.ts';
+import type { PaceNote } from '../types.ts';
+import type { RallyRouteResult, RoutedSpurStub } from './rallyPathRouter.ts';
 
 export interface ConditionedSample {
   distanceM: number;

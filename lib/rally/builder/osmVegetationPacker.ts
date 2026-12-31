@@ -1,5 +1,5 @@
-import type { OsmLine, OsmPoint, OsmPolygon, Vec2 } from '../geo/osmXmlParser';
-import type { PlacedRoadSign, SplineSample } from './osmSignPlacer';
+import type { OsmLine, OsmPoint, OsmPolygon, Vec2 } from '../geo/osmXmlParser.ts';
+import type { PlacedRoadSign, SplineSample } from './osmSignPlacer.ts';
 
 export interface VegetationInstance {
   kind: 'conifer' | 'broadleaf' | 'shrub';

@@ -6,8 +6,8 @@ import {
   periodicNoise2D,
   periodicRidged2D,
   scalarFieldToDataTexture,
-} from './ProceduralNoise';
-import { BIOME_PROFILES, type BiomeProfile } from './BiomeProfiles';
+} from './ProceduralNoise.ts';
+import { BIOME_PROFILES, type BiomeProfile } from './BiomeProfiles.ts';
 
 export interface PBRTextureSet {
   map: THREE.Texture;

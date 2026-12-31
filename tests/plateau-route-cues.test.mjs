@@ -16,7 +16,7 @@ const build = mkdtempSync(path.join(cache, 'plateau-route-cues-'));
 const libRoot = existsSync(path.join(build, 'trackSpline.js')) ? build : path.join(build, 'lib', 'rally');
 const compile = spawnSync(process.execPath, [require.resolve('typescript/bin/tsc'),
   'lib/rally/worldBuilder.ts', '--outDir', build, '--target', 'es2020', '--module', 'commonjs',
-  '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--strict', '--resolveJsonModule'], { cwd: root, encoding: 'utf8' });
+  '--moduleResolution', 'node', '--esModuleInterop', '--skipLibCheck', '--allowImportingTsExtensions', '--rewriteRelativeImportExtensions', '--strict', '--resolveJsonModule'], { cwd: root, encoding: 'utf8' });
 assert.equal(compile.status, 0, compile.stdout + compile.stderr);
 
 const THREE = require('three');

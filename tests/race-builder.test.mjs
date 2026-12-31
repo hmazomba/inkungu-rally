@@ -20,6 +20,42 @@ import {
 } from '../lib/rally/builder/customStageStore.ts';
 import { CustomStageTrack } from '../lib/rally/builder/customStageTrack.ts';
 import { buildCustomStageWorld } from '../lib/rally/builder/stageAssetDresser.ts';
+import { ResourceTracker } from '../lib/rally/rendering/ResourceTracker.ts';
+import * as THREE from 'three';
+
+// Minimal DOM stand-in so PBR texture generation runs under node --test.
+if (typeof document === 'undefined') {
+  const makeCtx = () => new Proxy({
+    canvas: null,
+    fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left', textBaseline: 'alphabetic', globalAlpha: 1,
+    createLinearGradient: () => ({ addColorStop() {} }),
+    createRadialGradient: () => ({ addColorStop() {} }),
+    measureText: () => ({ width: 10 }),
+    createPattern: () => null,
+    getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+  }, { get: (target, key) => (key in target ? target[key] : () => {}), set: () => true });
+  globalThis.document = {
+    createElement: () => ({
+      width: 0, height: 0, style: {},
+      getContext: () => makeCtx(),
+      toDataURL: () => 'data:image/png;base64,',
+    }),
+  };
+}
+
+const stubDirtPbr = Object.assign(new THREE.MeshStandardMaterial(), {
+  map: new THREE.Texture(), normalMap: new THREE.Texture(), roughnessMap: new THREE.Texture(), aoMap: new THREE.Texture(), normalScale: new THREE.Vector2(0.4, 0.4),
+});
+const stubEnvironmentLibrary = new Proxy({
+  dirtMaterial: stubDirtPbr,
+  counts: { files: 0, missingFiles: [], downscaledTextures: 0, maxTextureDimension: 512, prototypes: {}, quality: 'STANDARD' },
+  getPrototype: () => ({ id: 'stub', parts: [{ geometry: new THREE.BufferGeometry(), material: new THREE.MeshStandardMaterial() }] }),
+}, { get: (target, key) => (key in target ? target[key] : undefined) });
+const stubTracker = new ResourceTracker();
+const stubTextures = Object.fromEntries([
+  'roadClay', 'roadRoughness', 'roadBump', 'corrugatedRust', 'chevronSign',
+  'softSprite', 'contactShadow', 'mistPuff', 'waterSurface', 'waterBump',
+].map((key) => [key, new THREE.CanvasTexture({ width: 4, height: 4 })]));
 
 function makeRecipeFromPins(start, end, overrides = {}) {
   const routed = computeRallyRoute(start, end, [], overrides.routeProfile ?? 'rally_classic');
@@ -224,7 +260,10 @@ test('CustomStageTrack and buildCustomStageWorld build full zero-building world 
   }
   assert.ok(Number.isFinite(track.getBankAngleAt(track.totalDistanceM * 0.5)));
 
-  const world = buildCustomStageWorld(track);
+  const world = buildCustomStageWorld(track, stubTextures, {
+    environmentLibrary: stubEnvironmentLibrary,
+    stageSceneTracker: stubTracker,
+  });
   try {
     assert.ok(
       world.summary.dressedAssetCounts.grassTufts >= 1800,
