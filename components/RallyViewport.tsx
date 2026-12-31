@@ -1832,9 +1832,10 @@ export default function RallyViewport({
         const targetView = getCameraViewTarget(desiredMode, mistFactor);
         cameraViewBlend = THREE.MathUtils.damp(cameraViewBlend, targetView, 2.2, dt);
 
-        const curSample = track.samples[Math.min(track.samples.length - 1, Math.max(0, carState.trackHintIdx))];
+        const curProj = track.projectXZ(_renderPos.x, _renderPos.z, carState.trackHintIdx);
+        const curRoadY = curProj.sample.position.y;
         const openSign = katbergTrack?.reversed ? 1 : -1;
-        _openSideVec.set(curSample.right.x * openSign, 0, curSample.right.z * openSign).normalize();
+        _openSideVec.set(curProj.sample.right.x * openSign, 0, curProj.sample.right.z * openSign).normalize();
 
         _targetPivot.set(_renderPos.x, _renderPos.y + 1.2, _renderPos.z);
         _fwdDir.set(-sinY, 0, -cosY);
@@ -1958,19 +1959,23 @@ export default function RallyViewport({
           _camBlendPos.z += shakeZ * shakeScale;
           _camBlendLook.lerpVectors(_camCurrentLook, _hoodLook, hoodEased);
 
+          if (hoodEased <= 0.5) {
+            const terrainYAtCam = track.getTerrainHeight(_camBlendPos.x, _camBlendPos.z, false).height;
+            _camBlendPos.y = Math.max(_camBlendPos.y, Math.max(terrainYAtCam, curRoadY) + 1.4);
+          }
+
           camera.position.copy(_camBlendPos);
           camera.lookAt(_camBlendLook);
         } else {
-          camera.position.set(
+          _camBlendPos.set(
             _camCurrentPos.x + shakeX,
             _camCurrentPos.y + shakeY,
             _camCurrentPos.z + shakeZ
           );
+          const terrainYAtCam = track.getTerrainHeight(_camBlendPos.x, _camBlendPos.z, false).height;
+          _camBlendPos.y = Math.max(_camBlendPos.y, Math.max(terrainYAtCam, curRoadY) + 1.4);
+          camera.position.copy(_camBlendPos);
           camera.lookAt(_camCurrentLook);
-        }
-        if (hoodEased <= 0.5) {
-          const terrainYAtCam = track.getTerrainHeight(camera.position.x, camera.position.z, false).height;
-          camera.position.y = Math.max(camera.position.y, Math.max(terrainYAtCam, curSample.position.y) + 1.4);
         }
         fx.update(dt, camera.position);
 

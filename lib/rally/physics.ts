@@ -859,32 +859,60 @@ export function stepCarPhysics120Hz(
     state.vel.z += state.terrainNormal.z * GRAVITY * 0.55 * offRoadBlend * clampedDt;
   }
 
-  // Ground contact with predictive crest launches. While grounded, the car
-  // follows the road. Ahead, sample the ground a short distance along the
-  // travel direction: if the ballistic arc clears that ground, the car launches
-  // with its current vertical momentum instead of being snapped back down.
+  // Ground contact & suspension-aware crest launching.
+  // While grounded, derive verticalVelocity from a slope-clamped, low-pass filtered
+  // rate (never a raw 120 Hz (groundY - oldY)/dt finite difference, which turns a
+  // 2-7 cm sample seam or shoulder bump into a +3..+13 m/s upward launch spike).
+  // Require real rally suspension droop clearance AND a genuine downward-curving
+  // crest before going airborne, so small bumps stay glued while steep jumps and
+  // cliff drop-offs still launch/fall authentically.
   const horizSpeed = Math.hypot(state.vel.x, state.vel.z);
-  const lookaheadDist = Math.max(0.5, horizSpeed * 0.08);
   const dirX = horizSpeed > 0.1 ? state.vel.x / horizSpeed : nFwdX;
   const dirZ = horizSpeed > 0.1 ? state.vel.z / horizSpeed : nFwdZ;
+  const lookaheadDist = THREE.MathUtils.clamp(horizSpeed * 0.16, 2.0, 5.5);
   const aheadGround = sampleDrivableGroundY(
-    track, state.pos.x + dirX * lookaheadDist, state.pos.z + dirZ * lookaheadDist,
+    track,
+    state.pos.x + dirX * lookaheadDist,
+    state.pos.z + dirZ * lookaheadDist,
     state.trackHintIdx
   ).height;
   const lookaheadTime = lookaheadDist / Math.max(0.1, horizSpeed);
-  const ballisticAheadY = state.pos.y + state.verticalVelocity * lookaheadTime -
-    0.5 * GRAVITY * lookaheadTime * lookaheadTime;
-  const launchThreshold = 0.03;
+  const suspensionDroopM = 0.22;
+  const groundDropNow = state.pos.y - groundY;
+  const aheadSlope = (aheadGround - groundY) / lookaheadDist;
+  const currentSlope = state.verticalVelocity / Math.max(1.0, horizSpeed);
+  const isConvexCrest = aheadSlope < currentSlope - 0.04;
+  const ballisticAheadY =
+    state.pos.y + state.verticalVelocity * lookaheadTime - 0.5 * GRAVITY * lookaheadTime * lookaheadTime;
 
   if (state.isGrounded) {
-    if (ballisticAheadY > aheadGround + launchThreshold && state.verticalVelocity > 0.2) {
+    if (groundDropNow > 0.30) {
+      // Genuine drop-off / cliff edge: detach cleanly without an upward spike.
       state.isGrounded = false;
+      state.verticalVelocity = Math.min(state.verticalVelocity, 0) - GRAVITY * clampedDt;
+      state.pos.y += state.verticalVelocity * clampedDt;
+    } else if (
+      horizSpeed > 14 &&
+      isConvexCrest &&
+      state.verticalVelocity > 1.8 &&
+      ballisticAheadY > aheadGround + suspensionDroopM
+    ) {
+      state.isGrounded = false;
+      state.verticalVelocity = Math.min(state.verticalVelocity, horizSpeed * 0.22);
       state.verticalVelocity -= GRAVITY * clampedDt;
       state.pos.y += state.verticalVelocity * clampedDt;
     } else {
       const oldY = state.pos.y;
+      const stepDy = groundY - oldY;
+      // Feed sharp small vertical seams/bumps into the visual chassis spring so the
+      // suspension visibly absorbs them instead of firing a ballistic jump.
+      if (Math.abs(stepDy) > 0.02 && Math.abs(stepDy) < 0.25) {
+        state.chassisBounceVel -= THREE.MathUtils.clamp(stepDy * 3.0, -0.22, 0.22);
+      }
       state.pos.y = groundY;
-      state.verticalVelocity = (state.pos.y - oldY) / clampedDt;
+      const maxSlopeVy = horizSpeed * 0.22 + 0.5;
+      const rawGroundVy = THREE.MathUtils.clamp(stepDy / clampedDt, -maxSlopeVy, maxSlopeVy);
+      state.verticalVelocity = THREE.MathUtils.damp(state.verticalVelocity, rawGroundVy, 12.0, clampedDt);
       state.isGrounded = true;
     }
   } else {

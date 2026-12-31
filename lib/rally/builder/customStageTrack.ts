@@ -438,11 +438,7 @@ export class CustomStageTrack {
    */
   private projectInternal(x: number, z: number, hintIdx = 0) {
     const n = this.resampled.length;
-    let bestIdx = THREE.MathUtils.clamp(
-      Math.round(hintIdx / Math.max(0.01, this.resampleStepM)),
-      0,
-      n - 1
-    );
+    let bestIdx = THREE.MathUtils.clamp(Math.round(hintIdx), 0, n - 1);
     let bestDistSq = Infinity;
 
     // Local window: ±28 dense (~1m) resampled points ≈ ±28m along the stage.
@@ -760,7 +756,12 @@ export class CustomStageTrack {
 
   getLocalWater(x: number, z: number, hintIdx = 0): { surfaceY: number; groundY: number; depth: number; coverage: number } {
     const p = this.projectXZ(x, z, hintIdx);
-    const sample = this.playSamples[Math.min(this.playSamples.length - 1, Math.max(0, p.index))];
+    const psIdx = THREE.MathUtils.clamp(
+      Math.round((p.sample.distance - this.playSamples[0].distanceM) / Math.max(0.01, this.sampleStep)),
+      0,
+      this.playSamples.length - 1
+    );
+    const sample = this.playSamples[psIdx];
     if (sample?.isBridge) {
       return { surfaceY: -999, groundY: p.sample.position.y - 1.6, depth: 0, coverage: 0 };
     }
