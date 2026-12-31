@@ -207,7 +207,7 @@ function buildRoadSet(
   }
 
   const map = finalizeColorDataTexture(albedo, size, THREE.ClampToEdgeWrapping, THREE.RepeatWrapping, anisotropy);
-  const normalMap = heightFieldToNormalDataTexture(heights, size, 1.35, THREE.RepeatWrapping, anisotropy);
+  const normalMap = heightFieldToNormalDataTexture(heights, size, 1.35, THREE.RepeatWrapping, anisotropy, false, true);
   normalMap.wrapS = THREE.ClampToEdgeWrapping;
   const roughnessMap = scalarFieldToDataTexture(rough, size, THREE.RepeatWrapping, anisotropy);
   roughnessMap.wrapS = THREE.ClampToEdgeWrapping;

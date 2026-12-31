@@ -9,6 +9,7 @@ import type { CustomStageRecipe } from './customStageStore.ts';
 import { STYLE_PRESETS } from './customStageStore.ts';
 import { computeRallyRoute } from './rallyPathRouter.ts';
 import { conditionRallySpline } from './rallySplineConditioner.ts';
+import { ROAD_TERRAIN_RECESS_M, ROAD_TERRAIN_RECESS_PAD_M } from '../rendering/RoadAndShoulderBuilder.ts';
 
 export function sampleLandcoverAt(x: number, z: number): BiomeKind | 'open' {
   return queryBiomeAt(x, z);
@@ -722,7 +723,7 @@ export class CustomStageTrack {
       const halfW = p.sample.width * 0.5;
       const roadBlend = THREE.MathUtils.smoothstep(roadDist, halfW + 0.15, halfW + 1.5);
       const offBlend = THREE.MathUtils.smoothstep(roadDist, halfW + 0.65, halfW + 34.0);
-      const offY = THREE.MathUtils.lerp(idw.idwY - 0.16, naturalY, offBlend);
+      const offY = THREE.MathUtils.lerp(idw.idwY - ROAD_TERRAIN_RECESS_M, naturalY, offBlend);
       this._terrainOut.height = THREE.MathUtils.lerp(p.sample.position.y, offY, roadBlend);
       this._terrainOut.roadDist = roadDist;
       return this._terrainOut;
@@ -730,17 +731,17 @@ export class CustomStageTrack {
 
     const halfW = idw.nearestHalfW;
     const roadDist = idw.nearestDist;
-    // Blend smoothly from idwRoadY - 0.16m across dist <= halfW + 0.65m into naturalY over 34m
-    const roadBaseY = idw.nearestIsBridge ? idw.idwY - 1.65 : idw.idwY - 0.16;
+    // Blend smoothly from idwRoadY - ROAD_TERRAIN_RECESS_M across dist <= halfW + pad into naturalY over 34m
+    const roadBaseY = idw.nearestIsBridge ? idw.idwY - 1.65 : idw.idwY - ROAD_TERRAIN_RECESS_M;
     const blend = idw.hasLocal
-      ? THREE.MathUtils.smoothstep(roadDist, halfW + 0.65, Math.min(54, halfW + 34.0))
+      ? THREE.MathUtils.smoothstep(roadDist, halfW + ROAD_TERRAIN_RECESS_PAD_M, Math.min(54, halfW + 34.0))
       : 1;
     let h = THREE.MathUtils.lerp(roadBaseY, naturalY, blend);
 
     // Extra safety recess directly under the road ribbon (prevents green slivers poking through shoulders)
     if (includeRoadTrench && idw.hasLocal && !idw.nearestIsBridge && roadDist <= halfW + 0.9) {
       const trench = 1 - THREE.MathUtils.smoothstep(roadDist, halfW + 0.45, halfW + 0.9);
-      h = THREE.MathUtils.lerp(h, idw.idwY - 0.18, trench);
+      h = THREE.MathUtils.lerp(h, idw.idwY - (ROAD_TERRAIN_RECESS_M + 0.02), trench);
     }
 
     this._terrainOut.height = h;

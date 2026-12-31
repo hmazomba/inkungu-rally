@@ -35,6 +35,13 @@ import { createBranchedSpruceCrownGeo } from '../rendering/FoliageScatter';
 import { bakeStaticTerrainLightMap } from '../rendering/LightBaker';
 import { createQuantizationStats, quantizeStaticGeometry, type QuantizationStats } from '../rendering/MeshQuantizer';
 import { acquireTrimSheetAtlas } from '../rendering/TrimSheetAtlas';
+import { VisualGround } from '../visualGround';
+import {
+  buildTaperedShoulderApron,
+  computeTaperedRoadVergeY,
+  createSurfaceGroundSampler,
+  type ShoulderApronRow,
+} from '../rendering/RoadAndShoulderBuilder';
 import type { GraphicsTierConfig } from '../rendering/types';
 
 export interface DressedAssetCounts {
@@ -665,6 +672,10 @@ export function buildCustomStageWorld(
 
   // Precompute smooth bisector right vectors and smoothed inner/outer edge offsets
   const rCount = ribbonSamples.length;
+  const apronRows: ShoulderApronRow[] = new Array(rCount);
+  const cVergeBlend = new THREE.Color()
+    .setHex(biome.terrain.vergeHumusHex, THREE.SRGBColorSpace)
+    .lerp(new THREE.Color().setHex(biome.terrain.forestFloorHex, THREE.SRGBColorSpace), 0.35);
   const bisUX = new Float64Array(rCount);
   const bisUZ = new Float64Array(rCount);
   const rawEffL = new Float64Array(rCount);
@@ -883,22 +894,39 @@ export function buildCustomStageWorld(
     const edgeLY = s.y + 0.04 + bankSin * THREE.MathUtils.clamp(-effL, -hw, hw);
     const crownY = s.y + 0.06;
     const edgeRY = s.y + 0.04 + bankSin * THREE.MathUtils.clamp(effR, -hw, hw);
-    const slTerrY = track.getTerrainHeight(slx, slz, true).height;
-    const srTerrY = track.getTerrainHeight(srx, srz, true).height;
-    const slY = THREE.MathUtils.clamp(slTerrY - 0.05, edgeLY - 0.34, edgeLY - 0.05);
-    const srY = THREE.MathUtils.clamp(srTerrY - 0.05, edgeRY - 0.34, edgeRY - 0.05);
+    const slTerrY = track.getTerrainHeight(slx, slz, false).height;
+    const srTerrY = track.getTerrainHeight(srx, srz, false).height;
+    const slY = s.isBridge
+      ? edgeLY - 0.14
+      : computeTaperedRoadVergeY(edgeLY, slTerrY, skirtOutL);
+    const srY = s.isBridge
+      ? edgeRY - 0.14
+      : computeTaperedRoadVergeY(edgeRY, srTerrY, skirtOutR);
+
+    apronRows[i] = {
+      leftX: lx,
+      leftY: edgeLY,
+      leftZ: lz,
+      rightX: rxp,
+      rightY: edgeRY,
+      rightZ: rzp,
+      rightDirX: ux,
+      rightDirZ: uz,
+      skip: Boolean(s.isBridge),
+    };
 
     const pts: [number, number, number, number, number][] = [
-      [slx, slY, slz, 0.0, 0.78],
-      [lx, edgeLY, lz, 0.1, 0.94],
+      [slx, slY, slz, 0.0, 0.94],
+      [lx, edgeLY, lz, 0.11, 0.96],
       [s.x, crownY, s.z, 0.5, 1.0],
-      [rxp, edgeRY, rzp, 0.9, 0.94],
-      [srx, srY, srz, 1.0, 0.78],
+      [rxp, edgeRY, rzp, 0.89, 0.96],
+      [srx, srY, srz, 1.0, 0.94],
     ];
 
     for (let c = 0; c < colsPerRow; c++) {
       const [px, py, pz, u, shade] = pts[c];
       ribbonPos.push(px, py, pz);
+      // Keep vertex color continuous across the verge so the per-pixel fBm shader blend has zero crease
       ribbonCol.push(colTmp.r * shade, colTmp.g * shade, colTmp.b * shade);
       ribbonUv.push(u, vBase);
     }
@@ -987,7 +1015,15 @@ export function buildCustomStageWorld(
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  applySurfaceDetail(roadMaterial, 0.52, 0.28);
+  applySurfaceDetail(roadMaterial, 0.52, 0.28, {
+    edgeFeather: {
+      soilHex: biome.terrain.vergeHumusHex,
+      grassHexA: biome.terrain.forestFloorHex,
+      grassHexB: biome.terrain.sunlitGrassHex,
+      detailMeanByte: biome.terrain.detailMeanByte,
+      edgeU: 0.11,
+    },
+  });
   const roadMesh = new THREE.Mesh(roadGeo, roadMaterial);
   roadMesh.name = 'custom-road-ribbon';
   roadMesh.castShadow = false;
@@ -1164,6 +1200,41 @@ export function buildCustomStageWorld(
     occluders.push(cMesh);
     disposables.push(cGeo);
   }
+
+  // Seamless UV-mapped grass shoulder apron bridging mitered road edges flush into terrain (skips bridge spans)
+  const cApronFloor = new THREE.Color(biome.terrain.forestFloorHex);
+  const cApronGrass = new THREE.Color(biome.terrain.sunlitGrassHex);
+  const cApronVerge = new THREE.Color(biome.terrain.vergeHumusHex);
+  const { mesh: shoulderApronMesh, geometry: shoulderApronGeo } = buildTaperedShoulderApron({
+    name: 'grass-shoulder-apron',
+    rows: apronRows,
+    terrainMaterial: terrainMat,
+    terrainHeightAt: (wx, wz) => track.getTerrainHeight(wx, wz, false).height,
+    uvMetersPerTile: biome.terrain.uvMetersPerTile,
+    lightBounds: { minX: tMinX, maxX: tMaxX, minZ: tMinZ, maxZ: tMaxZ },
+    latScaleAt: (idx, side) => {
+      const s = ribbonSamples[idx];
+      const kappa = effKappa[idx];
+      const isInnerTight = kappa > 0.07 && ((side === -1 && s.turnSign < 0) || (side === 1 && s.turnSign > 0));
+      return isInnerTight ? 0.5 : 1.0;
+    },
+    colorAt: (px, _py, pz, lateralFromEdge, out) => {
+      const macroNoise = fbm2D(px * 0.018, pz * 0.018, 2) * 0.5 + 0.5;
+      const dirtBlend = 1 - THREE.MathUtils.smoothstep(lateralFromEdge, 0.08, 0.96);
+      out.copy(cApronFloor).lerp(cApronGrass, macroNoise * 0.72);
+      if (dirtBlend > 0.001) out.lerp(cApronVerge, dirtBlend * 0.88);
+    },
+  });
+  root.add(shoulderApronMesh);
+  occluders.push(shoulderApronMesh);
+  disposables.push(shoulderApronGeo);
+
+  // Unified VisualGround sampler over rendered terrain chunks + shoulder apron + road mesh
+  const visualGround = new VisualGround([...terrainChunks, shoulderApronMesh, roadMesh]);
+  const groundAt = createSurfaceGroundSampler(
+    visualGround,
+    (wx, wz) => track.getTerrainHeight(wx, wz, false).height
+  );
 
   // Seamless low-frequency rolling horizon floor skirt anchored below corridor (NO detached rim, NO sky gaps!)
   const elevBand = track.getStageElevationBand();
@@ -1399,14 +1470,14 @@ export function buildCustomStageWorld(
   const startStrip = createRoadLineMesh(track, RALLY_START_LINE_DIST_M, track.getSampleAtDistance(RALLY_START_LINE_DIST_M).width * 0.5, 'START', 0.06);
   root.add(startStrip.mesh);
   disposables.push(...startStrip.disposables);
-  addStartFinishFlankProps(track, RALLY_START_LINE_DIST_M, track.getSampleAtDistance(RALLY_START_LINE_DIST_M).width * 0.5, root, disposables, false);
+  addStartFinishFlankProps(track, RALLY_START_LINE_DIST_M, track.getSampleAtDistance(RALLY_START_LINE_DIST_M).width * 0.5, root, disposables, false, groundAt);
 
   const finishDist = Math.max(40, track.totalDistanceM - 12);
   buildGantry(finishDist, 'FINISH', 'FLYING FINISH', false);
   const finishStrip = createRoadLineMesh(track, finishDist, track.getSampleAtDistance(finishDist).width * 0.5, 'FINISH', 0.06);
   root.add(finishStrip.mesh);
   disposables.push(...finishStrip.disposables);
-  addStartFinishFlankProps(track, finishDist, track.getSampleAtDistance(finishDist).width * 0.5, root, disposables, true);
+  addStartFinishFlankProps(track, finishDist, track.getSampleAtDistance(finishDist).width * 0.5, root, disposables, true, groundAt);
 
   // Orange windsock attached directly onto its pole top (collar + cone mouth welded at y=4.15)
   const s0 = track.getSampleAtDistance(RALLY_START_LINE_DIST_M);
@@ -1540,8 +1611,8 @@ export function buildCustomStageWorld(
     for (const sgn of [-1, 1] as const) {
       const px = gx + fx * halfSpan * sgn;
       const pz = gz + fz * halfSpan * sgn;
-      const pyGround = track.getTerrainHeight(px, pz, false).height;
-      // Anchor each post deep into the terrain up to beamCenterY + 0.14
+      const pyGround = groundAt(px, pz);
+      // Anchor each post deep into the rendered terrain up to beamCenterY + 0.14
       const postTop = Math.max(pyGround + 0.3, beamCenterY + 0.14);
       const postBot = Math.min(pyGround - 0.55, beamCenterY - 0.9);
       const h = Math.max(0.9, postTop - postBot);
@@ -1560,6 +1631,7 @@ export function buildCustomStageWorld(
     crestDistancesM: track.blindCrestDistancesM.map((c) => c.distanceM),
     culledZonesM: [[0, 38]],
     roadSurfaceOffsetAt: () => 0.06,
+    groundHeightAt: groundAt,
   });
   counts.chevrons += signRes.signCount;
 
@@ -1582,7 +1654,7 @@ export function buildCustomStageWorld(
     mountHeightM: 1.65,
     startClearanceM: RALLY_START_LINE_DIST_M + 20,
     chevronMaxRadiusM: 140,
-    terrainYAt: (x, z) => track.getTerrainHeight(x, z, false).height,
+    terrainYAt: groundAt,
   });
 
   // Cache static sign plate CanvasTextures in SRGBColorSpace by (kind, label)
@@ -1697,7 +1769,7 @@ export function buildCustomStageWorld(
     const sx = sp.position.x + sp.right.x * (sp.width * 0.5 + 1.5);
     const sz = sp.position.z + sp.right.z * (sp.width * 0.5 + 1.5);
     if (!isClearOfAllRoads(sx, sz, 1.0)) continue;
-    const sy = track.getTerrainHeight(sx, sz, false).height - 0.1;
+    const sy = groundAt(sx, sz) - 0.14;
     const tex = createWarningSignTexture(tr.to === 'wet_mud' ? 'water' : 'crest', tr.label);
     const mat = new THREE.MeshStandardMaterial({
       ...(tex ? { map: tex } : {}),
@@ -1732,7 +1804,7 @@ export function buildCustomStageWorld(
         const cxP = s.x + s.rx * innerSide * (s.halfWidth + 0.55);
         const czP = s.z + s.rz * innerSide * (s.halfWidth + 0.55);
         if (isClearOfAllRoads(cxP, czP, 0.35)) {
-          const cyP = track.getTerrainHeight(cxP, czP, false).height;
+          const cyP = groundAt(cxP, czP);
           placePropMatrix(coneMatrices, cxP, cyP + 0.3, czP, 0);
           counts.cones++;
         }
@@ -1742,7 +1814,7 @@ export function buildCustomStageWorld(
         const gz = s.z + s.rz * outerSide * (s.halfWidth + 1.45);
         const yaw = Math.atan2(s.tx, s.tz);
         if (isSegmentClearOfAllRoads(gx, gz, s.tx, s.tz, 2.0, 0.85)) {
-          const gy = track.getTerrainHeight(gx, gz, false).height;
+          const gy = groundAt(gx, gz);
           const beamY = gy + 0.62;
           placePropMatrix(railMatrices, gx, beamY, gz, yaw);
           pushRailPosts(gx, gz, yaw, beamY);
@@ -1757,7 +1829,7 @@ export function buildCustomStageWorld(
       const gz = s.z + s.rz * outerSide * (s.halfWidth + 1.45);
       const yaw = Math.atan2(s.tx, s.tz);
       if (isSegmentClearOfAllRoads(gx, gz, s.tx, s.tz, 2.0, 0.85)) {
-        const gy = track.getTerrainHeight(gx, gz, false).height;
+        const gy = groundAt(gx, gz);
         const beamY = gy + 0.62;
         placePropMatrix(railMatrices, gx, beamY, gz, yaw);
         pushRailPosts(gx, gz, yaw, beamY);
@@ -2094,7 +2166,7 @@ export function buildCustomStageWorld(
   const planting = runPlantingSolver({
     track,
     clearance: clearanceMap,
-    corridorMesh: terrainChunks,
+    corridorMesh: [...terrainChunks, shoulderApronMesh],
     barrierPoints: placedBarrierPoints,
     startDistM: RALLY_START_LINE_DIST_M,
     playStartIdx: cond.playStartIdx,

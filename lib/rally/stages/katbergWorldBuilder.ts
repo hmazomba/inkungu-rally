@@ -32,6 +32,14 @@ import { BIOME_PROFILES } from '../rendering/BiomeProfiles';
 import { bakeStaticTerrainLightMap } from '../rendering/LightBaker';
 import { createQuantizationStats, quantizeStaticGeometry } from '../rendering/MeshQuantizer';
 import { acquireTrimSheetAtlas, remapGeometryToTrimBand } from '../rendering/TrimSheetAtlas';
+import {
+  buildTaperedShoulderApron,
+  computeRoadCorridorRecessY,
+  computeTaperedRoadVergeY,
+  createSurfaceGroundSampler,
+  ROAD_VERGE_TAPER_WIDTH_M,
+  type ShoulderApronRow,
+} from '../rendering/RoadAndShoulderBuilder';
 import type { GraphicsTierConfig } from '../rendering/types';
 
 export interface BuildKatbergWorldOptions {
@@ -461,21 +469,24 @@ export function buildKatbergWorld(track: KatbergTrack, options: BuildKatbergWorl
   root.add(atmosphereRig.sunbeamGroup);
   disposables.push(atmosphereRig);
 
-  // 2. Skirted Continuous Road Ribbon (-25m behind start line to +65m run-out, -0.75m side skirts)
+  // 2. Seamless Tapered Road Ribbon (-25m behind start line to +65m run-out, zero vertical slab edge or UV smear)
   const extSamples = track.getExtendedSamples(4);
   const segCount = extSamples.length;
-  // Cross-section: [leftSkirtBottom, leftEdge, leftMid, center, rightMid, rightEdge, rightSkirtBottom]
+  // Cross-section: [leftVerge, leftEdge, leftMid, center, rightMid, rightEdge, rightVerge]
   const cols = 7;
   const rPositions = new Float32Array(segCount * cols * 3);
   const rUvs = new Float32Array(segCount * cols * 2);
   const rColors = new Float32Array(segCount * cols * 3);
   const rWetness = new Float32Array(segCount * cols);
   const rIndices: number[] = [];
+  const apronRows: ShoulderApronRow[] = new Array(segCount);
 
   // Neutral-bright vertex colors so PBR gravel albedo never double-darkens or shows hard cross-road bands
   const cDryRoad = new THREE.Color().setHex(0xffffff, THREE.SRGBColorSpace);
   const cRockyTint = new THREE.Color().setHex(0xeee8df, THREE.SRGBColorSpace);
-  const cSkirt = new THREE.Color().setHex(0x6f6250, THREE.SRGBColorSpace);
+  const cVergeEdge = new THREE.Color()
+    .setHex(biome.terrain.vergeHumusHex, THREE.SRGBColorSpace)
+    .lerp(new THREE.Color().setHex(biome.terrain.forestFloorHex, THREE.SRGBColorSpace), 0.35);
   const cTmp = new THREE.Color();
 
   for (let i = 0; i < segCount; i++) {
@@ -491,32 +502,65 @@ export function buildKatbergWorld(track: KatbergTrack, options: BuildKatbergWorl
     cTmp.copy(cDryRoad).lerp(cRockyTint, isRocky * 0.45);
     const wetVal = THREE.MathUtils.clamp(s.wetWeight, 0, 1);
 
-    const offsets: readonly [number, number, number, boolean][] = [
-      [-hw - 0.1, -0.24, 0.0, true],
-      [-hw, 0.0, 0.0, false],
-      [-hw * 0.45, 0.04, 0.28, false],
-      [0, 0.06, 0.5, false],
-      [hw * 0.45, 0.04, 0.72, false],
-      [hw, 0.0, 1.0, false],
-      [hw + 0.1, -0.24, 1.0, true],
+    const leftEdgeX = s.position.x - s.right.x * hw;
+    const leftEdgeZ = s.position.z - s.right.z * hw;
+    const rightEdgeX = s.position.x + s.right.x * hw;
+    const rightEdgeZ = s.position.z + s.right.z * hw;
+    const leftEdgeY = s.position.y - hw * bankSin;
+    const rightEdgeY = s.position.y + hw * bankSin;
+
+    const vergeW = ROAD_VERGE_TAPER_WIDTH_M;
+    const leftVergeX = s.position.x - s.right.x * (hw + vergeW);
+    const leftVergeZ = s.position.z - s.right.z * (hw + vergeW);
+    const rightVergeX = s.position.x + s.right.x * (hw + vergeW);
+    const rightVergeZ = s.position.z + s.right.z * (hw + vergeW);
+    const leftVergeY = computeTaperedRoadVergeY(
+      leftEdgeY,
+      track.getTerrainHeight(leftVergeX, leftVergeZ, false).height,
+      vergeW
+    );
+    const rightVergeY = computeTaperedRoadVergeY(
+      rightEdgeY,
+      track.getTerrainHeight(rightVergeX, rightVergeZ, false).height,
+      vergeW
+    );
+
+    apronRows[i] = {
+      leftX: leftEdgeX,
+      leftY: leftEdgeY,
+      leftZ: leftEdgeZ,
+      rightX: rightEdgeX,
+      rightY: rightEdgeY,
+      rightZ: rightEdgeZ,
+      rightDirX: s.right.x,
+      rightDirZ: s.right.z,
+    };
+
+    const rowVerts: readonly [number, number, number, number, boolean][] = [
+      [leftVergeX, leftVergeY, leftVergeZ, 0.0, true],
+      [leftEdgeX, leftEdgeY, leftEdgeZ, 0.11, false],
+      [s.position.x - s.right.x * (hw * 0.45), s.position.y + 0.04 - hw * 0.45 * bankSin, s.position.z - s.right.z * (hw * 0.45), 0.31, false],
+      [s.position.x, s.position.y + 0.06, s.position.z, 0.5, false],
+      [s.position.x + s.right.x * (hw * 0.45), s.position.y + 0.04 + hw * 0.45 * bankSin, s.position.z + s.right.z * (hw * 0.45), 0.69, false],
+      [rightEdgeX, rightEdgeY, rightEdgeZ, 0.89, false],
+      [rightVergeX, rightVergeY, rightVergeZ, 1.0, true],
     ];
 
     for (let c = 0; c < cols; c++) {
-      const [lat, yOff, u, isSkirt] = offsets[c];
+      const [vx, vy, vz, u, isVerge] = rowVerts[c];
       const vIdx = i * cols + c;
-      const bankY = isSkirt ? 0 : lat * bankSin;
-      rPositions[vIdx * 3] = s.position.x + s.right.x * lat;
-      rPositions[vIdx * 3 + 1] = s.position.y + yOff + bankY;
-      rPositions[vIdx * 3 + 2] = s.position.z + s.right.z * lat;
+      rPositions[vIdx * 3] = vx;
+      rPositions[vIdx * 3 + 1] = vy;
+      rPositions[vIdx * 3 + 2] = vz;
 
       rUvs[vIdx * 2] = u;
       rUvs[vIdx * 2 + 1] = vCoord;
-      rWetness[vIdx] = isSkirt ? 0 : wetVal;
+      rWetness[vIdx] = isVerge ? wetVal * 0.2 : wetVal;
 
-      const vc = isSkirt ? cSkirt : cTmp;
-      rColors[vIdx * 3] = vc.r;
-      rColors[vIdx * 3 + 1] = vc.g;
-      rColors[vIdx * 3 + 2] = vc.b;
+      // Keep road vertex color continuous across the verge so the per-pixel fBm shader blend has zero crease
+      rColors[vIdx * 3] = cTmp.r;
+      rColors[vIdx * 3 + 1] = cTmp.g;
+      rColors[vIdx * 3 + 2] = cTmp.b;
     }
 
     if (i < segCount - 1) {
@@ -555,7 +599,13 @@ export function buildKatbergWorld(track: KatbergTrack, options: BuildKatbergWorl
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  applyKatbergRoadAntiTile(roadMat, biome.road.wetSoilHex);
+  applyKatbergRoadAntiTile(roadMat, biome.road.wetSoilHex, {
+    soilHex: biome.terrain.vergeHumusHex,
+    grassHexA: biome.terrain.forestFloorHex,
+    grassHexB: biome.terrain.sunlitGrassHex,
+    detailMeanByte: biome.terrain.detailMeanByte,
+    edgeU: 0.11,
+  });
 
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.name = 'katberg-road-ribbon';
@@ -757,9 +807,8 @@ diffuseColor.a *= vPuddleFade;`
       const info = track.getTerrainHeight(wx, wz, true);
       hit = { h: info.height, d: info.roadDist };
       const road = roadHeightAt(wx, wz);
-      if (road && road.distance <= road.halfWidth + 14) {
-        const blend = THREE.MathUtils.smoothstep(road.distance, road.halfWidth + .6, road.halfWidth + 14);
-        hit.h = Math.min(hit.h, THREE.MathUtils.lerp(road.height - .65, hit.h, blend));
+      if (road) {
+        hit.h = computeRoadCorridorRecessY(hit.h, road.height, road.distance, road.halfWidth);
       }
       chunkCache.set(key, hit);
     }
@@ -838,6 +887,32 @@ diffuseColor.a *= vPuddleFade;`
     terrainChunks.push(cMesh);
     disposables.push(cGeo);
   }
+
+  // Seamless UV-mapped grass shoulder apron bridging road edge flush across the terrain recess transition
+  const { mesh: shoulderApronMesh, geometry: shoulderApronGeo } = buildTaperedShoulderApron({
+    name: 'grass-shoulder-apron',
+    rows: apronRows,
+    terrainMaterial: terrainMat,
+    terrainHeightAt: (wx, wz) => track.getTerrainHeight(wx, wz, false).height,
+    uvMetersPerTile: biome.terrain.uvMetersPerTile,
+    lightBounds,
+    colorAt: (px, _py, pz, lateralFromEdge, out) => {
+      const macro = THREE.MathUtils.clamp(fbm2D(px * 0.018, pz * 0.018, 2), 0, 1);
+      const dirtBlend = 1 - THREE.MathUtils.smoothstep(lateralFromEdge, 0.08, 0.98);
+      out.copy(cPineFloor).lerp(cLushSlope, macro * 0.85);
+      if (dirtBlend > 0.001) out.lerp(cVergeDirt, dirtBlend * 0.9);
+    },
+  });
+  root.add(shoulderApronMesh);
+  occluders.push(shoulderApronMesh);
+  disposables.push(shoulderApronGeo);
+
+  // Build VisualGround triangle sampler FIRST so every tree, sign, flag, guardrail, and yard prop seats flush
+  const visualGround = new VisualGround([...terrainChunks, shoulderApronMesh, roadMesh]);
+  const groundAt = createSurfaceGroundSampler(
+    visualGround,
+    (wx, wz) => track.getTerrainHeight(wx, wz, false).height
+  );
 
   // 3-band concentric ridged-fBm mountain horizon ring (replaces flat CircleGeometry)
   const midX = (track.minimapBoundsXZ.minX + track.minimapBoundsXZ.maxX) * 0.5;
@@ -943,7 +1018,7 @@ diffuseColor.a *= vPuddleFade;`
   (startLineStrip.mesh.material as THREE.MeshBasicMaterial).needsUpdate = true;
   root.add(startLineStrip.mesh);
   disposables.push(...startLineStrip.disposables);
-  addStartFinishFlankProps(track, RALLY_START_LINE_DIST_M, startSample.width * 0.5, root, disposables, false);
+  addStartFinishFlankProps(track, RALLY_START_LINE_DIST_M, startSample.width * 0.5, root, disposables, false, groundAt);
 
   // Register archway posts as solid colliders well outside road half-width (5.4m > 3.6m)
   solidColliders.push(
@@ -995,7 +1070,7 @@ diffuseColor.a *= vPuddleFade;`
   for (const [dOff, lat, yawOff] of logPlacements) {
     const px = startSample.position.x + startSample.tangent.x * dOff + startSample.right.x * lat;
     const pz = startSample.position.z + startSample.tangent.z * dOff + startSample.right.z * lat;
-    const py = track.getTerrainHeight(px, pz, false).height - 0.14;
+    const py = groundAt(px, pz) - 0.14;
     const yaw = Math.atan2(startSample.tangent.x, startSample.tangent.z) + yawOff;
     bEuler.set(0, yaw, 0);
     bQuat.setFromEuler(bEuler);
@@ -1019,7 +1094,7 @@ diffuseColor.a *= vPuddleFade;`
     const px = startSample.position.x + startSample.tangent.x * dOff + startSample.right.x * lat;
     const pz = startSample.position.z + startSample.tangent.z * dOff + startSample.right.z * lat;
     const instId = batchedYard.addInstance(drumGeomId);
-    bPos.set(px, track.getTerrainHeight(px, pz, false).height - 0.05, pz);
+    bPos.set(px, groundAt(px, pz) - 0.06, pz);
     bMat4.compose(bPos, bQuat, bScale);
     batchedYard.setMatrixAt(instId, bMat4);
     batchedInstances++;
@@ -1031,7 +1106,7 @@ diffuseColor.a *= vPuddleFade;`
   for (const [dOff, lat] of tyreOffsets) {
     const px = startSample.position.x + startSample.tangent.x * dOff + startSample.right.x * lat;
     const pz = startSample.position.z + startSample.tangent.z * dOff + startSample.right.z * lat;
-    const py = track.getTerrainHeight(px, pz, false).height - 0.05;
+    const py = groundAt(px, pz) - 0.06;
     for (let k = 0; k < 3; k++) {
       const instId = batchedYard.addInstance(tyreGeomId);
       bPos.set(px, py + 0.14 + k * 0.27, pz);
@@ -1067,13 +1142,14 @@ diffuseColor.a *= vPuddleFade;`
   (finishLineStrip.mesh.material as THREE.MeshBasicMaterial).needsUpdate = true;
   root.add(finishLineStrip.mesh);
   disposables.push(...finishLineStrip.disposables);
-  addStartFinishFlankProps(track, KATBERG_TOTAL_METERS - 12, endSample.width * 0.5, root, disposables, true);
+  addStartFinishFlankProps(track, KATBERG_TOTAL_METERS - 12, endSample.width * 0.5, root, disposables, true, groundAt);
 
-  // 5. fBm-Clustered GPU InstancedMesh Forest & Undergrowth (branched needle-card pines, ferns, grass, boulders, pebbles)
+  // 5. fBm-Clustered GPU InstancedMesh Forest & Undergrowth (grounded directly on VisualGround triangles)
   const foliage = buildKatbergFoliageScatter(track, pbr, shaderTime, {
     seed: KATBERG_SEED + (track.reversed ? 999 : 0),
     densityScale,
     biome,
+    groundHeightAt: groundAt,
   });
   root.add(foliage.group);
   occluders.push(...foliage.occluders);
@@ -1112,6 +1188,9 @@ diffuseColor.a *= vPuddleFade;`
     const gx = s.position.x + s.right.x * outerSide * (hw + 0.42);
     const gz = s.position.z + s.right.z * outerSide * (hw + 0.42);
 
+    const railGroundY = groundAt(gx, gz);
+    const railBaseY = Math.min(railGroundY, s.position.y) - 0.18;
+    const railPostH = Math.max(0.88, s.position.y + 0.82 - railBaseY);
     const seg = new THREE.Group();
     seg.position.set(gx, s.position.y, gz);
     seg.lookAt(gx + s.tangent.x, s.position.y + s.tangent.y, gz + s.tangent.z);
@@ -1119,7 +1198,8 @@ diffuseColor.a *= vPuddleFade;`
     rail.position.y = 0.62;
     rail.castShadow = true;
     const post = new THREE.Mesh(railPostGeo, darkWoodMat);
-    post.scale.y = 0.88;
+    post.position.y = railBaseY - s.position.y;
+    post.scale.y = railPostH;
     seg.add(rail, post);
     root.add(seg);
 
@@ -1136,17 +1216,17 @@ diffuseColor.a *= vPuddleFade;`
       if (isNearGantry(d)) {
         culledSignCount++;
       } else {
+        const sx = s.position.x + s.right.x * outerSide * (hw + 1.05);
+        const sz = s.position.z + s.right.z * outerSide * (hw + 1.05);
+        const signBaseY = Math.min(groundAt(sx, sz), s.position.y) - 0.18;
+        const signPostH = Math.max(1.45, s.position.y + 1.38 - signBaseY);
         const signGroup = new THREE.Group();
-        signGroup.position.set(
-          s.position.x + s.right.x * outerSide * (hw + 1.05),
-          s.position.y,
-          s.position.z + s.right.z * outerSide * (hw + 1.05)
-        );
+        signGroup.position.set(sx, signBaseY, sz);
         signGroup.rotation.y = Math.atan2(-s.tangent.x, -s.tangent.z);
         const sPost = new THREE.Mesh(railPostGeo, darkWoodMat);
-        sPost.scale.y = 1.45;
+        sPost.scale.y = signPostH;
         const board = new THREE.Mesh(chevronGeo, chevronMat);
-        board.position.y = 1.38;
+        board.position.y = signPostH;
         board.scale.x = turn >= 0 ? 1 : -1;
         signGroup.add(sPost, board);
         root.add(signGroup);
@@ -1157,12 +1237,10 @@ diffuseColor.a *= vPuddleFade;`
     // Red-white apex cones on opposite inner apex
     if (d % 44 === 0 && !isNearGantry(d)) {
       const innerSide = -outerSide;
+      const cx = s.position.x + s.right.x * innerSide * (hw - 0.12);
+      const cz = s.position.z + s.right.z * innerSide * (hw - 0.12);
       const cone = new THREE.Mesh(coneGeo, coneMat);
-      cone.position.set(
-        s.position.x + s.right.x * innerSide * (hw - 0.12),
-        s.position.y + 0.04,
-        s.position.z + s.right.z * innerSide * (hw - 0.12)
-      );
+      cone.position.set(cx, groundAt(cx, cz), cz);
       root.add(cone);
       barriers.register(d, cone.position, s.right.clone().multiplyScalar(innerSide), cone, 0.25);
     }
@@ -1171,7 +1249,8 @@ diffuseColor.a *= vPuddleFade;`
   // Seal severed loop/spur mouths from StageAreaBundle
   for (const anchor of track.bundle.junctionAnchors) {
     const cg = new THREE.Group();
-    cg.position.copy(anchor.position);
+    const anchorGroundY = groundAt(anchor.position.x, anchor.position.z);
+    cg.position.set(anchor.position.x, Math.min(anchorGroundY, anchor.position.y) - 0.1, anchor.position.z);
     cg.lookAt(anchor.position.x + anchor.outward.x, anchor.position.y, anchor.position.z + anchor.outward.z);
     const board = new THREE.Mesh(closureGeo, closureMat);
     board.position.y = 0.72;
@@ -1193,6 +1272,7 @@ diffuseColor.a *= vPuddleFade;`
     finishDistanceM: KATBERG_TOTAL_METERS - 12,
     crestDistancesM: track.blindCrestDistancesM.map((c) => c.distanceM),
     culledZonesM: [[0, 42], [KATBERG_TOTAL_METERS - 36, KATBERG_TOTAL_METERS + 20]],
+    groundHeightAt: groundAt,
   });
 
   // 7. Mist Banks (strict 7.0m camera proximity fade: opacity == 0 within 7.0m of cameraPosition)
@@ -1322,9 +1402,6 @@ void main() {
       atmosphereRig.skyMat.uniforms.uTime.value = time;
     }
   };
-
-  // VisualGround triangle lookup over all rendered terrain chunks and road mesh (matching R345 worldBuilder)
-  const visualGround = new VisualGround([...terrainChunks, roadMesh]);
 
   const obstacleGrid = new StaticObstacleGrid(solidColliders);
   const stageSummary: Omit<StageVerificationSummary, 'drawCalls'> & {

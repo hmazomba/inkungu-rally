@@ -26,6 +26,8 @@ export interface RallySignageOptions {
   crestDistancesM?: readonly number[];
   culledZonesM?: readonly (readonly [number, number])[];
   roadSurfaceOffsetAt?: (distanceM: number) => number;
+  /** Optional rendered-mesh height sampler (VisualGround) so posts/signs never float above recessed shoulders. */
+  groundHeightAt?: (x: number, z: number) => number;
 }
 
 export const RALLY_START_LINE_DIST_M = 15.2;
@@ -414,7 +416,8 @@ export function addStartFinishFlankProps(
   halfWidth: number,
   root: THREE.Group,
   disposables: { dispose: () => void }[],
-  isFinish: boolean
+  isFinish: boolean,
+  groundHeightAt?: (x: number, z: number) => number
 ): void {
   const s = track.getSampleAtDistance(distanceM);
   const poleGeo = new THREE.CylinderGeometry(0.04, 0.055, 3.3, 6);
@@ -444,9 +447,9 @@ export function addStartFinishFlankProps(
     const lat = side * (halfWidth + 2.25);
     const fx = sample.position.x + sample.right.x * lat;
     const fz = sample.position.z + sample.right.z * lat;
-    const fy = track.getTerrainHeight(fx, fz, false).height;
+    const fy = groundHeightAt ? groundHeightAt(fx, fz) : track.getTerrainHeight(fx, fz, false).height;
     const flag = createRallyFlag(color, poleMat, poleGeo, bannerGeo);
-    flag.group.position.set(fx, fy - 0.1, fz);
+    flag.group.position.set(fx, fy - 0.14, fz);
     flag.group.rotation.y = Math.atan2(s.right.x, s.right.z);
     root.add(flag.group);
     disposables.push(flag.mat);
@@ -552,8 +555,8 @@ export function populateRallySignage(
     const hw = opts.roadHalfWidthAt(dist, s.width);
     const x = s.position.x + s.right.x * side * (hw + extraLat);
     const z = s.position.z + s.right.z * side * (hw + extraLat);
-    const terrainY = track.getTerrainHeight(x, z, false).height;
-    const baseY = Math.min(terrainY, s.position.y) - 0.12;
+    const terrainY = opts.groundHeightAt ? opts.groundHeightAt(x, z) : track.getTerrainHeight(x, z, false).height;
+    const baseY = Math.min(terrainY, s.position.y) - 0.18;
     const postH = Math.max(1.2, s.position.y + boardHeight - baseY);
 
     const g = new THREE.Group();
@@ -627,7 +630,7 @@ export function populateRallySignage(
       const hw = opts.roadHalfWidthAt(d, s.width);
       const x = s.position.x + s.right.x * side * (hw + 0.85);
       const z = s.position.z + s.right.z * side * (hw + 0.85);
-      const py = track.getTerrainHeight(x, z, false).height - 0.08;
+      const py = (opts.groundHeightAt ? opts.groundHeightAt(x, z) : track.getTerrainHeight(x, z, false).height) - 0.12;
       const dg = new THREE.Group();
       dg.position.set(x, py, z);
       dg.rotation.y = Math.atan2(-s.tangent.x, -s.tangent.z);

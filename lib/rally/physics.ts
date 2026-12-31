@@ -544,17 +544,31 @@ export function stepCarPhysics120Hz(
     // ---------------------------------------------------------------
     const steerLeft = -THREE.MathUtils.clamp(inputs.steer, -1, 1);
     const visualMaxSteer = THREE.MathUtils.lerp(0.56, 0.28, THREE.MathUtils.clamp(state.speedMs / 42, 0, 1));
-    state.steerAngle = THREE.MathUtils.damp(state.steerAngle, steerLeft * visualMaxSteer, 14.0, clampedDt);
+    const targetSteerAngle = steerLeft * visualMaxSteer;
+    const isReversingDir = targetSteerAngle * state.steerAngle < -1e-4;
+    const isReleasing = Math.abs(targetSteerAngle) < Math.abs(state.steerAngle) - 1e-4;
+    // Asymmetric steering filter: smooth tap-in attack, faster release to straight, crispest counter-steer
+    const steerRate = isReversingDir ? 14.0 : isReleasing ? 11.5 : 5.4;
+    state.steerAngle = THREE.MathUtils.damp(state.steerAngle, targetSteerAngle, steerRate, clampedDt);
+    const filteredSteer = THREE.MathUtils.clamp(
+      state.steerAngle / Math.max(0.05, visualMaxSteer),
+      -1,
+      1
+    );
+    // Gentle non-linear onset keeps small keyboard taps calm while preserving full authority in sustained turns
+    const shapedSteer = Math.sign(filteredSteer) * Math.pow(Math.abs(filteredSteer), 1.25);
     state.steerTapRamp = 0;
     state.tcActive01 = 0;
 
-    // Frame-rate independent heading rotation (dt * 60 matches original 60 Hz tuning)
-    const maxArcadeSteer = THREE.MathUtils.lerp(0.04, 0.012, THREE.MathUtils.clamp(state.speedMs / 40, 0, 1));
+    // Frame-rate independent, speed-calm heading rate (rad/s) — lighter than Drift/Pro without darting at highway speeds
+    const speedT = THREE.MathUtils.clamp(state.speedMs / 40, 0, 1);
+    const baseYawRateRad = THREE.MathUtils.lerp(1.38, 0.78, Math.pow(speedT, 0.72));
     const handbrakeFactor = inputs.handbrake ? 2.2 : 1.0;
+    const fwdSign = vFwd >= -0.05 ? 1 : -1;
     const speedSteerScale =
-      state.speedMs > 0.25 ? THREE.MathUtils.clamp(vFwd / 10, -1.2, 2.4) : 0;
+      state.speedMs > 0.25 ? THREE.MathUtils.clamp(Math.abs(vFwd) / 7.5, 0, 1) * fwdSign : 0;
     const prevYaw = state.yaw;
-    state.yaw += steerLeft * maxArcadeSteer * speedSteerScale * handbrakeFactor * (clampedDt * 60);
+    state.yaw += shapedSteer * baseYawRateRad * speedSteerScale * handbrakeFactor * clampedDt;
     const rawYawRate = (state.yaw - prevYaw) / clampedDt;
     state.yawRate = THREE.MathUtils.damp(state.yawRate, rawYawRate, 18.0, clampedDt);
 

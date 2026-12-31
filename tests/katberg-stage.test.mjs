@@ -160,7 +160,10 @@ test('Katberg road, puddles, and terrain corridor use upward-facing CCW winding 
   assert.ok(builderSrc.includes('alphaMap: puddleTextures.alphaMap'), 'puddles must use alpha-feathered texture');
   assert.ok(builderSrc.includes('diffuseColor.a *= vPuddleFade;'), 'puddles must fade smoothly at strip ends');
   assert.ok(builderSrc.includes('track.getTerrainHeight(wx, wz, true)'), 'chunked terrain must sample getTerrainHeight directly');
-  assert.ok(builderSrc.includes('new VisualGround([...terrainChunks, roadMesh])'), 'Katberg must use real VisualGround over all chunks and roadMesh');
+  assert.ok(builderSrc.includes('new VisualGround([...terrainChunks, shoulderApronMesh, roadMesh])'), 'Katberg must use real VisualGround over all chunks, shoulderApronMesh, and roadMesh');
+  assert.ok(builderSrc.includes("name: 'grass-shoulder-apron'"), 'Katberg must build a seamless grass-shoulder-apron');
+  assert.ok(!builderSrc.includes('[-hw - 0.1, -0.24, 0.0, true]'), 'Katberg road ribbon must not drop a -0.24m/0.10m streaked slab wall');
+  assert.ok(!builderSrc.includes('road.height - .65'), 'Katberg terrain chunks must not carve a -0.65m moat around the road');
 });
 
 test('Katberg visual road height follows banking and straight run-out extensions', () => {

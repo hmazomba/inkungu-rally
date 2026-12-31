@@ -1850,7 +1850,7 @@ export default function RallyViewport({
               ? 0.50
               : handlingModeRef.current === 'pro'
                 ? 0.40
-                : 0.0;
+                : 0.28;
           const velBlend =
             modeVelWeight > 0 && fwdDot > 0.2
               ? modeVelWeight * THREE.MathUtils.clamp((Math.sqrt(velHorizSq) - 4) / 10, 0, 1)

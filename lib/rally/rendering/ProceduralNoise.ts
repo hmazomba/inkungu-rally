@@ -157,12 +157,14 @@ export function heightFieldToNormalDataTexture(
   size: number,
   strength: number,
   wrapMode: THREE.Wrapping = THREE.RepeatWrapping,
-  anisotropy = 8
+  anisotropy = 8,
+  wrapX = true,
+  wrapY = true
 ): THREE.DataTexture {
   const data = new Uint8Array(size * size * 4);
   const idx = (x: number, y: number): number => {
-    const wx = ((x % size) + size) % size;
-    const wy = ((y % size) + size) % size;
+    const wx = wrapX ? ((x % size) + size) % size : Math.max(0, Math.min(size - 1, x));
+    const wy = wrapY ? ((y % size) + size) % size : Math.max(0, Math.min(size - 1, y));
     return heights[wy * size + wx];
   };
 

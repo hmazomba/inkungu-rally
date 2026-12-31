@@ -339,9 +339,17 @@ export function buildKatbergFoliageScatter(
   track: KatbergTrack,
   pbr: KatbergPBRLibrary,
   uTime: { value: number },
-  options: { seed: number; densityScale: number; biome?: BiomeProfile }
+  options: {
+    seed: number;
+    densityScale: number;
+    biome?: BiomeProfile;
+    /** Rendered-mesh height sampler (VisualGround) so trees/foliage never float over recessed corridors. */
+    groundHeightAt?: (x: number, z: number) => number;
+  }
 ): FoliageScatterResult {
   const biome = options.biome ?? BIOME_PROFILES.katberg_timber;
+  const sampleGroundY = (x: number, z: number): number =>
+    options.groundHeightAt ? options.groundHeightAt(x, z) : track.getTerrainHeight(x, z, false).height;
   const group = new THREE.Group();
   group.name = 'katberg-instanced-foliage';
   const occluders: THREE.Object3D[] = [];
@@ -417,7 +425,7 @@ export function buildKatbergFoliageScatter(
         continue;
       }
 
-      const ty = track.getTerrainHeight(tx, tz, false).height;
+      const ty = sampleGroundY(tx, tz);
       const sy = 0.9 + rand() * 1.12;
       const sx = sy * (0.78 + rand() * 0.26);
       const useCanopy = sec.biome === 'indigenous_canopy' || (sec.biome === 'mixed_cliff' && rand() > 0.55);
@@ -447,7 +455,7 @@ export function buildKatbergFoliageScatter(
       const offset = hw + 3.0 + sx * 0.55 + rand() * 2.6;
       const cx = s.position.x + s.right.x * uphillSign * offset;
       const cz = s.position.z + s.right.z * uphillSign * offset;
-      const cy = track.getTerrainHeight(cx, cz, false).height;
+      const cy = sampleGroundY(cx, cz);
       const sy = 5.4 + rand() * 4.5;
       cliffData.push({
         x: cx, y: cy - 0.45, z: cz, sx, sy, sz: 3.4 + rand() * 2.6,
@@ -470,7 +478,7 @@ export function buildKatbergFoliageScatter(
       culledNearRoadOrGantry++;
       continue;
     }
-    const by = track.getTerrainHeight(bx, bz, false).height;
+    const by = sampleGroundY(bx, bz);
     boulderData.push({
       x: bx, y: by - 0.18, z: bz,
       sx: radScale * (0.85 + rand() * 0.35), sy: radScale * (0.58 + rand() * 0.35), sz: radScale * (0.8 + rand() * 0.35),
@@ -489,7 +497,7 @@ export function buildKatbergFoliageScatter(
     const fx = s.position.x + s.right.x * side * off;
     const fz = s.position.z + s.right.z * side * off;
     if (!track.isRoadsidePositionClear(fx, fz, 1.0)) continue;
-    const fy = track.getTerrainHeight(fx, fz, false).height;
+    const fy = sampleGroundY(fx, fz);
     fernData.push({ x: fx, y: fy - 0.06, z: fz, s: 0.78 + rand() * 0.92, ry: rand() * Math.PI * 2, col: new THREE.Color().copy(cFernB).lerp(cFernA, rand()) });
   }
 
@@ -503,7 +511,7 @@ export function buildKatbergFoliageScatter(
     const gx = s.position.x + s.right.x * side * off;
     const gz = s.position.z + s.right.z * side * off;
     if (!track.isRoadsidePositionClear(gx, gz, 0.32)) continue;
-    const gy = track.getTerrainHeight(gx, gz, false).height;
+    const gy = sampleGroundY(gx, gz);
     const pick = rand();
     grassData.push({ x: gx, y: gy - 0.06, z: gz, s: 0.72 + rand() * 0.92, ry: rand() * Math.PI * 2, col: new THREE.Color().copy(pick < 0.45 ? cGrassB : pick < 0.84 ? cGrassA : cGrassDry) });
   }
@@ -517,7 +525,7 @@ export function buildKatbergFoliageScatter(
     const off = hw - 0.32 + rand() * 1.55;
     const px = s.position.x + s.right.x * side * off;
     const pz = s.position.z + s.right.z * side * off;
-    const py = off <= hw ? s.position.y + 0.01 : track.getTerrainHeight(px, pz, false).height - 0.01;
+    const py = off <= hw ? s.position.y + 0.01 : sampleGroundY(px, pz) - 0.015;
     const sz = 0.04 + rand() * 0.07;
     pebbleData.push({ x: px, y: py, z: pz, sx: sz * (0.85 + rand() * 0.7), sy: sz * (0.45 + rand() * 0.4), sz: sz * (0.8 + rand() * 0.7), rx: rand() * 0.6, ry: rand() * Math.PI * 2, rz: rand() * 0.6 });
   }

@@ -366,32 +366,59 @@ diffuseColor.rgb *= mix(0.88, 1.12, kbMacroVar * 0.65 + kbMicroVar * 0.35);`
  * Injects world-space fBm micro-albedo/roughness breakup (+/-12%) AND smooth per-vertex
  * dynamic wetness blending (aWetness attribute) so wet mud ranges never create hard bands!
  */
-export function applyKatbergRoadAntiTile(mat: THREE.MeshStandardMaterial, wetSoilHex = 0x4b3727): void {
+export function applyKatbergRoadAntiTile(
+  mat: THREE.MeshStandardMaterial,
+  wetSoilHex = 0x4b3727,
+  vergeFeather?: {
+    soilHex: number;
+    grassHexA: number;
+    grassHexB: number;
+    detailMeanByte?: number;
+    edgeU?: number;
+  }
+): void {
   const wetCol = new THREE.Color().setHex(wetSoilHex, THREE.SRGBColorSpace);
-  mat.customProgramCacheKey = () => `katberg-road-antitile-wet-v3-${wetSoilHex}`;
+  const detailScale = vergeFeather ? Math.pow((vergeFeather.detailMeanByte ?? 206) / 255, 2.2) : 0.62;
+  const soilCol = new THREE.Color().setHex(vergeFeather?.soilHex ?? 0x625039, THREE.SRGBColorSpace).multiplyScalar(detailScale);
+  const grassColA = new THREE.Color().setHex(vergeFeather?.grassHexA ?? 0x3e5629, THREE.SRGBColorSpace).multiplyScalar(detailScale);
+  const grassColB = new THREE.Color().setHex(vergeFeather?.grassHexB ?? 0x627a34, THREE.SRGBColorSpace).multiplyScalar(detailScale);
+  const edgeU = vergeFeather?.edgeU ?? 0.11;
+  mat.customProgramCacheKey = () =>
+    `katberg-road-antitile-wet-v4-${wetSoilHex}-${vergeFeather?.soilHex ?? 0}-${vergeFeather?.grassHexA ?? 0}-${edgeU}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uKbWetSoil = { value: wetCol };
+    shader.uniforms.uKbVergeSoil = { value: soilCol };
+    shader.uniforms.uKbGrassA = { value: grassColA };
+    shader.uniforms.uKbGrassB = { value: grassColB };
+    shader.uniforms.uKbEdgeU = { value: edgeU };
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
 attribute float aWetness;
 varying vec3 vKbRoadWorld;
-varying float vKbWetness;`
+varying float vKbWetness;
+varying float vKbRoadEdgeU;`
       )
       .replace(
         '#include <worldpos_vertex>',
         `#include <worldpos_vertex>
 vKbRoadWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
-vKbWetness = aWetness;`
+vKbWetness = aWetness;
+vKbRoadEdgeU = uv.x;`
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
 uniform vec3 uKbWetSoil;
+uniform vec3 uKbVergeSoil;
+uniform vec3 uKbGrassA;
+uniform vec3 uKbGrassB;
+uniform float uKbEdgeU;
 varying vec3 vKbRoadWorld;
 varying float vKbWetness;
+varying float vKbRoadEdgeU;
 float kbRdHash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
 }
@@ -413,14 +440,29 @@ float kbRdMacro = kbRdNoise(vKbRoadWorld.xz * 0.11) * 0.65 + kbRdNoise(vKbRoadWo
 diffuseColor.rgb *= mix(0.88, 1.12, kbRdMacro);
 float kbWetNoise = kbRdNoise(vKbRoadWorld.xz * 0.24) * 0.6 + 0.4;
 float kbWetAmt = clamp(vKbWetness * kbWetNoise, 0.0, 1.0);
-diffuseColor.rgb = mix(diffuseColor.rgb, uKbWetSoil, kbWetAmt * 0.54);`
+diffuseColor.rgb = mix(diffuseColor.rgb, uKbWetSoil, kbWetAmt * 0.54);
+float kbEdgeDist = min(vKbRoadEdgeU, 1.0 - vKbRoadEdgeU);
+float kbEdgeWobble = (kbRdNoise(vKbRoadWorld.xz * 0.52) - 0.5) * 0.055 + (kbRdNoise(vKbRoadWorld.xz * 1.38) - 0.5) * 0.024;
+float kbEdgeSoil = 1.0 - smoothstep(uKbEdgeU * 0.28, uKbEdgeU * 1.48, kbEdgeDist + kbEdgeWobble);
+float kbEdgeGrass = 1.0 - smoothstep(0.0, uKbEdgeU * 0.88, kbEdgeDist + kbEdgeWobble * 0.82);
+float kbTerrainMacro = clamp(kbRdNoise(vKbRoadWorld.xz * 0.018) * 0.72 + kbRdNoise(vKbRoadWorld.xz * 0.048) * 0.28, 0.0, 1.0);
+vec3 kbTurfCol = mix(uKbGrassA, uKbGrassB, kbTerrainMacro * 0.85) * mix(0.92, 1.08, kbRdNoise(vKbRoadWorld.xz * 0.65));
+diffuseColor.rgb = mix(diffuseColor.rgb, uKbVergeSoil, kbEdgeSoil * 0.78);
+diffuseColor.rgb = mix(diffuseColor.rgb, kbTurfCol, kbEdgeGrass);`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+float kbEdgeNrmFade = 1.0 - smoothstep(0.0, uKbEdgeU * 1.05, min(vKbRoadEdgeU, 1.0 - vKbRoadEdgeU));
+normal = normalize(mix(normal, nonPerturbedNormal, kbEdgeNrmFade * 0.88));`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
 roughnessFactor = clamp(roughnessFactor * (0.90 + 0.18 * kbRdMacro), 0.24, 1.0);
 float kbWetRoughMask = clamp(vKbWetness * (0.5 + 0.5 * kbRdNoise(vKbRoadWorld.xz * 0.28)), 0.0, 1.0);
-roughnessFactor = mix(roughnessFactor, max(0.24, roughnessFactor * 0.48), kbWetRoughMask);`
+roughnessFactor = mix(roughnessFactor, max(0.24, roughnessFactor * 0.48), kbWetRoughMask);
+roughnessFactor = mix(roughnessFactor, 0.96, kbEdgeGrass);`
       );
   };
   mat.needsUpdate = true;

@@ -33,6 +33,13 @@ import { createBranchedSpruceCrownGeo } from './rendering/FoliageScatter';
 import { bakeStaticTerrainLightMap } from './rendering/LightBaker';
 import { createQuantizationStats, quantizeStaticGeometry, type QuantizationStats } from './rendering/MeshQuantizer';
 import { acquireTrimSheetAtlas } from './rendering/TrimSheetAtlas';
+import {
+  buildTaperedShoulderApron,
+  computeTaperedRoadVergeY,
+  createSurfaceGroundSampler,
+  ROAD_VERGE_TAPER_WIDTH_M,
+  type ShoulderApronRow,
+} from './rendering/RoadAndShoulderBuilder';
 import type { GraphicsTierConfig } from './rendering/types';
 
 export type SolidCollider =
@@ -144,14 +151,37 @@ export function applySurfaceDetail(
   material: THREE.MeshStandardMaterial,
   scale: number,
   strength: number,
-  options?: { wetApronRoughness?: number }
+  options?: {
+    wetApronRoughness?: number;
+    edgeFeather?: {
+      soilHex: number;
+      grassHexA: number;
+      grassHexB: number;
+      detailMeanByte?: number;
+      edgeU?: number;
+    };
+  }
 ) {
   const wetApronRoughness = options?.wetApronRoughness;
   const hasWetness = wetApronRoughness !== undefined;
+  const ef = options?.edgeFeather;
+  const hasEdge = ef !== undefined;
+  const detailScale = ef ? Math.pow((ef.detailMeanByte ?? 206) / 255, 2.2) : 0.62;
+  const soilCol = new THREE.Color().setHex(ef?.soilHex ?? 0x826444, THREE.SRGBColorSpace).multiplyScalar(detailScale);
+  const grassColA = new THREE.Color().setHex(ef?.grassHexA ?? 0x466620, THREE.SRGBColorSpace).multiplyScalar(detailScale);
+  const grassColB = new THREE.Color().setHex(ef?.grassHexB ?? 0x69882c, THREE.SRGBColorSpace).multiplyScalar(detailScale);
+  const edgeU = ef?.edgeU ?? 0.11;
   material.onBeforeCompile = (shader) => {
+    if (hasEdge) {
+      shader.uniforms.uEdgeSoil = { value: soilCol };
+      shader.uniforms.uEdgeGrassA = { value: grassColA };
+      shader.uniforms.uEdgeGrassB = { value: grassColB };
+      shader.uniforms.uEdgeU = { value: edgeU };
+    }
     shader.vertexShader =
       'varying vec3 rallyDetailPos;\n' +
       (hasWetness ? 'attribute float aWetness;\nvarying float vRallyWetness;\n' : '') +
+      (hasEdge ? 'varying float vRallyEdgeU;\n' : '') +
       shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `
       #include <project_vertex>
@@ -161,10 +191,12 @@ export function applySurfaceDetail(
       #endif
       rallyDetailPos = (modelMatrix * rallyDetailLocal).xyz;
       ${hasWetness ? 'vRallyWetness = aWetness;' : ''}
+      ${hasEdge ? 'vRallyEdgeU = uv.x;' : ''}
     `);
     shader.fragmentShader = `
       varying vec3 rallyDetailPos;
       ${hasWetness ? 'varying float vRallyWetness;' : ''}
+      ${hasEdge ? 'varying float vRallyEdgeU;\nuniform vec3 uEdgeSoil;\nuniform vec3 uEdgeGrassA;\nuniform vec3 uEdgeGrassB;\nuniform float uEdgeU;' : ''}
       float detailHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
       float detailNoise(vec3 p) {
         vec3 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
@@ -180,15 +212,33 @@ export function applySurfaceDetail(
       vec3 rallyP = rallyDetailPos * ${scale.toFixed(3)};
       float rallyDetail = detailNoise(rallyP) * 0.65 + detailNoise(rallyP * 2.07) * 0.35;
       diffuseColor.rgb *= 1.0 + (rallyDetail - 0.5) * ${strength.toFixed(3)};
+      ${hasEdge ? `
+        float rEdgeDist = min(vRallyEdgeU, 1.0 - vRallyEdgeU);
+        float rEdgeWobble = (detailNoise(vec3(rallyDetailPos.xz * 0.52, 1.7)) - 0.5) * 0.055 + (detailNoise(vec3(rallyDetailPos.xz * 1.38, 4.3)) - 0.5) * 0.024;
+        float rEdgeSoil = 1.0 - smoothstep(uEdgeU * 0.28, uEdgeU * 1.48, rEdgeDist + rEdgeWobble);
+        float rEdgeGrass = 1.0 - smoothstep(0.0, uEdgeU * 0.88, rEdgeDist + rEdgeWobble * 0.82);
+        float rTerrMacro = clamp(detailNoise(vec3(rallyDetailPos.xz * 0.022, 0.5)) * 0.75 + 0.18, 0.0, 1.0);
+        vec3 rTurfCol = mix(uEdgeGrassA, uEdgeGrassB, rTerrMacro) * mix(0.92, 1.08, detailNoise(vec3(rallyDetailPos.xz * 0.65, 2.1)));
+        diffuseColor.rgb = mix(diffuseColor.rgb, uEdgeSoil, rEdgeSoil * 0.78);
+        diffuseColor.rgb = mix(diffuseColor.rgb, rTurfCol, rEdgeGrass);
+      ` : ''}
     `);
+    if (hasEdge) {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', `
+        #include <normal_fragment_maps>
+        float rEdgeNrmFade = 1.0 - smoothstep(0.0, uEdgeU * 1.05, min(vRallyEdgeU, 1.0 - vRallyEdgeU));
+        normal = normalize(mix(normal, nonPerturbedNormal, rEdgeNrmFade * 0.88));
+      `);
+    }
     shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `
       #include <roughnessmap_fragment>
       roughnessFactor = clamp(roughnessFactor + (rallyDetail - 0.5) * 0.12, 0.28, 1.0);
       ${hasWetness ? `roughnessFactor = max(0.28, mix(roughnessFactor, ${wetApronRoughness.toFixed(2)}, clamp(vRallyWetness, 0.0, 1.0)));` : ''}
+      ${hasEdge ? `roughnessFactor = mix(roughnessFactor, 0.96, rEdgeGrass);` : ''}
     `);
   };
   material.customProgramCacheKey = () =>
-    `rally-detail-${scale}-${strength}${hasWetness ? `-wet-${wetApronRoughness}` : ''}`;
+    `rally-detail-${scale}-${strength}${hasWetness ? `-wet-${wetApronRoughness}` : ''}${hasEdge ? `-edge-${ef.soilHex}-${ef.grassHexA}-${edgeU}` : ''}`;
   material.needsUpdate = true;
 }
 
@@ -756,6 +806,7 @@ export function buildRallyWorld(
   const s0 = samples[0];
   const extStartCount = 6;
   const totalRoadRows = extStartCount + samples.length;
+  const apronRows: ShoulderApronRow[] = new Array(totalRoadRows);
 
   for (let idx = 0; idx < totalRoadRows; idx++) {
     const isExt = idx < extStartCount;
@@ -771,7 +822,7 @@ export function buildRallyWorld(
       fordW > 0.01
         ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordW)
         : 3.6;
-    const skirtW = halfW + 0.35;
+    const skirtW = halfW + ROAD_VERGE_TAPER_WIDTH_M;
     const leftSkirt = basePos.clone().addScaledVector(s.right, -skirtW);
     const leftPt = basePos.clone().addScaledVector(s.right, -halfW);
     const rightPt = basePos.clone().addScaledVector(s.right, halfW);
@@ -780,20 +831,33 @@ export function buildRallyWorld(
     // 5-vertex smoothly tapered profile meets the grass shoulder apron flush (zero vertical cliff lip)
     const endTaper = idx === 0 ? -0.45 : 0;
     const edgeOffset = THREE.MathUtils.lerp(0.06, FORD.roadOffsetM, fordW) + endTaper;
-    const skirtBlend = THREE.MathUtils.smoothstep(0.35, 0, 1.4);
+    const leftEdgeY = leftPt.y + edgeOffset;
+    const rightEdgeY = rightPt.y + edgeOffset;
     const leftSkirtTerrainY = track.getTerrainHeight(leftSkirt.x, leftSkirt.z, false).height;
     const rightSkirtTerrainY = track.getTerrainHeight(rightSkirt.x, rightSkirt.z, false).height;
-    const leftSkirtY = THREE.MathUtils.lerp(leftSkirt.y + edgeOffset, leftSkirtTerrainY + endTaper, skirtBlend) - 0.006;
-    const rightSkirtY = THREE.MathUtils.lerp(rightSkirt.y + edgeOffset, rightSkirtTerrainY + endTaper, skirtBlend) - 0.006;
+    const leftSkirtY = computeTaperedRoadVergeY(leftEdgeY, leftSkirtTerrainY, ROAD_VERGE_TAPER_WIDTH_M, endTaper);
+    const rightSkirtY = computeTaperedRoadVergeY(rightEdgeY, rightSkirtTerrainY, ROAD_VERGE_TAPER_WIDTH_M, endTaper);
+
+    apronRows[idx] = {
+      leftX: leftPt.x,
+      leftY: leftEdgeY,
+      leftZ: leftPt.z,
+      rightX: rightPt.x,
+      rightY: rightEdgeY,
+      rightZ: rightPt.z,
+      rightDirX: s.right.x,
+      rightDirZ: s.right.z,
+      endTaperM: endTaper,
+    };
 
     roadVerts.push(leftSkirt.x, leftSkirtY, leftSkirt.z);
-    roadVerts.push(leftPt.x, leftPt.y + edgeOffset, leftPt.z);
+    roadVerts.push(leftPt.x, leftEdgeY, leftPt.z);
     roadVerts.push(basePos.x, basePos.y + FORD.roadOffsetM + endTaper, basePos.z);
-    roadVerts.push(rightPt.x, rightPt.y + edgeOffset, rightPt.z);
+    roadVerts.push(rightPt.x, rightEdgeY, rightPt.z);
     roadVerts.push(rightSkirt.x, rightSkirtY, rightSkirt.z);
 
     const vCoord = distVal * 0.14;
-    roadUvs.push(0, vCoord, 0.05, vCoord, 0.5, vCoord, 0.95, vCoord, 1, vCoord);
+    roadUvs.push(0, vCoord, 0.11, vCoord, 0.5, vCoord, 0.89, vCoord, 1, vCoord);
 
     // Darken wet entry/exit apron within 0.45m vertically above waterY while keeping rutted gravel visible underwater
     const localFordWater = track.getLocalWater(basePos.x, basePos.z);
@@ -832,16 +896,9 @@ export function buildRallyWorld(
     }
 
     for (let k = 0; k < 5; k++) {
-      if (k === 0 || k === 4) {
-        roadColors.push(
-          THREE.MathUtils.lerp(tmpColor.r, cVergeGreen.r, 0.65),
-          THREE.MathUtils.lerp(tmpColor.g, cVergeGreen.g, 0.65),
-          THREE.MathUtils.lerp(tmpColor.b, cVergeGreen.b, 0.65)
-        );
-      } else {
-        const shoulderShade = k === 2 ? 1.02 : 0.94;
-        roadColors.push(tmpColor.r * shoulderShade, tmpColor.g * shoulderShade, tmpColor.b * shoulderShade);
-      }
+      // Keep vertex color continuous across the verge so the per-pixel fBm shader blend has zero crease
+      const shoulderShade = k === 2 ? 1.02 : k === 1 || k === 3 ? 0.96 : 0.94;
+      roadColors.push(tmpColor.r * shoulderShade, tmpColor.g * shoulderShade, tmpColor.b * shoulderShade);
       roadWetness.push(wetApron);
     }
 
@@ -886,7 +943,16 @@ export function buildRallyWorld(
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  applySurfaceDetail(roadMat, 0.52, 0.28, { wetApronRoughness: 0.30 });
+  applySurfaceDetail(roadMat, 0.52, 0.28, {
+    wetApronRoughness: 0.30,
+    edgeFeather: {
+      soilHex: 0x826444,
+      grassHexA: 0x466620,
+      grassHexB: 0x69882c,
+      detailMeanByte: biome.terrain.detailMeanByte,
+      edgeU: 0.11,
+    },
+  });
   disposables.push(roadMat);
 
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
@@ -895,104 +961,38 @@ export function buildRallyWorld(
   roadMesh.receiveShadow = true;
   root.add(roadMesh);
 
-  // Seamless flat-shaded grass shoulder apron bridging ±halfW flush across the terrain trench transition
+  // Seamless UV-mapped grass shoulder apron bridging ±halfW flush across the terrain trench transition
   // so cars straddling the road/grass edge never clip into a raised dirt lip or sunken moat.
-  const apronVerts: number[] = [];
-  const apronColors: number[] = [];
-  const apronIndices: number[] = [];
-  const apronCols = 6; // inner tucked -> edge verge -> mid blend -> shoulder -> outer bridge -> tucked skirt
-  const apronLatOffsets = [-0.18, 0.08, 0.72, 1.45, 4.4, 5.6];
-  const apronVertTucks = [-0.05, -0.014, -0.008, 0, -0.03, -0.55];
-  const apronColColor = new THREE.Color();
-
-  const appendApronSide = (side: -1 | 1) => {
-    const baseVertex = apronVerts.length / 3;
-    for (let idx = 0; idx < totalRoadRows; idx++) {
-      const isExt = idx < extStartCount;
-      const s = isExt ? s0 : samples[idx - extStartCount];
-      const backOffset = isExt ? (extStartCount - idx) * (28 / extStartCount) : 0;
-      const basePos = isExt
-        ? s0.position.clone().addScaledVector(s0.tangent, -backOffset)
-        : s.position;
-      const distVal = isExt ? -backOffset : s.distance;
-      const fordW = fordWeight(distVal);
-      const halfW = fordW > 0.01 ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordW) : 3.6;
-      const endTaper = idx === 0 ? -0.45 : 0;
-      const edgeOffset = THREE.MathUtils.lerp(0.06, FORD.roadOffsetM, fordW) + endTaper;
-      const roadEdgeY = basePos.y + edgeOffset;
-
-      // Keep left side ordered outer->inner and right side inner->outer for upward (+Y) CCW normals
-      for (let step = 0; step < apronCols; step++) {
-        const k = side === -1 ? apronCols - 1 - step : step;
-        const off = apronLatOffsets[k];
-        const lat = side * (halfW + off);
-        const px = basePos.x + s.right.x * lat;
-        const pz = basePos.z + s.right.z * lat;
-        const terrainY = track.getTerrainHeight(px, pz, false).height + endTaper;
-        let py: number;
-        if (k === 0) {
-          py = roadEdgeY + apronVertTucks[k];
-        } else if (k === 1) {
-          py = THREE.MathUtils.lerp(roadEdgeY, terrainY, THREE.MathUtils.smoothstep(off, 0, 1.4)) + apronVertTucks[k];
-        } else if (k === 2) {
-          py = THREE.MathUtils.lerp(roadEdgeY, terrainY, THREE.MathUtils.smoothstep(off, 0, 1.4)) + apronVertTucks[k];
-        } else {
-          py = terrainY + apronVertTucks[k];
-        }
-
-        apronVerts.push(px, py, pz);
-
-        const grassVar = fbm2D(px * 0.022, pz * 0.022, 3);
-        apronColColor.copy(cRichGrass).lerp(cSunlitGrass, THREE.MathUtils.clamp(grassVar * 0.75 + 0.18, 0, 1));
-        const dirtBlend = 1 - THREE.MathUtils.smoothstep(off, 0.08, 0.92);
-        if (dirtBlend > 0.001) apronColColor.lerp(cRoadShoulder, dirtBlend * 0.9);
-        const distFromFord = Math.hypot(px - track.driftOrigin.x, pz - track.driftOrigin.z);
-        if (distFromFord < 62) {
-          const rInfo = track.getRiverDistance(px, pz);
-          const riverMask =
-            (1 - THREE.MathUtils.smoothstep(rInfo.dist, track.riverSpec.halfWidth * 0.8, track.riverSpec.halfWidth + 8.5)) *
-            THREE.MathUtils.smoothstep(rInfo.t, 0.04, 0.16) *
-            (1 - THREE.MathUtils.smoothstep(rInfo.t, 0.84, 0.96));
-          if (riverMask > 0.001) {
-            const wetness = 1 - THREE.MathUtils.smoothstep(py - track.riverSpec.waterY, -0.08, 0.45);
-            apronColColor.lerp(cWetMud, wetness * riverMask * 0.94);
-            const submerged = 1 - THREE.MathUtils.smoothstep(py - track.riverSpec.waterY, -0.55, -0.1);
-            apronColColor.lerp(cRiverBed, submerged * riverMask * 0.68);
-          }
-        }
-        apronColors.push(apronColColor.r, apronColColor.g, apronColColor.b);
-      }
-
-      if (idx < totalRoadRows - 1) {
-        const row = baseVertex + idx * apronCols;
-        const next = baseVertex + (idx + 1) * apronCols;
-        for (let strip = 0; strip < apronCols - 1; strip++) {
-          apronIndices.push(
-            row + strip,
-            row + strip + 1,
-            next + strip,
-            row + strip + 1,
-            next + strip + 1,
-            next + strip
-          );
+  const { mesh: shoulderApronMesh, geometry: shoulderApronGeo } = buildTaperedShoulderApron({
+    name: 'grass-shoulder-apron',
+    rows: apronRows,
+    terrainMaterial: terrainMat,
+    terrainHeightAt: (px, pz) => track.getTerrainHeight(px, pz, false).height,
+    uvMetersPerTile: biome.terrain.uvMetersPerTile,
+    lightBounds: { minX: tMinX, maxX: tMaxX, minZ: tMinZ, maxZ: tMaxZ },
+    colorAt: (px, py, pz, off, apronColColor) => {
+      const grassVar = fbm2D(px * 0.022, pz * 0.022, 3);
+      apronColColor.copy(cRichGrass).lerp(cSunlitGrass, THREE.MathUtils.clamp(grassVar * 0.75 + 0.18, 0, 1));
+      const dirtBlend = 1 - THREE.MathUtils.smoothstep(off, 0.08, 0.92);
+      if (dirtBlend > 0.001) apronColColor.lerp(cRoadShoulder, dirtBlend * 0.9);
+      const distFromFord = Math.hypot(px - track.driftOrigin.x, pz - track.driftOrigin.z);
+      if (distFromFord < 62) {
+        const rInfo = track.getRiverDistance(px, pz);
+        const riverMask =
+          (1 - THREE.MathUtils.smoothstep(rInfo.dist, track.riverSpec.halfWidth * 0.8, track.riverSpec.halfWidth + 8.5)) *
+          THREE.MathUtils.smoothstep(rInfo.t, 0.04, 0.16) *
+          (1 - THREE.MathUtils.smoothstep(rInfo.t, 0.84, 0.96));
+        if (riverMask > 0.001) {
+          const wetness = 1 - THREE.MathUtils.smoothstep(py - track.riverSpec.waterY, -0.08, 0.45);
+          apronColColor.lerp(cWetMud, wetness * riverMask * 0.94);
+          const submerged = 1 - THREE.MathUtils.smoothstep(py - track.riverSpec.waterY, -0.55, -0.1);
+          apronColColor.lerp(cRiverBed, submerged * riverMask * 0.68);
         }
       }
-    }
-  };
-
-  appendApronSide(-1);
-  appendApronSide(1);
-
-  const shoulderApronGeo = new THREE.BufferGeometry();
-  shoulderApronGeo.setAttribute('position', new THREE.Float32BufferAttribute(apronVerts, 3));
-  shoulderApronGeo.setAttribute('color', new THREE.Float32BufferAttribute(apronColors, 3));
-  shoulderApronGeo.setIndex(apronIndices);
-  shoulderApronGeo.computeVertexNormals();
-  disposables.push(shoulderApronGeo);
-
-  const shoulderApronMesh = new THREE.Mesh(shoulderApronGeo, terrainMat);
+    },
+  });
   shoulderApronMesh.name = 'grass-shoulder-apron';
-  shoulderApronMesh.receiveShadow = true;
+  disposables.push(shoulderApronGeo);
   root.add(shoulderApronMesh);
   occluders.push(shoulderApronMesh);
 
@@ -1213,6 +1213,10 @@ export function buildRallyWorld(
   const sawmillGroup = new THREE.Group();
   root.add(sawmillGroup);
   const visualGround = new VisualGround([terrainMesh, shoulderApronMesh, roadMesh]);
+  const groundAt = createSurfaceGroundSampler(
+    visualGround,
+    (wx, wz) => track.getTerrainHeight(wx, wz, false).height
+  );
   const yardFootprints: { x: number; z: number; r: number }[] = [];
 
   const isClearOfSawmillYards = (x: number, z: number, pad = 1.5) => {
@@ -1232,7 +1236,7 @@ export function buildRallyWorld(
   const placeFromRoad = (s: typeof yardRightSample, side: 1 | -1, lateralDist: number) => {
     const x = s.position.x + s.right.x * side * lateralDist;
     const z = s.position.z + s.right.z * side * lateralDist;
-    const y = track.getTerrainHeight(x, z, true).height;
+    const y = groundAt(x, z);
     return { x, y, z, rotY: Math.atan2(s.tangent.x, s.tangent.z) };
   };
 
@@ -1370,7 +1374,7 @@ export function buildRallyWorld(
   const startLineStrip = createRoadLineMesh(track, RALLY_START_LINE_DIST_M, 3.6, 'START', FORD.roadOffsetM);
   root.add(startLineStrip.mesh);
   disposables.push(...startLineStrip.disposables);
-  addStartFinishFlankProps(track, RALLY_START_LINE_DIST_M, 3.6, root, disposables, false);
+  addStartFinishFlankProps(track, RALLY_START_LINE_DIST_M, 3.6, root, disposables, false, groundAt);
   solidColliders.push(
     {
       kind: 'circle',
@@ -1422,7 +1426,7 @@ export function buildRallyWorld(
   const finishLineStrip = createRoadLineMesh(track, STAGE_TOTAL_METERS - 12, 3.6, 'FINISH', FORD.roadOffsetM);
   root.add(finishLineStrip.mesh);
   disposables.push(...finishLineStrip.disposables);
-  addStartFinishFlankProps(track, STAGE_TOTAL_METERS - 12, 3.6, root, disposables, true);
+  addStartFinishFlankProps(track, STAGE_TOTAL_METERS - 12, 3.6, root, disposables, true, groundAt);
 
   // Red & white striped oil drums + stacked tires along Sawmill Pass shoulders (outside driving edge)
   const drumGeo = new THREE.CylinderGeometry(0.42, 0.42, 1.15, 10);
@@ -1514,7 +1518,7 @@ export function buildRallyWorld(
         const cwDist = Math.max(s.width * 0.5 + 3.8, visualHalfW + 4.2) + sx * 0.55 + rand() * 3.8;
         const cx = s.position.x + s.right.x * cwDist;
         const cz = s.position.z + s.right.z * cwDist;
-        const cy = track.getTerrainHeight(cx, cz).height;
+        const cy = groundAt(cx, cz);
         const sy = 6.2 + rand() * 4.8;
         cliffWallPositions.push({
           x: cx,
@@ -1534,7 +1538,7 @@ export function buildRallyWorld(
         const offset = s.width * 0.5 + 2.8 + rand() * 4.2;
         const rx = s.position.x + s.right.x * side * offset;
         const rz = s.position.z + s.right.z * side * offset;
-        const ry = track.getTerrainHeight(rx, rz).height;
+        const ry = groundAt(rx, rz);
         const rock = {
           x: rx,
           y: ry - 0.55,
@@ -1552,7 +1556,7 @@ export function buildRallyWorld(
     if (s.zone === 'switchbacks' && d >= 250 && d <= 1040) {
       const gx = s.position.x - s.right.x * (visualHalfW + 0.38);
       const gz = s.position.z - s.right.z * (visualHalfW + 0.38);
-      const terrainY = track.getTerrainHeight(gx, gz).height;
+      const terrainY = groundAt(gx, gz);
       guardrailPosts.push({
         trackDist: d,
         x: gx,
@@ -2356,6 +2360,7 @@ export function buildRallyWorld(
       [685, 755],
       [1005, 1095],
     ],
+    groundHeightAt: groundAt,
   });
 
   // 7. VOLUMETRIC AMATHOLE MIST BANKS, RAVINE WISPS & DRIFTING LOCAL VEIL
