@@ -3,14 +3,25 @@ import type { KatbergTrack } from '../stages/katbergTimberRun';
 import { KATBERG_TOTAL_METERS } from '../stages/katbergTimberRun';
 import type { SolidCollider } from '../worldBuilder';
 import type { KatbergPBRLibrary } from './ProceduralPBRTextures';
-import { createSeededRng, fbm2D } from './ProceduralNoise';
+import { createSeededRng, fbm2D, sampleBiomeMask } from './ProceduralNoise';
 import { BIOME_PROFILES, type BiomeProfile } from './BiomeProfiles';
+import {
+  buildInstancedFlora,
+  createBroadleafPrototype,
+  createConiferPrototype,
+  createFlowerPrototype,
+  createGrassTuftPrototype,
+  createShrubPrototype,
+  createWindLambertMaterial,
+  type ScatterPoint,
+} from './ProceduralFlora';
 
 export interface FoliageInstancedCounts {
   pines: number;
   canopyTrees: number;
   ferns: number;
   grassTufts: number;
+  wildflowers: number;
   boulders: number;
   cliffs: number;
   pebbles: number;
@@ -417,8 +428,10 @@ export function buildKatbergFoliageScatter(
       const tx = s.position.x + s.right.x * side * offset;
       const tz = s.position.z + s.right.z * side * offset;
 
+      const bm = sampleBiomeMask(tx, tz);
+      if (bm.dirt01 > 0.62 && rand() > 0.08) continue;
       const cluster = fbm2D(tx * 0.025, tz * 0.025, 3, options.seed + 17);
-      if (offset > hw + 14 && cluster < 0.28) continue;
+      if (offset > hw + 14 && bm.pineForest01 <= 0.56 && cluster < 0.28) continue;
 
       if (!track.isRoadsidePositionClear(tx, tz, 3.0) || isInsideLaunchOrGantryClearance(tx, tz, d, offset, hw)) {
         culledNearRoadOrGantry++;
@@ -426,9 +439,10 @@ export function buildKatbergFoliageScatter(
       }
 
       const ty = sampleGroundY(tx, tz);
-      const sy = 0.9 + rand() * 1.12;
-      const sx = sy * (0.78 + rand() * 0.26);
-      const useCanopy = sec.biome === 'indigenous_canopy' || (sec.biome === 'mixed_cliff' && rand() > 0.55);
+      const isTallPineZone = bm.pineForest01 > 0.56;
+      const sy = isTallPineZone ? (12.0 + rand() * 10.0) / 8.675 : 0.95 + rand() * 0.95;
+      const sx = sy * (0.72 + rand() * 0.20);
+      const useCanopy = !isTallPineZone && (sec.biome === 'indigenous_canopy' || (sec.biome === 'mixed_cliff' && rand() > 0.55));
 
       const pick = rand();
       const tint = new THREE.Color();
@@ -436,7 +450,7 @@ export function buildKatbergFoliageScatter(
         tint.copy(cCanopyA).lerp(cCanopyB, pick);
         canopyData.push({
           x: tx, y: ty - 0.18, z: tz,
-          sy: Math.min(1.6, sy * 0.85), sx: Math.min(1.45, sx * 0.9),
+          sy: Math.min(1.65, sy * 0.85), sx: Math.min(1.48, sx * 0.9),
           ry: rand() * Math.PI * 2, leanX: (rand() - 0.5) * 0.06, leanZ: (rand() - 0.5) * 0.06, col: tint,
         });
       } else {
@@ -507,13 +521,119 @@ export function buildKatbergFoliageScatter(
     const s = track.getSampleAtDistance(dist);
     const hw = s.width * 0.5;
     const side = i % 2 === 0 ? 1 : -1;
-    const off = hw + 0.35 + Math.pow(rand(), 1.75) * 16.0;
+    const off = hw + 4.2 + Math.pow(rand(), 1.65) * 16.0;
     const gx = s.position.x + s.right.x * side * off;
     const gz = s.position.z + s.right.z * side * off;
-    if (!track.isRoadsidePositionClear(gx, gz, 0.32)) continue;
+    if (!track.isRoadsidePositionClear(gx, gz, 0.35)) continue;
+    if (sampleBiomeMask(gx, gz).dirt01 > 0.62) continue;
     const gy = sampleGroundY(gx, gz);
     const pick = rand();
-    grassData.push({ x: gx, y: gy - 0.06, z: gz, s: 0.72 + rand() * 0.92, ry: rand() * Math.PI * 2, col: new THREE.Color().copy(pick < 0.45 ? cGrassB : pick < 0.84 ? cGrassA : cGrassDry) });
+    grassData.push({ x: gx, y: gy - 0.14, z: gz, s: 0.85 + rand() * 0.92, ry: rand() * Math.PI * 2, col: new THREE.Color().copy(pick < 0.45 ? cGrassB : pick < 0.84 ? cGrassA : cGrassDry) });
+  }
+
+  // Moderate edge-breaking grass tufts across roadHalfWidth - 0.10m .. +1.4m
+  const targetVergeGrass = Math.round(380 * scale);
+  let vergeGrassCount = 0;
+  for (let i = 0; i < targetVergeGrass * 4 && vergeGrassCount < targetVergeGrass; i++) {
+    const dist = rand() * KATBERG_TOTAL_METERS;
+    const s = track.getSampleAtDistance(dist);
+    const hw = s.width * 0.5;
+    const side = i % 2 === 0 ? 1 : -1;
+    const off = hw - 0.10 + rand() * 1.50;
+    const gx = s.position.x + s.right.x * side * off;
+    const gz = s.position.z + s.right.z * side * off;
+    if (!track.isRoadsidePositionClear(gx, gz, -0.12)) continue;
+    if (sampleBiomeMask(gx, gz).dirt01 > 0.88) continue;
+    const gy = sampleGroundY(gx, gz);
+    const pick = rand();
+    grassData.push({
+      x: gx,
+      y: gy - 0.14,
+      z: gz,
+      s: 0.38 + rand() * 0.34,
+      ry: rand() * Math.PI * 2,
+      col: new THREE.Color().copy(pick < 0.45 ? cGrassB : pick < 0.82 ? cGrassA : cGrassDry),
+    });
+    vergeGrassCount++;
+  }
+
+  // Nest tufts around boulder bases to soften rock-to-soil seams
+  for (let bi = 0; bi < boulderData.length; bi++) {
+    const b = boulderData[bi];
+    const baseRad = Math.max(b.sx, b.sz) * 0.72;
+    const clusterN = 2;
+    for (let k = 0; k < clusterN; k++) {
+      const ang = (k / clusterN) * Math.PI * 2 + rand() * 1.4;
+      const distR = baseRad + 0.25 + rand() * 0.35;
+      const gx = b.x + Math.cos(ang) * distR;
+      const gz = b.z + Math.sin(ang) * distR;
+      if (!track.isRoadsidePositionClear(gx, gz, 0.05)) continue;
+      if (sampleBiomeMask(gx, gz).dirt01 > 0.85) continue;
+      const gy = sampleGroundY(gx, gz);
+      const pick = rand();
+      grassData.push({
+        x: gx,
+        y: gy - 0.14,
+        z: gz,
+        s: 0.48 + rand() * 0.38,
+        ry: rand() * Math.PI * 2,
+        col: new THREE.Color().copy(pick < 0.40 ? cGrassB : pick < 0.80 ? cGrassA : cGrassDry),
+      });
+    }
+  }
+
+  const flowerPalette = [0xfff8e7, 0xf6d55c, 0xc7a4ff, 0xf29cb8, 0x9ad1f5, 0xffb36b];
+  const flowerPoints: ScatterPoint[] = [];
+  const targetFlowers = Math.round(1200 * scale);
+  for (let i = 0; i < targetFlowers * 3 && flowerPoints.length < targetFlowers; i++) {
+    const dist = rand() * KATBERG_TOTAL_METERS;
+    const s = track.getSampleAtDistance(dist);
+    const hw = s.width * 0.5;
+    const side = i % 2 === 0 ? 1 : -1;
+    const off = hw + 0.38 + Math.pow(rand(), 1.55) * 18.0;
+    const fx = s.position.x + s.right.x * side * off;
+    const fz = s.position.z + s.right.z * side * off;
+    if (!track.isRoadsidePositionClear(fx, fz, 0.35)) continue;
+    if (sampleBiomeMask(fx, fz).dirt01 > 0.62) continue;
+    const fy = sampleGroundY(fx, fz);
+    const sXZ = 0.86 + rand() * 0.68;
+    flowerPoints.push({
+      x: fx,
+      y: fy - 0.14,
+      z: fz,
+      rotY: rand() * Math.PI * 2,
+      scaleXZ: sXZ,
+      scaleY: sXZ * (1.02 + rand() * 0.25),
+      colorHex: flowerPalette[Math.floor(rand() * flowerPalette.length)],
+    });
+  }
+
+  // Thick dark olive-green transition-belt shrub clusters (1.2m-2.6m, >= hw + 1.8m)
+  const shrubPoints: ScatterPoint[] = [];
+  const shrubPalette = [0x3b5924, 0x4b6c2c, 0x2f491c, 0x567833];
+  const targetShrubs = Math.round(920 * scale);
+  for (let i = 0; i < targetShrubs * 4 && shrubPoints.length < targetShrubs; i++) {
+    const dist = 10 + rand() * (KATBERG_TOTAL_METERS - 20);
+    const s = track.getSampleAtDistance(dist);
+    const hw = s.width * 0.5;
+    const side = i % 2 === 0 ? 1 : -1;
+    const off = hw + 1.85 + Math.pow(rand(), 1.25) * 34.0;
+    const bx = s.position.x + s.right.x * side * off;
+    const bz = s.position.z + s.right.z * side * off;
+    if (!track.isRoadsidePositionClear(bx, bz, 1.8) || isInsideLaunchOrGantryClearance(bx, bz, dist, off, hw)) continue;
+    const bm = sampleBiomeMask(bx, bz);
+    if (bm.dirt01 > 0.62 || (bm.shrub01 < 0.28 && rand() > 0.1)) continue;
+    const by = sampleGroundY(bx, bz);
+    const sY = 1.2 + rand() * 1.4;
+    shrubPoints.push({
+      x: bx,
+      y: by - 0.14,
+      z: bz,
+      rotY: rand() * Math.PI * 2,
+      scaleXZ: sY * (0.9 + rand() * 0.26),
+      scaleY: sY,
+      colorHex: shrubPalette[Math.floor(rand() * shrubPalette.length)],
+    });
   }
 
   const targetPebbles = Math.round(1280 * scale);
@@ -522,7 +642,7 @@ export function buildKatbergFoliageScatter(
     const s = track.getSampleAtDistance(dist);
     const hw = s.width * 0.5;
     const side = i % 2 === 0 ? 1 : -1;
-    const off = hw - 0.32 + rand() * 1.55;
+    const off = hw - 0.10 + rand() * 1.50;
     const px = s.position.x + s.right.x * side * off;
     const pz = s.position.z + s.right.z * side * off;
     const py = off <= hw ? s.position.y + 0.01 : sampleGroundY(px, pz) - 0.015;
@@ -562,38 +682,15 @@ export function buildKatbergFoliageScatter(
     return mesh;
   };
 
-  const barkMat = new THREE.MeshStandardMaterial({
-    map: pbr.pineBark.map,
-    normalMap: pbr.pineBark.normalMap,
-    normalScale: new THREE.Vector2(1.15, 1.15),
-    roughnessMap: pbr.pineBark.roughnessMap,
-    aoMap: pbr.pineBark.aoMap,
-    aoMapIntensity: 0.85,
-    roughness: 1.0,
-    metalness: 0.0,
-  });
-
-  const pineCrownMat = new THREE.MeshStandardMaterial({
-    map: pbr.spruceBranchCard,
-    color: 0xffffff,
-    vertexColors: true,
-    alphaTest: 0.42,
-    side: THREE.DoubleSide,
-    depthWrite: true,
-    roughness: 0.88,
-    metalness: 0.0,
-  });
-  applyWindSwayHook(pineCrownMat, uTime, 0.16, 2.2, 6.0, 'kb-pine-card-sway-v3');
-
-  const pineDepthMat = new THREE.MeshDepthMaterial({
-    depthPacking: THREE.RGBADepthPacking,
-    map: pbr.spruceBranchCard,
-    alphaTest: 0.42,
-    side: THREE.DoubleSide,
-  });
-
-  const ywCrownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.92, metalness: 0.0 });
-  applyWindSwayHook(ywCrownMat, uTime, 0.12, 3.0, 5.0, 'kb-yw-sway-v3');
+  const floraConiferGeo = createConiferPrototype();
+  const floraBroadleafGeo = createBroadleafPrototype();
+  const floraGrassGeo = createGrassTuftPrototype();
+  const floraFlowerGeo = createFlowerPrototype(0xfff8e7);
+  const floraShrubGeo = createShrubPrototype();
+  const floraTreeMat = createWindLambertMaterial(0.11);
+  const floraGrassMat = createWindLambertMaterial(0.24);
+  const floraFlowerMat = createWindLambertMaterial(0.20);
+  const floraShrubMat = createWindLambertMaterial(0.08);
 
   const rockMat = new THREE.MeshStandardMaterial({
     map: pbr.doleriteRock.map,
@@ -618,35 +715,53 @@ export function buildKatbergFoliageScatter(
   });
   applyWindSwayHook(fernMat, uTime, 0.09, 0.05, 0.5, 'kb-fern-card-sway-v3');
 
-  const grassMat = new THREE.MeshStandardMaterial({
-    map: pbr.grassBladeCard,
-    color: 0xffffff,
-    alphaTest: 0.38,
-    side: THREE.DoubleSide,
-    depthWrite: true,
-    roughness: 0.92,
-    metalness: 0.0,
-  });
-  applyWindSwayHook(grassMat, uTime, 0.14, 0.02, 0.55, 'kb-grass-card-sway-v3');
-
   const pebbleMat = new THREE.MeshStandardMaterial({ color: 0x9b8d7a, roughness: 0.92, metalness: 0.0, flatShading: true });
 
-  disposables.push(barkMat, pineCrownMat, pineDepthMat, ywCrownMat, rockMat, fernMat, grassMat, pebbleMat);
+  disposables.push(
+    floraConiferGeo,
+    floraBroadleafGeo,
+    floraGrassGeo,
+    floraFlowerGeo,
+    floraShrubGeo,
+    floraTreeMat,
+    floraGrassMat,
+    floraFlowerMat,
+    floraShrubMat,
+    rockMat,
+    fernMat,
+    pebbleMat
+  );
 
-  addInstanced(createPineTrunkGeo(), barkMat, pineData.length, (i, d) => {
-    const p = pineData[i]; d.position.set(p.x, p.y, p.z); d.rotation.set(p.leanX, p.ry, p.leanZ); d.scale.set(p.sx, p.sy, p.sx);
-  }, true, true, 'katberg-pine-trunks');
-  addInstanced(createBranchedSpruceCrownGeo(), pineCrownMat, pineData.length, (i, d) => {
-    const p = pineData[i]; d.position.set(p.x, p.y, p.z); d.rotation.set(p.leanX, p.ry, p.leanZ); d.scale.set(p.sx, p.sy, p.sx);
-  }, true, true, 'katberg-pine-crowns', pineData.map((p) => p.col), pineDepthMat);
+  const coniferPoints: ScatterPoint[] = pineData.map((p) => ({
+    x: p.x,
+    y: p.y,
+    z: p.z,
+    rotY: p.ry,
+    scaleXZ: p.sx,
+    scaleY: p.sy,
+    colorHex: p.col.getHex(),
+  }));
+  if (coniferPoints.length > 0) {
+    const pineMesh = buildInstancedFlora(floraConiferGeo, floraTreeMat, coniferPoints, true);
+    pineMesh.name = 'katberg-pine-crowns';
+    group.add(pineMesh);
+  }
   for (const p of pineData) colliders.push({ kind: 'circle', x: p.x, z: p.z, radius: 0.34 * p.sx });
 
-  addInstanced(createPineTrunkGeo(), barkMat, canopyData.length, (i, d) => {
-    const p = canopyData[i]; d.position.set(p.x, p.y, p.z); d.rotation.set(p.leanX, p.ry, p.leanZ); d.scale.set(p.sx * 1.15, p.sy, p.sx * 1.15);
-  }, true, true, 'katberg-canopy-trunks');
-  addInstanced(createIndigenousCanopyGeo(), ywCrownMat, canopyData.length, (i, d) => {
-    const p = canopyData[i]; d.position.set(p.x, p.y, p.z); d.rotation.set(p.leanX, p.ry, p.leanZ); d.scale.set(p.sx, p.sy, p.sx);
-  }, true, true, 'katberg-canopy-crowns', canopyData.map((p) => p.col));
+  const canopyPoints: ScatterPoint[] = canopyData.map((p) => ({
+    x: p.x,
+    y: p.y,
+    z: p.z,
+    rotY: p.ry,
+    scaleXZ: p.sx,
+    scaleY: p.sy,
+    colorHex: p.col.getHex(),
+  }));
+  if (canopyPoints.length > 0) {
+    const canopyMesh = buildInstancedFlora(floraBroadleafGeo, floraTreeMat, canopyPoints, true);
+    canopyMesh.name = 'katberg-canopy-crowns';
+    group.add(canopyMesh);
+  }
   for (const p of canopyData) colliders.push({ kind: 'circle', x: p.x, z: p.z, radius: 0.42 * p.sx });
 
   const cliffInst = addInstanced(createDoleriteRockGeo(2.3, 2), rockMat, cliffData.length, (i, d) => {
@@ -664,9 +779,32 @@ export function buildKatbergFoliageScatter(
     const f = fernData[i]; d.position.set(f.x, f.y, f.z); d.rotation.set(0, f.ry, 0); d.scale.setScalar(f.s);
   }, false, true, 'katberg-forest-ferns', fernData.map((f) => f.col));
 
-  addInstanced(createGrassCardTuftGeo(), grassMat, grassData.length, (i, d) => {
-    const g = grassData[i]; d.position.set(g.x, g.y, g.z); d.rotation.set(0, g.ry, 0); d.scale.setScalar(g.s);
-  }, false, true, 'katberg-grass-ferns', grassData.map((g) => g.col));
+  const grassPoints: ScatterPoint[] = grassData.map((g) => ({
+    x: g.x,
+    y: g.y,
+    z: g.z,
+    rotY: g.ry,
+    scaleXZ: g.s,
+    scaleY: g.s * 1.12,
+    colorHex: g.col.getHex(),
+  }));
+  if (grassPoints.length > 0) {
+    const grassMesh = buildInstancedFlora(floraGrassGeo, floraGrassMat, grassPoints, false);
+    grassMesh.name = 'katberg-grass-ferns';
+    group.add(grassMesh);
+  }
+
+  if (flowerPoints.length > 0) {
+    const flowerMesh = buildInstancedFlora(floraFlowerGeo, floraFlowerMat, flowerPoints, false);
+    flowerMesh.name = 'katberg-wildflowers';
+    group.add(flowerMesh);
+  }
+
+  if (shrubPoints.length > 0) {
+    const shrubMesh = buildInstancedFlora(floraShrubGeo, floraShrubMat, shrubPoints, false);
+    shrubMesh.name = 'katberg-biome-shrubs';
+    group.add(shrubMesh);
+  }
 
   addInstanced(new THREE.DodecahedronGeometry(1.0, 0), pebbleMat, pebbleData.length, (i, d) => {
     const p = pebbleData[i]; d.position.set(p.x, p.y, p.z); d.rotation.set(p.rx, p.ry, p.rz); d.scale.set(p.sx, p.sy, p.sz);
@@ -681,6 +819,7 @@ export function buildKatbergFoliageScatter(
       canopyTrees: canopyData.length,
       ferns: fernData.length,
       grassTufts: grassData.length,
+      wildflowers: flowerPoints.length,
       boulders: boulderData.length,
       cliffs: cliffData.length,
       pebbles: pebbleData.length,

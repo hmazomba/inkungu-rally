@@ -653,96 +653,95 @@ export class RallyTrack {
     let height = interpY;
     const fw = fordWeight(interpDist);
     const visualHalfW = fw > 0.01 ? THREE.MathUtils.lerp(3.6, halfW, fw) : 3.6;
-    const trenchWidth = visualHalfW + 1.15;
     const alongStart =
       chosen.iA === 0 && u < 0.001
         ? (x - sA.position.x) * sA.tangent.x + (z - sA.position.z) * sA.tangent.z
         : 0;
-    const inRoadTrench = includeRoadTrench && absLat <= trenchWidth && (chosen.iA > 0 || u >= 0.001 || alongStart >= -28);
+    const trenchMask = includeRoadTrench && (chosen.iA > 0 || u >= 0.001 || alongStart >= -28);
 
-    if (inRoadTrench) {
-      // Deep enough below road ribbon (+0.08..0.11m) that coarse terrain triangles never poke through
-      height = interpY - 0.95;
-    } else {
-      const refEdge = includeRoadTrench ? trenchWidth : visualHalfW;
-      const outside =
-        chosen.iA === 0 && u < 0.001 && alongStart < -28
-          ? Math.max(absLat - refEdge, -28 - alongStart)
-          : Math.max(0, absLat - refEdge);
-      const blend = THREE.MathUtils.smoothstep(outside, 0, 14);
-      const sideBlend = THREE.MathUtils.smoothstep(lateral, -6, 6);
-      const shoulderDrop = includeRoadTrench ? 1 : THREE.MathUtils.smoothstep(outside, 0, 3.6);
-      const baseY = interpY - 0.06 * shoulderDrop;
-      const gullyNoise = fbm2D(x * 0.014, z * 0.014, 3);
-      const gullyCrease = 1 - THREE.MathUtils.smoothstep(Math.abs(gullyNoise - 0.5), 0.02, 0.14);
+    const outside =
+      chosen.iA === 0 && u < 0.001 && alongStart < -28
+        ? Math.max(absLat - visualHalfW, -28 - alongStart)
+        : Math.max(0, absLat - visualHalfW);
+    const blend = THREE.MathUtils.smoothstep(outside, 0, 14);
+    const sideBlend = THREE.MathUtils.smoothstep(lateral, -6, 6);
+    const shoulderDrop = THREE.MathUtils.smoothstep(outside, 0, 3.6);
+    const baseY = interpY - 0.06 * shoulderDrop;
+    const gullyNoise = fbm2D(x * 0.014, z * 0.014, 3);
+    const gullyCrease = 1 - THREE.MathUtils.smoothstep(Math.abs(gullyNoise - 0.5), 0.02, 0.14);
 
-      const evalDriftH = () => {
-        const upH = Math.min(18, outside * 0.38);
-        const downH = -Math.min(6, outside * 0.12);
-        let h = baseY + THREE.MathUtils.lerp(downH, upH, sideBlend) * blend + ridgeNoise * 0.35 * blend;
-        const distFromFord = Math.hypot(x - this.driftOrigin.x, z - this.driftOrigin.z);
-        if (distFromFord < 68) {
-          const rInfo = this.getRiverDistance(x, z);
-          const endFade =
-            THREE.MathUtils.smoothstep(rInfo.t, 0.02, 0.14) *
-            (1 - THREE.MathUtils.smoothstep(rInfo.t, 0.86, 0.98));
-          const bankOuter = this.riverSpec.halfWidth + this.riverSpec.bankBlend + 12.0;
-          const bankMask =
-            (1 - THREE.MathUtils.smoothstep(rInfo.dist, this.riverSpec.halfWidth + 4.5, bankOuter)) *
-            endFade;
-          if (bankMask > 0.001) {
-            const minBankHeight = Math.max(h, this.riverSpec.waterY + 0.78);
-            const bankedHeight = THREE.MathUtils.lerp(h, minBankHeight, bankMask);
-            const carvedHeight = carveRiverChannel(bankedHeight, rInfo.dist, this.riverSpec);
-            h = THREE.MathUtils.lerp(h, carvedHeight, endFade);
-          }
+    const evalDriftH = () => {
+      const upH = Math.min(18, outside * 0.38);
+      const downH = -Math.min(6, outside * 0.12);
+      let h = baseY + THREE.MathUtils.lerp(downH, upH, sideBlend) * blend + ridgeNoise * 0.35 * blend;
+      const distFromFord = Math.hypot(x - this.driftOrigin.x, z - this.driftOrigin.z);
+      if (distFromFord < 68) {
+        const rInfo = this.getRiverDistance(x, z);
+        const endFade =
+          THREE.MathUtils.smoothstep(rInfo.t, 0.02, 0.14) *
+          (1 - THREE.MathUtils.smoothstep(rInfo.t, 0.86, 0.98));
+        const bankOuter = this.riverSpec.halfWidth + this.riverSpec.bankBlend + 12.0;
+        const bankMask =
+          (1 - THREE.MathUtils.smoothstep(rInfo.dist, this.riverSpec.halfWidth + 4.5, bankOuter)) *
+          endFade;
+        if (bankMask > 0.001) {
+          const minBankHeight = Math.max(h, this.riverSpec.waterY + 0.78);
+          const bankedHeight = THREE.MathUtils.lerp(h, minBankHeight, bankMask);
+          const carvedHeight = carveRiverChannel(bankedHeight, rInfo.dist, this.riverSpec);
+          h = THREE.MathUtils.lerp(h, carvedHeight, endFade);
         }
-        return h;
-      };
-
-      const afroBroad = (fbm2D(x * 0.0022, z * 0.0022, 4) - 0.5) * 44;
-      const afroMid = (fbm2D(x * 0.0075, z * 0.0075, 3) - 0.5) * 14;
-      const afroMicro = (fbm2D(x * 0.022, z * 0.022, 2) - 0.5) * 2.6;
-      const afroHills = afroBroad + afroMid + afroMicro;
-      const hillFade = THREE.MathUtils.smoothstep(outside, 0, 26);
-
-      const evalSwitchbacksH = () => {
-        const upH = Math.min(28, outside * 0.34);
-        const downH = -Math.min(Math.max(4, interpY - 1.5), outside * 0.22);
-        return (
-          baseY +
-          THREE.MathUtils.lerp(downH, upH, sideBlend) * blend +
-          afroHills * 0.65 * hillFade -
-          gullyCrease * 1.4 * THREE.MathUtils.smoothstep(outside, 6, 26)
-        );
-      };
-
-      const evalForestH = () => {
-        const rollWave = THREE.MathUtils.smoothstep(fbm2D(x * 0.0035, z * 0.0035, 2), 0.2, 0.8);
-        const upH = Math.min(24, outside * 0.32);
-        const downH = Math.min(12, outside * 0.16) * THREE.MathUtils.lerp(-0.4, 0.8, rollWave);
-        return (
-          baseY +
-          THREE.MathUtils.lerp(downH, upH, sideBlend) * blend +
-          afroHills * 0.72 * hillFade -
-          gullyCrease * 1.2 * THREE.MathUtils.smoothstep(outside, 6, 26)
-        );
-      };
-
-      // Smooth 40m transitions across sector boundaries (265m drift->switchbacks, 1265m sawmill->forest)
-      const wSwitch = THREE.MathUtils.smoothstep(interpDist, 245, 285);
-      const wForest = THREE.MathUtils.smoothstep(interpDist, 1245, 1285);
-      if (wSwitch <= 0.001) {
-        height = evalDriftH();
-      } else if (wSwitch < 0.999) {
-        height = THREE.MathUtils.lerp(evalDriftH(), evalSwitchbacksH(), wSwitch);
-      } else if (wForest <= 0.001) {
-        height = evalSwitchbacksH();
-      } else if (wForest < 0.999) {
-        height = THREE.MathUtils.lerp(evalSwitchbacksH(), evalForestH(), wForest);
-      } else {
-        height = evalForestH();
       }
+      return h;
+    };
+
+    const afroBroad = (fbm2D(x * 0.0022, z * 0.0022, 4) - 0.5) * 44;
+    const afroMid = (fbm2D(x * 0.0075, z * 0.0075, 3) - 0.5) * 14;
+    const afroMicro = (fbm2D(x * 0.022, z * 0.022, 2) - 0.5) * 2.6;
+    const afroHills = afroBroad + afroMid + afroMicro;
+    const hillFade = THREE.MathUtils.smoothstep(outside, 0, 26);
+
+    const evalSwitchbacksH = () => {
+      const upH = Math.min(28, outside * 0.34);
+      const downH = -Math.min(Math.max(4, interpY - 1.5), outside * 0.22);
+      return (
+        baseY +
+        THREE.MathUtils.lerp(downH, upH, sideBlend) * blend +
+        afroHills * 0.65 * hillFade -
+        gullyCrease * 1.4 * THREE.MathUtils.smoothstep(outside, 6, 26)
+      );
+    };
+
+    const evalForestH = () => {
+      const rollWave = THREE.MathUtils.smoothstep(fbm2D(x * 0.0035, z * 0.0035, 2), 0.2, 0.8);
+      const upH = Math.min(24, outside * 0.32);
+      const downH = Math.min(12, outside * 0.16) * THREE.MathUtils.lerp(-0.4, 0.8, rollWave);
+      return (
+        baseY +
+        THREE.MathUtils.lerp(downH, upH, sideBlend) * blend +
+        afroHills * 0.72 * hillFade -
+        gullyCrease * 1.2 * THREE.MathUtils.smoothstep(outside, 6, 26)
+      );
+    };
+
+    // Smooth 40m transitions across sector boundaries (265m drift->switchbacks, 1265m sawmill->forest)
+    const wSwitch = THREE.MathUtils.smoothstep(interpDist, 245, 285);
+    const wForest = THREE.MathUtils.smoothstep(interpDist, 1245, 1285);
+    if (wSwitch <= 0.001) {
+      height = evalDriftH();
+    } else if (wSwitch < 0.999) {
+      height = THREE.MathUtils.lerp(evalDriftH(), evalSwitchbacksH(), wSwitch);
+    } else if (wForest <= 0.001) {
+      height = evalSwitchbacksH();
+    } else if (wForest < 0.999) {
+      height = THREE.MathUtils.lerp(evalSwitchbacksH(), evalForestH(), wForest);
+    } else {
+      height = evalForestH();
+    }
+
+    if (trenchMask && absLat <= visualHalfW + 4.5) {
+      const recessBlend = THREE.MathUtils.smoothstep(absLat, visualHalfW + 0.6, visualHalfW + 4.5);
+      const targetY = interpY - 0.18;
+      height = Math.min(height, THREE.MathUtils.lerp(targetY, height, recessBlend));
     }
 
     return {

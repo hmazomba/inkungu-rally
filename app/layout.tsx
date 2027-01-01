@@ -1,24 +1,34 @@
 import type { Metadata } from 'next';
-import { Barlow_Condensed, Plus_Jakarta_Sans, JetBrains_Mono } from 'next/font/google';
+import localFont from 'next/font/local';
 import './globals.css';
 
-const barlowCondensed = Barlow_Condensed({
-  subsets: ['latin'],
-  weight: ['600', '700', '800'],
-  style: ['normal', 'italic'],
+const barlowCondensed = localFont({
+  src: [
+    { path: './fonts/barlow-condensed-600.woff2', weight: '600', style: 'normal' },
+    { path: './fonts/barlow-condensed-700.woff2', weight: '700', style: 'normal' },
+    { path: './fonts/barlow-condensed-800.woff2', weight: '800', style: 'normal' },
+    { path: './fonts/barlow-condensed-600-italic.woff2', weight: '600', style: 'italic' },
+    { path: './fonts/barlow-condensed-700-italic.woff2', weight: '700', style: 'italic' },
+    { path: './fonts/barlow-condensed-800-italic.woff2', weight: '800', style: 'italic' },
+  ],
   variable: '--font-display',
+  display: 'swap',
 });
 
-const plusJakarta = Plus_Jakarta_Sans({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
+const plusJakarta = localFont({
+  src: './fonts/plus-jakarta-sans-var.woff2',
+  weight: '400 700',
+  style: 'normal',
   variable: '--font-sans',
+  display: 'swap',
 });
 
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ['latin'],
-  weight: ['500', '700'],
+const jetbrainsMono = localFont({
+  src: './fonts/jetbrains-mono-var.woff2',
+  weight: '500 700',
+  style: 'normal',
   variable: '--font-mono',
+  display: 'swap',
 });
 
 export const metadata: Metadata = {

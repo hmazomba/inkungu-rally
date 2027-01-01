@@ -240,3 +240,67 @@ export function scalarFieldToDataTexture(
   tex.needsUpdate = true;
   return tex;
 }
+
+import { perlinFbm, sampleGrassBiome } from './PerlinNoise';
+
+/** World-space frequency for bare-dirt vs. lush grass biome patches (matched identically across terrain & 3D blades). */
+export const BIOME_PATCH_FREQ = 0.024;
+/** World-space frequency for tall pine plantation macro-zones (matched identically across CPU & shaders). */
+export const BIOME_FOREST_FREQ = 0.018;
+/** Threshold below which grass fades out for bare ochre-earth clearings. */
+export const BIOME_DIRT_THRESHOLD = 0.36;
+/** Threshold above which grass reaches full lush density. */
+export const BIOME_GRASS_FULL_THRESHOLD = 0.64;
+/** Threshold above which dense tall pine plantations spawn. */
+export const BIOME_FOREST_THRESHOLD = 0.56;
+
+export interface BiomeMask {
+  dirt01: number;       // 0..1 bare earth / exposed soil clearing
+  grass01: number;      // 0..1 lush wind-swept meadow grass density
+  shrub01: number;      // 0..1 thick edge/gully shrub density
+  pineForest01: number; // 0..1 tall conifer plantation density
+}
+
+function clamp01(x: number): number {
+  return x < 0 ? 0 : x > 1 ? 1 : x;
+}
+
+function smoothstepRange(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Shared deterministic biome classifier anchored to true 2D gradient Perlin fBm (`sampleGrassBiome`).
+ * - grass01: 0 (bare ochre earth clearing) -> 1 (dense lush olive meadow)
+ * - dirt01: 1 - grass01 (exact complement for terrain vertex colors and foliage cull checks)
+ * - pineForest01: macro conifer plantation Perlin noise at 0.018 freq (> 0.56 dense stands)
+ * - shrub01: thick dark-olive shrub belts hugging forest edges and dirt-to-meadow transitions
+ */
+export function sampleBiomeMask(x: number, z: number): BiomeMask {
+  const grass01 = sampleGrassBiome(x, z);
+  const dirt01 = 1 - grass01;
+
+  const forestNoise = clamp01(0.5 + 0.72 * perlinFbm(x * BIOME_FOREST_FREQ + 31.7, z * BIOME_FOREST_FREQ - 17.3, 2));
+  const gullyNoise = clamp01(0.5 + 0.72 * perlinFbm(x * 0.014, z * 0.014, 2));
+
+  const pineForest01 = forestNoise;
+
+  // Forest-edge transition band + gully margins + grass/dirt edge feather
+  const forestEdgeBand =
+    smoothstepRange(0.38, 0.46, forestNoise) *
+    (1 - smoothstepRange(0.54, 0.63, forestNoise));
+  const gullyBand = 1 - smoothstepRange(0.02, 0.14, Math.abs(gullyNoise - 0.5));
+  const grassTransitionBand =
+    smoothstepRange(0.15, 0.42, grass01) *
+    (1 - smoothstepRange(0.62, 0.90, grass01));
+  // Keep bare dirt clearings strictly clear of shrubs
+  const notBareDirt = smoothstepRange(0.18, 0.36, grass01);
+
+  const shrub01 = clamp01(
+    Math.max(forestEdgeBand, gullyBand * 0.72, grassTransitionBand * 0.68) * notBareDirt
+  );
+
+  return { dirt01, grass01, shrub01, pineForest01 };
+}
+

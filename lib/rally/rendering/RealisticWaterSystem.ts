@@ -782,6 +782,8 @@ export function createRealisticWaterSystem(
     renderer.xr.enabled = false;
 
     try {
+      uniforms.uCameraNear.value = camera.near;
+      uniforms.uCameraFar.value = camera.far;
       // 1. Half-res linear HDR refraction pass WITH DepthTexture
       renderer.setRenderTarget(refractRT);
       renderer.clear(true, true, false);

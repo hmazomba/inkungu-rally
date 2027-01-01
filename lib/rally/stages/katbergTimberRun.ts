@@ -1190,34 +1190,22 @@ export class KatbergTrack {
     const halfW = p.halfW;
     const absLat = Math.abs(p.lateral);
     const roadY = p.roadY;
+    const interp = this.getSampleAtDistance(p.interpDist);
 
-    // Anti-bury guardrail (when includeRoadTrench=true): recess terrain vertices smoothly to roadY - 0.16m
-    // across roadHalfWidth + 0.6m with a tight 0.75m shoulder transition.
-    // When includeRoadTrench=false (physics & drivable ground), never dip into the recess bed.
-    const recessY = includeRoadTrench ? roadY - 0.16 : roadY;
-    const shoulderBlend = THREE.MathUtils.smoothstep(absLat, halfW + 0.6, halfW + 1.35);
-
-    if (shoulderBlend <= 0.001) {
-      this._terrainOut.height = recessY;
-      this._terrainOut.roadDist = absLat;
-      return this._terrainOut;
-    }
-
-    // Continuous rounded Afromontane highland hills — ZERO sideSign (+1/-1) cliffs or discontinuous flips
+    // Natural mountain elevation from sample elevation along the stage (converted to world Y) plus continuous rolling hills
+    const baseElevY = (interp.elevationM - KATBERG_START_ELEV_M) * WORLD_ELEV_SCALE;
     const broadHills = (fbm2D(x * 0.0018, z * 0.0018, 4) - 0.5) * 42;
     const midRolls = (fbm2D(x * 0.0055, z * 0.0055, 3) - 0.5) * 14;
     const microRolls = (fbm2D(x * 0.016, z * 0.016, 2) - 0.5) * 2.4;
-    const hillOffset = broadHills + midRolls + microRolls;
+    const naturalY = baseElevY + broadHills + midRolls + microRolls;
 
-    // Smooth lateral cross-fade from road edge elevation into continuous rolling hills (no sign jump!)
-    const hillRamp = THREE.MathUtils.smoothstep(absLat, halfW + 0.6, halfW + 32.0);
-    const baseRoadY = includeRoadTrench ? roadY - 0.08 : roadY;
-    const gentleRise = Math.min(18, Math.max(0, absLat - halfW - 6) * 0.14);
-    const naturalY = baseRoadY + (hillOffset + gentleRise * (fbm2D(x * 0.003, z * 0.003, 2) - 0.25)) * hillRamp;
+    // Shoulder / verge blending: transition smoothly from roadY (with optional trench recess) to naturalY over [halfW + 0.6, halfW + 12.0]
+    const recessY = includeRoadTrench ? roadY - 0.16 : roadY;
+    const shoulderBlend = THREE.MathUtils.smoothstep(absLat, halfW + 0.6, halfW + 12.0);
 
-    this._terrainOut.height = includeRoadTrench
-      ? THREE.MathUtils.lerp(recessY, naturalY, shoulderBlend)
-      : naturalY;
+    const height = THREE.MathUtils.lerp(recessY, naturalY, shoulderBlend);
+
+    this._terrainOut.height = height;
     this._terrainOut.roadDist = absLat;
     return this._terrainOut;
   }

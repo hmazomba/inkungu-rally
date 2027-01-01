@@ -436,15 +436,15 @@ export function addStartFinishFlankProps(
     : [
         [-10, -1, 0xb03a2e],
         [-10, 1, 0xb03a2e],
-        [-4, -1, 0xe0a82e],
-        [-4, 1, 0xe0a82e],
-        [8, -1, 0xb03a2e],
-        [8, 1, 0xb03a2e],
+        [1.5, -1, 0xe0a82e],
+        [1.5, 1, 0xe0a82e],
+        [9.5, -1, 0xb03a2e],
+        [9.5, 1, 0xb03a2e],
       ];
 
   for (const [dOff, side, color] of offsets) {
     const sample = track.getSampleAtDistance(Math.max(0, Math.min(track.samples[track.samples.length - 1].distance, distanceM + dOff)));
-    const lat = side * (halfWidth + 2.25);
+    const lat = side * (halfWidth + 2.75);
     const fx = sample.position.x + sample.right.x * lat;
     const fz = sample.position.z + sample.right.z * lat;
     const fy = groundHeightAt ? groundHeightAt(fx, fz) : track.getTerrainHeight(fx, fz, false).height;

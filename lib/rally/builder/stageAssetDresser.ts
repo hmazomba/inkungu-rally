@@ -31,7 +31,22 @@ import type { ConditionedSample } from './rallySplineConditioner';
 import { resolveBiomeProfile, type BiomeProfile } from '../rendering/BiomeProfiles';
 import { createKatbergPBRLibrary } from '../rendering/ProceduralPBRTextures';
 import { applyKatbergTerrainAntiTileAndHeightFog } from '../rendering/AtmosphereAndSky';
-import { createBranchedSpruceCrownGeo } from '../rendering/FoliageScatter';
+import {
+  buildInstancedFlora,
+  createBroadleafPrototype,
+  createConiferPrototype,
+  createFlowerPrototype,
+  createGrassTuftPrototype,
+  createShrubPrototype,
+  createWindLambertMaterial,
+  type ScatterPoint,
+} from '../rendering/ProceduralFlora';
+import { sampleBiomeMask } from '../rendering/ProceduralNoise';
+import { sampleGrassBiome } from '../rendering/PerlinNoise';
+import {
+  createInstancedBladeField,
+  type InstancedBladeField,
+} from '../rendering/InstancedBladeField';
 import { bakeStaticTerrainLightMap } from '../rendering/LightBaker';
 import { createQuantizationStats, quantizeStaticGeometry, type QuantizationStats } from '../rendering/MeshQuantizer';
 import { acquireTrimSheetAtlas } from '../rendering/TrimSheetAtlas';
@@ -42,6 +57,10 @@ import {
   createSurfaceGroundSampler,
   type ShoulderApronRow,
 } from '../rendering/RoadAndShoulderBuilder';
+import {
+  applyRoadEdgeAlphaFeather,
+  createShoulderPebbleGeometry,
+} from '../rendering/RoadRibbonMaterial';
 import type { GraphicsTierConfig } from '../rendering/types';
 
 export interface DressedAssetCounts {
@@ -154,6 +173,7 @@ export interface CustomStageWorldHandles {
   addWaterRipple: (x: number, z: number, intensity: number) => void;
   resetWaterRipples: () => void;
   disposeEnvironment: () => void;
+  bladeField?: InstancedBladeField;
   dispose: () => void;
 }
 
@@ -621,11 +641,11 @@ export function buildCustomStageWorld(
   let plantingAudit: PlantingAudit | null = null;
 
   // ── 1. Synced BackSide Sky Dome ──
-  // Radius must stay under camera.far (2500) × 0.85 = 2125 — a dome bigger than
+  // Radius must stay under camera.far (4000) × 0.85 = 3400 — a dome bigger than
   // the far plane gets its far hemisphere clipped and the sky punches through to
   // the background colour at oblique angles. Recentered on the CAMERA every frame
   // (updateAtmosphere receives the car pos; the viewport passes camera.position).
-  const skyGeo = new THREE.SphereGeometry(2100, 32, 20);
+  const skyGeo = new THREE.SphereGeometry(3300, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -651,6 +671,7 @@ export function buildCustomStageWorld(
   const ribbonPos: number[] = [];
   const ribbonCol: number[] = [];
   const ribbonUv: number[] = [];
+  const ribbonEdgeU: number[] = [];
   const ribbonIdx: number[] = [];
   const colTmp = new THREE.Color();
   const colsPerRow = 5; // outerL skirt, edgeL, center, edgeR, outerR skirt
@@ -847,9 +868,9 @@ export function buildCustomStageWorld(
       );
     }
 
-    // Terrain-hugging outer shoulder skirt (replaces the old floating -0.75m cake-slice walls)
-    const skirtOutL = s.turnSign < 0 && kappa > 0.07 ? 0.22 : 0.55;
-    const skirtOutR = s.turnSign > 0 && kappa > 0.07 ? 0.22 : 0.55;
+    // Terrain-hugging widened outer shoulder skirt (+0.9m feathered wing for organic alpha breakup)
+    const skirtOutL = s.turnSign < 0 && kappa > 0.07 ? 0.75 : 1.45;
+    const skirtOutR = s.turnSign > 0 && kappa > 0.07 ? 0.75 : 1.45;
     let slx = lx - ux * skirtOutL;
     let slz = lz - uz * skirtOutL;
     let srx = rxp + ux * skirtOutR;
@@ -923,12 +944,16 @@ export function buildCustomStageWorld(
       [srx, srY, srz, 1.0, 0.94],
     ];
 
+    const edgeURow: readonly number[] = s.isBridge
+      ? [0.5, 0.5, 0.5, 0.5, 0.5]
+      : [0.0, 0.24, 0.5, 0.76, 1.0];
     for (let c = 0; c < colsPerRow; c++) {
       const [px, py, pz, u, shade] = pts[c];
       ribbonPos.push(px, py, pz);
-      // Keep vertex color continuous across the verge so the per-pixel fBm shader blend has zero crease
+      // Keep vertex color continuous across the verge so the feathered alpha transition has zero crease
       ribbonCol.push(colTmp.r * shade, colTmp.g * shade, colTmp.b * shade);
       ribbonUv.push(u, vBase);
+      ribbonEdgeU.push(edgeURow[c]);
     }
 
     if (i > 0) {
@@ -994,6 +1019,7 @@ export function buildCustomStageWorld(
   roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(ribbonPos, 3));
   roadGeo.setAttribute('color', new THREE.Float32BufferAttribute(ribbonCol, 3));
   roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(ribbonUv, 2));
+  roadGeo.setAttribute('aRoadEdgeU', new THREE.Float32BufferAttribute(ribbonEdgeU, 1));
   roadGeo.setIndex(ribbonIdx);
   roadGeo.computeVertexNormals();
   quantizeStaticGeometry(roadGeo, { stats: quantStats });
@@ -1015,19 +1041,12 @@ export function buildCustomStageWorld(
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  applySurfaceDetail(roadMaterial, 0.52, 0.28, {
-    edgeFeather: {
-      soilHex: biome.terrain.vergeHumusHex,
-      grassHexA: biome.terrain.forestFloorHex,
-      grassHexB: biome.terrain.sunlitGrassHex,
-      detailMeanByte: biome.terrain.detailMeanByte,
-      edgeU: 0.11,
-    },
-  });
+  applySurfaceDetail(roadMaterial, 0.52, 0.28);
   const roadMesh = new THREE.Mesh(roadGeo, roadMaterial);
   roadMesh.name = 'custom-road-ribbon';
   roadMesh.castShadow = false;
   roadMesh.receiveShadow = true;
+  applyRoadEdgeAlphaFeather(roadMaterial, roadMesh, { renderOrder: -5 });
   root.add(roadMesh);
   disposables.push(roadGeo, roadMaterial);
 
@@ -1064,7 +1083,7 @@ export function buildCustomStageWorld(
     fog: true,
     side: THREE.FrontSide,
   });
-  applyKatbergTerrainAntiTileAndHeightFog(terrainMat, biome.fog.heightBaseY, biome.fog.heightFalloffM);
+  applyKatbergTerrainAntiTileAndHeightFog(terrainMat, biome.fog.heightBaseY, biome.fog.heightFalloffM, true);
   disposables.push(terrainMat);
 
   const CHUNK_SIZE = 128;
@@ -1073,19 +1092,46 @@ export function buildCustomStageWorld(
   const activeChunkKeys = new Set<string>();
   const chunkKey = (gx: number, gz: number) => `${gx},${gz}`;
 
-  // Mark every 128m chunk within 150m of the road spline so the entire corridor + flanking hills are filled seamlessly
-  for (let i = 0; i < samples.length; i += 4) {
+  // Mark every 128m chunk within 160m of the road spline so the entire corridor + flanking hills are filled seamlessly
+  for (let i = 0; i < samples.length; i += 2) {
     const s = samples[i];
-    const cx0 = Math.floor((s.x - 150) / CHUNK_SIZE);
-    const cx1 = Math.floor((s.x + 150) / CHUNK_SIZE);
-    const cz0 = Math.floor((s.z - 150) / CHUNK_SIZE);
-    const cz1 = Math.floor((s.z + 150) / CHUNK_SIZE);
+    const cx0 = Math.floor((s.x - 160) / CHUNK_SIZE);
+    const cx1 = Math.floor((s.x + 160) / CHUNK_SIZE);
+    const cz0 = Math.floor((s.z - 160) / CHUNK_SIZE);
+    const cz1 = Math.floor((s.z + 160) / CHUNK_SIZE);
     for (let gx = cx0; gx <= cx1; gx++) {
       for (let gz = cz0; gz <= cz1; gz++) {
         activeChunkKeys.add(chunkKey(gx, gz));
       }
     }
   }
+
+  // Close 1-chunk interior pockets inside hairpin loops / switchbacks so ridges stay solid
+  const pocketFills: string[] = [];
+  const candidateVoidKeys = new Set<string>();
+  for (const ck of activeChunkKeys) {
+    const [gxStr, gzStr] = ck.split(',');
+    const gx = Number(gxStr);
+    const gz = Number(gzStr);
+    for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+      const nk = chunkKey(gx + dx, gz + dz);
+      if (!activeChunkKeys.has(nk)) candidateVoidKeys.add(nk);
+    }
+  }
+  for (const vk of candidateVoidKeys) {
+    const [gxStr, gzStr] = vk.split(',');
+    const gx = Number(gxStr);
+    const gz = Number(gzStr);
+    const hasW = activeChunkKeys.has(chunkKey(gx - 1, gz));
+    const hasE = activeChunkKeys.has(chunkKey(gx + 1, gz));
+    const hasS = activeChunkKeys.has(chunkKey(gx, gz - 1));
+    const hasN = activeChunkKeys.has(chunkKey(gx, gz + 1));
+    const count = (hasW ? 1 : 0) + (hasE ? 1 : 0) + (hasS ? 1 : 0) + (hasN ? 1 : 0);
+    if (count >= 3 || (hasW && hasE) || (hasS && hasN)) {
+      pocketFills.push(vk);
+    }
+  }
+  for (const pk of pocketFills) activeChunkKeys.add(pk);
 
   // Exact shared chunk index buffer (CCW upward winding -> verified +Y normals under FrontSide)
   const sharedChunkIdx: number[] = [];
@@ -1105,6 +1151,7 @@ export function buildCustomStageWorld(
   let terrainMinY = Infinity;
   let terrainMaxY = -Infinity;
   let maxNeighborDeltaM = 0;
+  const CHUNK_SKIRT_DROP_M = 16.0;
 
   // Deterministic height cache across shared chunk borders so neighboring vertices are bit-identical
   const chunkHCache = new Map<number, number>();
@@ -1120,13 +1167,18 @@ export function buildCustomStageWorld(
 
   for (const ck of activeChunkKeys) {
     const [gxStr, gzStr] = ck.split(',');
-    const originX = Number(gxStr) * CHUNK_SIZE;
-    const originZ = Number(gzStr) * CHUNK_SIZE;
-    const cPos = new Float32Array(rowVerts * rowVerts * 3);
-    const cUv = new Float32Array(rowVerts * rowVerts * 2);
-    const cUv1 = new Float32Array(rowVerts * rowVerts * 2);
-    const cCol = new Float32Array(rowVerts * rowVerts * 3);
-    const hGrid = new Float32Array(rowVerts * rowVerts);
+    const gx = Number(gxStr);
+    const gz = Number(gzStr);
+    const originX = gx * CHUNK_SIZE;
+    const originZ = gz * CHUNK_SIZE;
+    const topVertCount = rowVerts * rowVerts;
+    const cPos = new Float32Array(topVertCount * 3);
+    const cUv = new Float32Array(topVertCount * 2);
+    const cUv1 = new Float32Array(topVertCount * 2);
+    const cCol = new Float32Array(topVertCount * 3);
+    const cLatOffset = new Float32Array(topVertCount);
+    const cGrassMask = new Float32Array(topVertCount);
+    const hGrid = new Float32Array(topVertCount);
     const spanX = Math.max(10, tMaxX - tMinX);
     const spanZ = Math.max(10, tMaxZ - tMinZ);
 
@@ -1159,6 +1211,7 @@ export function buildCustomStageWorld(
         const lc = sampleLandcoverAt(wx, wz);
         const macroNoise = fbm2D(wx * 0.018, wz * 0.018, 2) * 0.5 + 0.5;
         const microNoise = fbm2D(wx * 0.06, wz * 0.06, 2) * 0.5 + 0.5;
+        const biomeDirt = 1 - sampleGrassBiome(wx, wz);
         if (lc === 'forest_pine') {
           _color.setHex(biome.terrain.forestFloorHex).lerp(new THREE.Color(biome.terrain.sunlitGrassHex), microNoise * 0.4);
         } else if (lc === 'wood_indigenous') {
@@ -1172,21 +1225,133 @@ export function buildCustomStageWorld(
         } else {
           _color.setHex(biome.terrain.forestFloorHex).lerp(new THREE.Color(biome.terrain.sunlitGrassHex), macroNoise * 0.72);
         }
+        if (lc !== 'wetland' && lc !== 'rock_scree' && biomeDirt > 0.01) {
+          _color.lerp(new THREE.Color(0x9e7d52), biomeDirt * 0.86);
+        }
         const vary = (microNoise - 0.5) * 0.07;
         _color.offsetHSL(0, 0, vary);
         cCol[vi * 3] = _color.r;
         cCol[vi * 3 + 1] = _color.g;
         cCol[vi * 3 + 2] = _color.b;
+        const tProj = track.projectXZ(wx, wz);
+        const latPast = Math.abs(tProj.lateral) - tProj.sample.width * 0.5;
+        cLatOffset[vi] = latPast;
+        const rockClear = lc === 'rock_scree' ? 0.12 : 1.0;
+        cGrassMask[vi] =
+          THREE.MathUtils.smoothstep(latPast, 0.05, 0.95) *
+          rockClear *
+          (track.isRoadsidePositionClear(wx, wz, 0.05) ? 1 : 0);
       }
     }
 
+    // Compute smooth terrain normals on the top grid BEFORE appending exposed border skirts
     const cGeo = new THREE.BufferGeometry();
     cGeo.setAttribute('position', new THREE.BufferAttribute(cPos, 3));
-    cGeo.setAttribute('uv', new THREE.BufferAttribute(cUv, 2));
-    cGeo.setAttribute('uv1', new THREE.BufferAttribute(cUv1, 2));
-    cGeo.setAttribute('color', new THREE.BufferAttribute(cCol, 3));
     cGeo.setIndex(sharedChunkIdx);
     cGeo.computeVertexNormals();
+    const topNormAttr = cGeo.getAttribute('normal') as THREE.BufferAttribute;
+    const topNorm = topNormAttr.array as Float32Array;
+    for (let vi = 0; vi < topVertCount; vi++) {
+      cGrassMask[vi] *= THREE.MathUtils.smoothstep(topNormAttr.getY(vi), 0.66, 0.84);
+    }
+
+    const exposedW = !activeChunkKeys.has(chunkKey(gx - 1, gz));
+    const exposedE = !activeChunkKeys.has(chunkKey(gx + 1, gz));
+    const exposedS = !activeChunkKeys.has(chunkKey(gx, gz - 1));
+    const exposedN = !activeChunkKeys.has(chunkKey(gx, gz + 1));
+    const exposedSides = (exposedW ? 1 : 0) + (exposedE ? 1 : 0) + (exposedS ? 1 : 0) + (exposedN ? 1 : 0);
+
+    if (exposedSides === 0) {
+      cGeo.setAttribute('uv', new THREE.BufferAttribute(cUv, 2));
+      cGeo.setAttribute('uv1', new THREE.BufferAttribute(cUv1, 2));
+      cGeo.setAttribute('color', new THREE.BufferAttribute(cCol, 3));
+      cGeo.setAttribute('aLatOffset', new THREE.BufferAttribute(cLatOffset, 1));
+      cGeo.setAttribute('aGrassMask', new THREE.BufferAttribute(cGrassMask, 1));
+    } else {
+      const skirtVerts = exposedSides * rowVerts;
+      const totalVerts = topVertCount + skirtVerts;
+      const fullPos = new Float32Array(totalVerts * 3);
+      const fullNorm = new Float32Array(totalVerts * 3);
+      const fullUv = new Float32Array(totalVerts * 2);
+      const fullUv1 = new Float32Array(totalVerts * 2);
+      const fullCol = new Float32Array(totalVerts * 3);
+      const fullLat = new Float32Array(totalVerts);
+      const fullMask = new Float32Array(totalVerts);
+      fullPos.set(cPos);
+      fullNorm.set(topNorm);
+      fullUv.set(cUv);
+      fullUv1.set(cUv1);
+      fullCol.set(cCol);
+      fullLat.set(cLatOffset);
+      fullMask.set(cGrassMask);
+
+      const fullIdx = sharedChunkIdx.slice();
+      let nextV = topVertCount;
+
+      const appendSkirtEdge = (topIndices: number[], flipWinding: boolean) => {
+        const baseSkirt = nextV;
+        for (let k = 0; k < topIndices.length; k++) {
+          const tv = topIndices[k];
+          const sv = baseSkirt + k;
+          fullPos[sv * 3] = cPos[tv * 3];
+          fullPos[sv * 3 + 1] = cPos[tv * 3 + 1] - CHUNK_SKIRT_DROP_M;
+          fullPos[sv * 3 + 2] = cPos[tv * 3 + 2];
+          fullNorm[sv * 3] = topNorm[tv * 3];
+          fullNorm[sv * 3 + 1] = topNorm[tv * 3 + 1];
+          fullNorm[sv * 3 + 2] = topNorm[tv * 3 + 2];
+          fullUv[sv * 2] = cUv[tv * 2];
+          fullUv[sv * 2 + 1] = cUv[tv * 2 + 1];
+          fullUv1[sv * 2] = cUv1[tv * 2];
+          fullUv1[sv * 2 + 1] = cUv1[tv * 2 + 1];
+          fullCol[sv * 3] = cCol[tv * 3];
+          fullCol[sv * 3 + 1] = cCol[tv * 3 + 1];
+          fullCol[sv * 3 + 2] = cCol[tv * 3 + 2];
+        }
+        nextV += topIndices.length;
+        for (let k = 0; k < topIndices.length - 1; k++) {
+          const t0 = topIndices[k];
+          const t1 = topIndices[k + 1];
+          const b0 = baseSkirt + k;
+          const b1 = baseSkirt + k + 1;
+          if (flipWinding) {
+            fullIdx.push(t0, t1, b0, b0, t1, b1);
+          } else {
+            fullIdx.push(t0, b0, t1, t1, b0, b1);
+          }
+        }
+      };
+
+      if (exposedW) {
+        const edge: number[] = [];
+        for (let iz = 0; iz <= CHUNK_SEGS; iz++) edge.push(iz * rowVerts);
+        appendSkirtEdge(edge, false); // -X outward
+      }
+      if (exposedE) {
+        const edge: number[] = [];
+        for (let iz = 0; iz <= CHUNK_SEGS; iz++) edge.push(iz * rowVerts + CHUNK_SEGS);
+        appendSkirtEdge(edge, true); // +X outward
+      }
+      if (exposedS) {
+        const edge: number[] = [];
+        for (let ix = 0; ix <= CHUNK_SEGS; ix++) edge.push(ix);
+        appendSkirtEdge(edge, true); // -Z outward
+      }
+      if (exposedN) {
+        const edge: number[] = [];
+        for (let ix = 0; ix <= CHUNK_SEGS; ix++) edge.push(CHUNK_SEGS * rowVerts + ix);
+        appendSkirtEdge(edge, false); // +Z outward
+      }
+
+      cGeo.setAttribute('position', new THREE.BufferAttribute(fullPos, 3));
+      cGeo.setAttribute('normal', new THREE.BufferAttribute(fullNorm, 3));
+      cGeo.setAttribute('uv', new THREE.BufferAttribute(fullUv, 2));
+      cGeo.setAttribute('uv1', new THREE.BufferAttribute(fullUv1, 2));
+      cGeo.setAttribute('color', new THREE.BufferAttribute(fullCol, 3));
+      cGeo.setAttribute('aLatOffset', new THREE.BufferAttribute(fullLat, 1));
+      cGeo.setAttribute('aGrassMask', new THREE.BufferAttribute(fullMask, 1));
+      cGeo.setIndex(fullIdx);
+    }
+
     quantizeStaticGeometry(cGeo, { stats: quantStats });
     cGeo.computeBoundingSphere();
 
@@ -1218,12 +1383,13 @@ export function buildCustomStageWorld(
       const isInnerTight = kappa > 0.07 && ((side === -1 && s.turnSign < 0) || (side === 1 && s.turnSign > 0));
       return isInnerTight ? 0.5 : 1.0;
     },
-    colorAt: (px, _py, pz, lateralFromEdge, out) => {
+    colorAt: (px, _py, pz, _lateralFromEdge, out) => {
       const macroNoise = fbm2D(px * 0.018, pz * 0.018, 2) * 0.5 + 0.5;
-      const dirtBlend = 1 - THREE.MathUtils.smoothstep(lateralFromEdge, 0.08, 0.96);
+      const biomeDirt = 1 - sampleGrassBiome(px, pz);
       out.copy(cApronFloor).lerp(cApronGrass, macroNoise * 0.72);
-      if (dirtBlend > 0.001) out.lerp(cApronVerge, dirtBlend * 0.88);
+      if (biomeDirt > 0.01) out.lerp(new THREE.Color(0x9e7d52), biomeDirt * 0.86);
     },
+    grassMaskAt: (px, _py, pz) => (track.isRoadsidePositionClear(px, pz, 0.05) ? 1 : 0),
   });
   root.add(shoulderApronMesh);
   occluders.push(shoulderApronMesh);
@@ -1236,58 +1402,119 @@ export function buildCustomStageWorld(
     (wx, wz) => track.getTerrainHeight(wx, wz, false).height
   );
 
-  // Seamless low-frequency rolling horizon floor skirt anchored below corridor (NO detached rim, NO sky gaps!)
+  // Continuous height-matched rolling landscape floor extending well past camera.far (4000m)
+  // Uses a C1 warped grid: ~28-40m quads across stage bounds & interior valleys, flaring out +4200m beyond.
   const elevBand = track.getStageElevationBand();
   const cx = (tMinX + tMaxX) * 0.5;
   const cz = (tMinZ + tMaxZ) * 0.5;
-  const horizonSpan = Math.max(tMaxX - tMinX, tMaxZ - tMinZ) + 3600;
-  const floorSegs = 68;
-  const floorGeo = new THREE.PlaneGeometry(horizonSpan, horizonSpan, floorSegs, floorSegs);
-  floorGeo.rotateX(-Math.PI / 2);
-  const fPos = floorGeo.getAttribute('position') as THREE.BufferAttribute;
-  const fCol = new Float32Array(fPos.count * 3);
+  const innerHalfX = Math.max(400, (tMaxX - tMinX) * 0.5 + 240);
+  const innerHalfZ = Math.max(400, (tMaxZ - tMinZ) * 0.5 + 240);
+  const outerPad = 4200;
+  const warpCoord = (u: number, innerHalf: number): number => {
+    const au = Math.abs(u);
+    const sign = u < 0 ? -1 : 1;
+    const pivot = 0.68;
+    const slope = innerHalf / pivot;
+    if (au <= pivot) return sign * slope * au;
+    const t = (au - pivot) / (1 - pivot);
+    return sign * (slope * au + outerPad * t * t * t);
+  };
+
+  const floorSegs = 148;
+  const floorRowVerts = floorSegs + 1;
+  const floorVertCount = floorRowVerts * floorRowVerts;
+  const fPosArr = new Float32Array(floorVertCount * 3);
+  const fUvArr = new Float32Array(floorVertCount * 2);
+  const fColArr = new Float32Array(floorVertCount * 3);
   const floorBaseY = Math.min(terrainMinY, elevBand.minY) - 12;
-  const floorMaxY = elevBand.baseY + 65;
-  for (let i = 0; i < fPos.count; i++) {
-    const wx = cx + fPos.getX(i);
-    const wz = cz + fPos.getZ(i);
-    const gentleRoll =
-      (fbm2D(wx * 0.0009, wz * 0.0009, 3) * 0.5 + 0.5) * 48 +
-      fbm2D(wx * 0.0024, wz * 0.0024, 2) * 14;
-    // Gently cupped low floor beneath the chunks, never rising above stageBaseY + 65m
-    let h = Math.min(floorMaxY, floorBaseY + gentleRoll);
-    // Keep horizon floor safely below active corridor chunks & deep valleys
-    const fgx = Math.floor(wx / CHUNK_SIZE);
-    const fgz = Math.floor(wz / CHUNK_SIZE);
-    let nearChunk = false;
-    for (let ox = -1; ox <= 1 && !nearChunk; ox++) {
-      for (let oz = -1; oz <= 1; oz++) {
-        if (activeChunkKeys.has(chunkKey(fgx + ox, fgz + oz))) {
-          nearChunk = true;
-          break;
-        }
+
+  for (let iz = 0; iz <= floorSegs; iz++) {
+    const vz = (iz / floorSegs) * 2 - 1;
+    const wz = cz + warpCoord(vz, innerHalfZ);
+    for (let ix = 0; ix <= floorSegs; ix++) {
+      const ux = (ix / floorSegs) * 2 - 1;
+      const wx = cx + warpCoord(ux, innerHalfX);
+      const vi = iz * floorRowVerts + ix;
+
+      let h = track.getTerrainHeight(wx, wz, true).height;
+      const fgx = Math.floor(wx / CHUNK_SIZE);
+      const fgz = Math.floor(wz / CHUNK_SIZE);
+      if (activeChunkKeys.has(chunkKey(fgx, fgz))) {
+        // Keep floor 12m below active 4m chunks (16m border skirts seal cleanly into outside floor)
+        h -= 12.0;
+      } else {
+        const outDist = Math.max(0, Math.max(tMinX - wx, wx - tMaxX, tMinZ - wz, wz - tMaxZ));
+        const ridgeBoost =
+          THREE.MathUtils.smoothstep(outDist, 20, 850) *
+          Math.pow(Math.max(0, fbm2D(wx * 0.0014 + 2.5, wz * 0.0014 - 4.1, 3)), 1.35) *
+          62;
+        h += ridgeBoost;
       }
+
+      fPosArr[vi * 3] = wx;
+      fPosArr[vi * 3 + 1] = h;
+      fPosArr[vi * 3 + 2] = wz;
+      fUvArr[vi * 2] = wx / biome.terrain.uvMetersPerTile;
+      fUvArr[vi * 2 + 1] = wz / biome.terrain.uvMetersPerTile;
+
+      const lc = sampleLandcoverAt(wx, wz);
+      const macroNoise = fbm2D(wx * 0.018, wz * 0.018, 2) * 0.5 + 0.5;
+      const microNoise = fbm2D(wx * 0.06, wz * 0.06, 2) * 0.5 + 0.5;
+      if (lc === 'forest_pine') {
+        _color.setHex(biome.terrain.forestFloorHex).lerp(new THREE.Color(biome.terrain.sunlitGrassHex), microNoise * 0.4);
+      } else if (lc === 'wood_indigenous') {
+        _color.setHex(biome.terrain.forestFloorHex).lerp(new THREE.Color(biome.terrain.cragMossHex), microNoise * 0.5);
+      } else if (lc === 'wetland') {
+        _color.setHex(biome.terrain.cragMossHex);
+      } else if (lc === 'scrub') {
+        _color.setHex(biome.terrain.vergeHumusHex).lerp(new THREE.Color(biome.terrain.sunlitGrassHex), microNoise * 0.55);
+      } else if (lc === 'rock_scree') {
+        _color.setHex(biome.terrain.cragSlateHex).lerp(new THREE.Color(biome.terrain.cragMossHex), microNoise * 0.35);
+      } else {
+        _color.setHex(biome.terrain.forestFloorHex).lerp(new THREE.Color(biome.terrain.sunlitGrassHex), macroNoise * 0.72);
+      }
+      _color.offsetHSL(0, 0, (microNoise - 0.5) * 0.07);
+      fColArr[vi * 3] = _color.r;
+      fColArr[vi * 3 + 1] = _color.g;
+      fColArr[vi * 3 + 2] = _color.b;
     }
-    if (nearChunk) {
-      h = Math.min(h, floorBaseY);
-    }
-    fPos.setXYZ(i, wx, h, wz);
-    const shade = THREE.MathUtils.clamp((h - floorBaseY) / 70, 0, 1);
-    _color.setHex(0x3a562a).lerp(new THREE.Color(0x526e4e), shade * 0.55);
-    fCol[i * 3] = _color.r;
-    fCol[i * 3 + 1] = _color.g;
-    fCol[i * 3 + 2] = _color.b;
   }
-  floorGeo.setAttribute('color', new THREE.BufferAttribute(fCol, 3));
+
+  const floorIdx: number[] = [];
+  for (let iz = 0; iz < floorSegs; iz++) {
+    for (let ix = 0; ix < floorSegs; ix++) {
+      const a = iz * floorRowVerts + ix;
+      const b = a + 1;
+      const c = (iz + 1) * floorRowVerts + ix;
+      const d = c + 1;
+      // +Z × +X = +Y
+      floorIdx.push(a, c, b, b, c, d);
+    }
+  }
+
+  const floorGeo = new THREE.BufferGeometry();
+  floorGeo.setAttribute('position', new THREE.BufferAttribute(fPosArr, 3));
+  floorGeo.setAttribute('uv', new THREE.BufferAttribute(fUvArr, 2));
+  floorGeo.setAttribute('color', new THREE.BufferAttribute(fColArr, 3));
+  floorGeo.setIndex(floorIdx);
   floorGeo.computeVertexNormals();
+  quantizeStaticGeometry(floorGeo, { stats: quantStats });
+
   const floorMat = new THREE.MeshStandardMaterial({
+    map: pbr.forestFloor.map,
+    normalMap: pbr.forestFloor.normalMap,
+    normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
+    roughnessMap: pbr.forestFloor.roughnessMap,
+    aoMap: pbr.forestFloor.aoMap,
+    aoMapIntensity: biome.terrain.aoMapIntensity,
     vertexColors: true,
     roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 0.08,
+    envMapIntensity: biome.terrain.envMapIntensity,
     fog: true,
     side: THREE.FrontSide,
   });
+  applyKatbergTerrainAntiTileAndHeightFog(floorMat, biome.fog.heightBaseY, biome.fog.heightFalloffM);
   const floorMesh = new THREE.Mesh(floorGeo, floorMat);
   floorMesh.name = 'custom-horizon-floor';
   floorMesh.receiveShadow = false;
@@ -1295,114 +1522,7 @@ export function buildCustomStageWorld(
   root.add(floorMesh);
   disposables.push(floorGeo, floorMat);
 
-  // ── 3b. Soft Rounded Distant Amathole Ridges (NO pointy pyramid cones!) ──
-  {
-    const ROUTE_CELL = 160;
-    const routeGrid = new Map<number, number[]>();
-    const rKey = (gx: number, gz: number) => (gx + 2000) * 5003 + (gz + 2000);
-    for (let i = 0; i < samples.length; i += 6) {
-      const s = samples[i];
-      const k = rKey(Math.floor(s.x / ROUTE_CELL), Math.floor(s.z / ROUTE_CELL));
-      const list = routeGrid.get(k);
-      if (list) list.push(i);
-      else routeGrid.set(k, [i]);
-    }
-    const minDistToRoute = (x: number, z: number, maxProbe: number): number => {
-      const padCells = Math.ceil(maxProbe / ROUTE_CELL);
-      const cx0 = Math.floor(x / ROUTE_CELL);
-      const cz0 = Math.floor(z / ROUTE_CELL);
-      let best = maxProbe;
-      for (let gx = cx0 - padCells; gx <= cx0 + padCells; gx++) {
-        for (let gz = cz0 - padCells; gz <= cz0 + padCells; gz++) {
-          const list = routeGrid.get(rKey(gx, gz));
-          if (!list) continue;
-          for (let li = 0; li < list.length; li++) {
-            const s = samples[list[li]];
-            const d = Math.hypot(s.x - x, s.z - z);
-            if (d < best) best = d;
-          }
-        }
-      }
-      return best;
-    };
 
-    const ridgeGeo = new THREE.IcosahedronGeometry(1, 2);
-    const rp = ridgeGeo.getAttribute('position');
-    for (let i = 0; i < rp.count; i++) {
-      const vx = rp.getX(i);
-      const vy = rp.getY(i);
-      const vz = rp.getZ(i);
-      const broad = 1 + fbm2D(vx * 1.4, vz * 1.4, 2) * 0.22;
-      rp.setXYZ(i, vx * broad, Math.max(-0.2, vy * 0.68), vz * broad);
-    }
-    ridgeGeo.computeVertexNormals();
-    const ridgeMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.98,
-      metalness: 0.0,
-      envMapIntensity: 0.08,
-      fog: true,
-      flatShading: false,
-    });
-    const ridgeMats: THREE.Matrix4[] = [];
-    const ridgeCols: THREE.Color[] = [];
-    const pushRidge = (px: number, py: number, pz: number, sx: number, sy: number, sz: number, rotY: number, tint: number) => {
-      _dummy.position.set(px, py, pz);
-      _dummy.rotation.set(0, rotY, 0);
-      _dummy.scale.set(sx, sy, sz);
-      _dummy.updateMatrix();
-      ridgeMats.push(_dummy.matrix.clone());
-      ridgeCols.push(new THREE.Color(0x3e593d).lerp(new THREE.Color(0x6c828f), tint));
-    };
-
-    const rStride = Math.max(24, Math.floor(samples.length / 28));
-    for (let i = 0; i < samples.length; i += rStride) {
-      const s = samples[i];
-      for (const side of [-1, 1] as const) {
-        const sx = 240 + rand() * 190;
-        const sz = 180 + rand() * 160;
-        const sy = 48 + rand() * 54;
-        const off = 540 + rand() * 320;
-        const px = s.x + s.rx * side * off;
-        const pz = s.z + s.rz * side * off;
-        if (minDistToRoute(px, pz, sx + 180) < sx + 130) continue;
-        pushRidge(px, s.y - 26, pz, sx, sy, sz, rand() * Math.PI * 2, 0.25 + rand() * 0.45);
-      }
-    }
-
-    const rimCount = 32;
-    const rimRX = (tMaxX - tMinX) * 0.58 + 640;
-    const rimRZ = (tMaxZ - tMinZ) * 0.58 + 640;
-    for (let i = 0; i < rimCount; i++) {
-      const ang = (i / rimCount) * Math.PI * 2;
-      const sx = 320 + (i % 4) * 70;
-      const sz = 240 + (i % 3) * 60;
-      const sy = 62 + (i % 5) * 18;
-      const px = cx + Math.cos(ang) * rimRX;
-      const pz = cz + Math.sin(ang) * rimRZ;
-      if (minDistToRoute(px, pz, sx + 200) < sx + 150) continue;
-      pushRidge(px, floorBaseY + 12, pz, sx, sy, sz, ang + 0.4, 0.48 + (i % 3) * 0.16);
-    }
-
-    if (ridgeMats.length > 0) {
-      const ridgeIM = new THREE.InstancedMesh(ridgeGeo, ridgeMat, ridgeMats.length);
-      for (let i = 0; i < ridgeMats.length; i++) {
-        ridgeIM.setMatrixAt(i, ridgeMats[i]);
-        ridgeIM.setColorAt(i, ridgeCols[i]);
-      }
-      ridgeIM.instanceMatrix.needsUpdate = true;
-      if (ridgeIM.instanceColor) ridgeIM.instanceColor.needsUpdate = true;
-      ridgeIM.computeBoundingSphere();
-      ridgeIM.name = 'custom-distant-ridges';
-      ridgeIM.receiveShadow = false;
-      ridgeIM.castShadow = false;
-      root.add(ridgeIM);
-      disposables.push(ridgeGeo, ridgeMat);
-    } else {
-      ridgeGeo.dispose();
-      ridgeMat.dispose();
-    }
-  }
 
   // ── 4. Start & Finish Compounds (START truss + 4-lamp lights + timing + windsock + bays) ──
   const buildGantry = (distM: number, label: string, sub: string, attachLights: boolean) => {
@@ -1602,6 +1722,23 @@ export function buildCustomStageWorld(
     isClearOfAllRoads(cx, cz, padM) &&
     isClearOfAllRoads(cx - ux * halfLen, cz - uz * halfLen, padM) &&
     isClearOfAllRoads(cx + ux * halfLen, cz + uz * halfLen, padM);
+
+  const bladeField = createInstancedBladeField({
+    tierConfig: tierCfg,
+    seed: track.recipe.seed || 351048,
+    initialCarPos: track.getSampleAtDistance(RALLY_START_LINE_DIST_M).position,
+    sampleSurface: (wx, wz, out) => {
+      const info = track.getTerrainHeight(wx, wz, false);
+      const tProj = track.projectXZ(wx, wz);
+      const roadClearAll = isClearOfAllRoads(wx, wz, 0.05);
+      const lc = sampleLandcoverAt(wx, wz);
+      out.groundY = visualGround.heightAt(wx, wz, info.height + 1.5) ?? info.height;
+      out.roadLatPast = roadClearAll ? Math.abs(tProj.lateral) - tProj.sample.width * 0.5 : -1.0;
+      out.waterClear = lc === 'rock_scree' ? 0.15 : 1.0;
+      out.slopeNormalY = 1;
+    },
+  });
+  root.add(bladeField.mesh);
 
   // Grounded vertical steel support posts synced 1:1 with every guardrail beam
   const railPostMatrices: THREE.Matrix4[] = [];
@@ -2030,6 +2167,10 @@ export function buildCustomStageWorld(
   // ── 11. Real HogsbackWorldBundle v2 Biomes, Cliffs, Barriers, Bridges, Pinned Trees & Wind Grass ──
   const coniferMatrices: THREE.Matrix4[] = [];
   const broadleafMatrices: THREE.Matrix4[] = [];
+  const coniferPoints: ScatterPoint[] = [];
+  const broadleafPoints: ScatterPoint[] = [];
+  const grassPoints: ScatterPoint[] = [];
+  const flowerPoints: ScatterPoint[] = [];
   const poplarMatrices: THREE.Matrix4[] = [];
   const shrubMatrices: THREE.Matrix4[] = [];
   const reedMatrices: THREE.Matrix4[] = [];
@@ -2038,6 +2179,14 @@ export function buildCustomStageWorld(
   const fenceMatrices: THREE.Matrix4[] = [];
   const parapetMatrices: THREE.Matrix4[] = [];
   const grassMatrices: THREE.Matrix4[] = [];
+  const osmFlowerPalette = [0xfff8e7, 0xf6d55c, 0xc7a4ff, 0xf29cb8, 0x9ad1f5, 0xffb36b];
+  const osmPineDark = new THREE.Color(0xb8c8b0);
+  const osmPineLight = new THREE.Color(0xf2f7e8);
+  const osmBroadDark = new THREE.Color(0x9fb88a);
+  const osmBroadLight = new THREE.Color(0xe3efbe);
+  const osmGrassDark = new THREE.Color(0x88a86a);
+  const osmGrassLight = new THREE.Color(0xcde08d);
+  const tmpOsmColor = new THREE.Color();
 
   // Bridge steel/timber parapets along locked isBridge spans
   for (let i = cond.playStartIdx; i <= cond.playEndIdx; i++) {
@@ -2180,16 +2329,40 @@ export function buildCustomStageWorld(
   for (const inst of planting.instances) {
     switch (inst.kind) {
       case 'conifer': {
-        placePropMatrix(coniferMatrices, inst.x, inst.y, inst.z, inst.rotY, inst.scaleXZ, inst.scaleY, inst.scaleZ);
-        const tipM = inst.scaleY * CONIFER_TIP_M;
+        const bmPine = sampleBiomeMask(inst.x, inst.z);
+        if (bmPine.dirt01 > 0.62 && rand() > 0.1) break;
+        const boostY = bmPine.pineForest01 > 0.56 ? Math.max(inst.scaleY, (12.0 + rand() * 10.0) / CONIFER_TIP_M) : inst.scaleY;
+        const boostXZ = bmPine.pineForest01 > 0.56 ? boostY * (0.74 + rand() * 0.16) : inst.scaleXZ;
+        placePropMatrix(coniferMatrices, inst.x, inst.y, inst.z, inst.rotY, boostXZ, boostY, boostXZ);
+        tmpOsmColor.copy(osmPineDark).lerp(osmPineLight, rand());
+        coniferPoints.push({
+          x: inst.x,
+          y: inst.y, // already deeply embedded (-0.45m) by PlantingSolver
+          z: inst.z,
+          rotY: inst.rotY,
+          scaleXZ: boostXZ,
+          scaleY: boostY,
+          colorHex: tmpOsmColor.getHex(),
+        });
+        const tipM = boostY * CONIFER_TIP_M;
         if (tipM < coniferMinHeightM) coniferMinHeightM = tipM;
         if (tipM > coniferMaxHeightM) coniferMaxHeightM = tipM;
-        if (inst.scaleXZ < 1.35) solidColliders.push({ kind: 'circle', x: inst.x, z: inst.z, radius: 0.45 * inst.scaleXZ });
+        if (boostXZ < 1.35) solidColliders.push({ kind: 'circle', x: inst.x, z: inst.z, radius: 0.45 * boostXZ });
         counts.conifers++;
         break;
       }
       case 'broadleaf': {
         placePropMatrix(broadleafMatrices, inst.x, inst.y, inst.z, inst.rotY, inst.scaleXZ, inst.scaleY, inst.scaleZ);
+        tmpOsmColor.copy(osmBroadDark).lerp(osmBroadLight, rand());
+        broadleafPoints.push({
+          x: inst.x,
+          y: inst.y, // already deeply embedded (-0.45m) by PlantingSolver
+          z: inst.z,
+          rotY: inst.rotY,
+          scaleXZ: inst.scaleXZ,
+          scaleY: inst.scaleY,
+          colorHex: tmpOsmColor.getHex(),
+        });
         if (inst.scaleXZ < 1.35) solidColliders.push({ kind: 'circle', x: inst.x, z: inst.z, radius: 0.48 * inst.scaleXZ });
         counts.broadleaf++;
         break;
@@ -2223,10 +2396,42 @@ export function buildCustomStageWorld(
         break;
       }
       case 'grass': {
-        // Keep foreground grass low, soft and grounded (no tall minty spikes)
-        const gsY = THREE.MathUtils.clamp(inst.scaleY * 0.72, 0.58, 0.96);
-        const gsXZ = THREE.MathUtils.clamp(inst.scaleXZ * 0.78, 0.65, 1.05);
-        placePropMatrix(grassMatrices, inst.x, inst.y, inst.z, inst.rotY, gsXZ, gsY, gsXZ);
+        if (sampleBiomeMask(inst.x, inst.z).dirt01 > 0.62) break;
+        // Keep foreground grass low, soft and deeply grounded (net -0.14m below triangle)
+        const gsY = THREE.MathUtils.clamp(inst.scaleY * 0.92, 0.78, 1.18);
+        const gsXZ = THREE.MathUtils.clamp(inst.scaleXZ * 0.85, 0.72, 1.12);
+        const gY = inst.y - 0.09; // inst.y already has -0.05m tuck -> -0.14m total
+        placePropMatrix(grassMatrices, inst.x, gY, inst.z, inst.rotY, gsXZ, gsY, gsXZ);
+        tmpOsmColor.copy(osmGrassDark).lerp(osmGrassLight, rand());
+        grassPoints.push({
+          x: inst.x,
+          y: gY,
+          z: inst.z,
+          rotY: inst.rotY,
+          scaleXZ: gsXZ,
+          scaleY: gsY,
+          colorHex: tmpOsmColor.getHex(),
+        });
+        // Add triangle-grounded wildflowers clustered naturally near roadside grass
+        if (rand() < 0.36 && isClearOfAllRoads(inst.x, inst.z, 0.35)) {
+          const ang = rand() * Math.PI * 2;
+          const distOff = 0.14 + rand() * 0.22;
+          const fx = inst.x + Math.cos(ang) * distOff;
+          const fz = inst.z + Math.sin(ang) * distOff;
+          const baseH = track.getTerrainHeight(inst.x, inst.z, false).height;
+          const offH = track.getTerrainHeight(fx, fz, false).height;
+          const useOffset = isClearOfAllRoads(fx, fz, 0.35) && Math.abs(offH - baseH) < 0.15;
+          const fScale = 0.88 + rand() * 0.62;
+          flowerPoints.push({
+            x: useOffset ? fx : inst.x,
+            y: gY,
+            z: useOffset ? fz : inst.z,
+            rotY: rand() * Math.PI * 2,
+            scaleXZ: fScale,
+            scaleY: fScale * (1.02 + rand() * 0.25),
+            colorHex: osmFlowerPalette[Math.floor(rand() * osmFlowerPalette.length)],
+          });
+        }
         counts.grassTufts++;
         break;
       }
@@ -2235,45 +2440,78 @@ export function buildCustomStageWorld(
   plantingAudit = planting.audit;
 
   const foliageTime = { value: 0 };
-  const pineCardMat = new THREE.MeshStandardMaterial({
-    map: pbr.spruceBranchCard,
-    color: 0xffffff,
-    vertexColors: true,
-    alphaTest: 0.42,
-    side: THREE.DoubleSide,
-    depthWrite: true,
-    roughness: 0.88,
-    metalness: 0.0,
-  });
-  const pineCardDepthMat = new THREE.MeshDepthMaterial({
-    depthPacking: THREE.RGBADepthPacking,
-    map: pbr.spruceBranchCard,
-    alphaTest: 0.42,
-    side: THREE.DoubleSide,
-  });
-  const pineTrunkMat = new THREE.MeshStandardMaterial({
-    map: pbr.pineBark.map,
-    normalMap: pbr.pineBark.normalMap,
-    roughnessMap: pbr.pineBark.roughnessMap,
-    roughness: 1.0,
-    metalness: 0.0,
-  });
-  const ywMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.0, flatShading: true });
-  const poplarMat = ywMat.clone();
+  const poplarMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.0, flatShading: true });
   const shrubMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.0, flatShading: true });
-  applyFoliageWindShader(pineCardMat, foliageTime, 0.16, 11);
-  applyFoliageWindShader(ywMat, foliageTime, 0.13, 8.5);
   applyFoliageWindShader(poplarMat, foliageTime, 0.18, 12);
   applyFoliageWindShader(shrubMat, foliageTime, 0.1, 2.2);
-  disposables.push(pineCardDepthMat);
 
-  const osmTrunkGeo = new THREE.CylinderGeometry(0.11, 0.34, 8.8, 7);
-  osmTrunkGeo.translate(0, 4.4, 0);
-  makeInstanced(osmTrunkGeo, pineTrunkMat, coniferMatrices, true, false);
-  makeInstanced(createBranchedSpruceCrownGeo(), pineCardMat, coniferMatrices, true, true, pineCardDepthMat);
-  makeInstanced(createBroadleafGeometry(), ywMat, broadleafMatrices, true, true);
+  // Shared Procedural Zero-Asset Flora (conifer, broadleaf, thick shrubs, grass, wildflower)
+  const floraConiferGeo = createConiferPrototype();
+  const floraBroadleafGeo = createBroadleafPrototype();
+  const floraShrubGeo = createShrubPrototype();
+  const floraGrassGeo = createGrassTuftPrototype();
+  const floraFlowerGeo = createFlowerPrototype(0xfff8e7);
+  const floraTreeMat = createWindLambertMaterial(0.11);
+  const floraShrubMat = createWindLambertMaterial(0.08);
+  const floraGrassMat = createWindLambertMaterial(0.24);
+  const floraFlowerMat = createWindLambertMaterial(0.20);
+  disposables.push(
+    floraConiferGeo,
+    floraBroadleafGeo,
+    floraShrubGeo,
+    floraGrassGeo,
+    floraFlowerGeo,
+    floraTreeMat,
+    floraShrubMat,
+    floraGrassMat,
+    floraFlowerMat
+  );
+
+  // Biome-driven thick dark olive-green shrub clusters (1.2m-2.6m) hugging forest edges & gullies
+  const biomeShrubPoints: ScatterPoint[] = [];
+  const biomeShrubPalette = [0x3b5924, 0x4b6c2c, 0x2f491c, 0x567833];
+  const shrubTarget = Math.min(820, Math.round(cond.totalLengthM * 0.45));
+  for (let i = 0; i < shrubTarget * 4 && biomeShrubPoints.length < shrubTarget; i++) {
+    const dist = 12 + rand() * Math.max(20, cond.totalLengthM - 24);
+    const sp = track.getSampleAtDistance(dist);
+    const hw = sp.width * 0.5;
+    const side = i % 2 === 0 ? 1 : -1;
+    const off = hw + 1.85 + Math.pow(rand(), 1.25) * 32.0;
+    const sx = sp.position.x + sp.right.x * side * off;
+    const sz = sp.position.z + sp.right.z * side * off;
+    if (!track.isRoadsidePositionClear(sx, sz, 1.8) || !isClearOfAllRoads(sx, sz, 1.8)) continue;
+    const bm = sampleBiomeMask(sx, sz);
+    if (bm.dirt01 > 0.62 || (bm.shrub01 < 0.30 && rand() > 0.1)) continue;
+    const sy = groundAt(sx, sz);
+    const scaleY = 1.2 + rand() * 1.4;
+    biomeShrubPoints.push({
+      x: sx,
+      y: sy - 0.14,
+      z: sz,
+      rotY: rand() * Math.PI * 2,
+      scaleXZ: scaleY * (0.9 + rand() * 0.26),
+      scaleY,
+      colorHex: biomeShrubPalette[Math.floor(rand() * biomeShrubPalette.length)],
+    });
+  }
+  if (biomeShrubPoints.length > 0) {
+    const biomeShrubMesh = buildInstancedFlora(floraShrubGeo, floraShrubMat, biomeShrubPoints, false);
+    biomeShrubMesh.name = 'custom-flora-biome-shrubs';
+    root.add(biomeShrubMesh);
+  }
+
+  if (coniferPoints.length > 0) {
+    const coniferMesh = buildInstancedFlora(floraConiferGeo, floraTreeMat, coniferPoints, true);
+    coniferMesh.name = 'custom-flora-conifers';
+    root.add(coniferMesh);
+  }
+  if (broadleafPoints.length > 0) {
+    const broadleafMesh = buildInstancedFlora(floraBroadleafGeo, floraTreeMat, broadleafPoints, true);
+    broadleafMesh.name = 'custom-flora-broadleaf';
+    root.add(broadleafMesh);
+  }
   makeInstanced(createBroadleafGeometry(), poplarMat, poplarMatrices, true, true);
-  makeInstanced(createShrubGeometry(), shrubMat, shrubMatrices, true, true);
+  makeInstanced(createShrubGeometry(), shrubMat, shrubMatrices, false, true);
   makeInstanced(
     createStratifiedCliffBlock(1.3),
     new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, flatShading: true }),
@@ -2304,15 +2542,117 @@ export function buildCustomStageWorld(
   applyFoliageWindShader(reedMat, foliageTime, 0.18, 1.3);
   makeInstanced(createGrassTuftGeometry(), reedMat, reedMatrices, false, true);
 
-  // Lush Grass InstancedMesh reusing shared global-scope applyFoliageWindShader + vertexColors
-  const grassGeo = createGrassTuftGeometry();
-  const grassMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.92,
-    side: THREE.DoubleSide,
-  });
-  applyFoliageWindShader(grassMat, foliageTime, 0.13, 0.75);
-  makeInstanced(grassGeo, grassMat, grassMatrices, false, true);
+  // Moderate edge-breaking grass tufts across roadHalfWidth - 0.10m .. +1.4m
+  const targetVergeGrass = Math.min(420, Math.round(cond.totalLengthM * 0.28));
+  let vergeGrassCount = 0;
+  for (let i = 0; i < targetVergeGrass * 4 && vergeGrassCount < targetVergeGrass; i++) {
+    const dist = rand() * cond.totalLengthM;
+    const sp = track.getSampleAtDistance(dist);
+    const hw = sp.width * 0.5;
+    const side = i % 2 === 0 ? 1 : -1;
+    const off = hw - 0.10 + rand() * 1.50;
+    const gx = sp.position.x + sp.right.x * side * off;
+    const gz = sp.position.z + sp.right.z * side * off;
+    if (!track.isRoadsidePositionClear(gx, gz, -0.12) || !isClearOfAllRoads(gx, gz, -0.12)) continue;
+    if (sampleBiomeMask(gx, gz).dirt01 > 0.88) continue;
+    const gy = groundAt(gx, gz);
+    const gsXZ = 0.38 + rand() * 0.34;
+    const gsY = 0.36 + rand() * 0.32;
+    tmpOsmColor.copy(osmGrassDark).lerp(osmGrassLight, rand());
+    grassPoints.push({
+      x: gx,
+      y: gy - 0.14,
+      z: gz,
+      rotY: rand() * Math.PI * 2,
+      scaleXZ: gsXZ,
+      scaleY: gsY,
+      colorHex: tmpOsmColor.getHex(),
+    });
+    vergeGrassCount++;
+  }
+
+  // Small angular shoulder pebbles (0.04m..0.11m, castShadow=false) breaking the feathered gravel rim
+  const targetPebbles = Math.min(480, Math.round(cond.totalLengthM * 0.30));
+  if (targetPebbles > 0) {
+    const pebGeo = createShoulderPebbleGeometry();
+    const pebMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const pebMesh = new THREE.InstancedMesh(pebGeo, pebMat, targetPebbles);
+    pebMesh.name = 'custom-shoulder-pebbles';
+    pebMesh.castShadow = false;
+    pebMesh.receiveShadow = true;
+    const pDummy = new THREE.Object3D();
+    const pCol = new THREE.Color();
+    const pPal = [0x8c7b66, 0x6e6253, 0xa29078, 0x5c5347];
+    let pCount = 0;
+    for (let i = 0; i < targetPebbles * 2 && pCount < targetPebbles; i++) {
+      const dist = rand() * cond.totalLengthM;
+      const sp = track.getSampleAtDistance(dist);
+      if ((sp as { isBridge?: boolean }).isBridge) continue;
+      const hw = sp.width * 0.5;
+      const side = i % 2 === 0 ? 1 : -1;
+      const off = hw - 0.10 + rand() * 1.50;
+      const px = sp.position.x + sp.right.x * side * off;
+      const pz = sp.position.z + sp.right.z * side * off;
+      const py = groundAt(px, pz);
+      const sc = 0.72 + rand() * 1.05;
+      pDummy.position.set(px, py - 0.015, pz);
+      pDummy.rotation.set((rand() - 0.5) * 0.4, rand() * Math.PI * 2, (rand() - 0.5) * 0.4);
+      pDummy.scale.set(sc * (0.85 + rand() * 0.45), sc * (0.7 + rand() * 0.4), sc * (0.85 + rand() * 0.45));
+      pDummy.updateMatrix();
+      pebMesh.setMatrixAt(pCount, pDummy.matrix);
+      pCol.setHex(pPal[pCount % pPal.length]);
+      pebMesh.setColorAt(pCount, pCol);
+      pCount++;
+    }
+    pebMesh.count = pCount;
+    pebMesh.instanceMatrix.needsUpdate = true;
+    if (pebMesh.instanceColor) pebMesh.instanceColor.needsUpdate = true;
+    pebMesh.computeBoundingSphere();
+    root.add(pebMesh);
+    disposables.push(pebGeo, pebMat);
+  }
+
+  // Nest tufts around boulder bases to break rock-to-soil seams
+  const _bPos = new THREE.Vector3();
+  const _bQuat = new THREE.Quaternion();
+  const _bScale = new THREE.Vector3();
+  for (let bi = 0; bi < boulderMatrices.length; bi++) {
+    boulderMatrices[bi].decompose(_bPos, _bQuat, _bScale);
+    const baseRad = Math.max(_bScale.x, _bScale.z) * 0.72;
+    const clusterN = 2;
+    for (let k = 0; k < clusterN; k++) {
+      const ang = (k / clusterN) * Math.PI * 2 + rand() * 1.4;
+      const distR = baseRad + 0.25 + rand() * 0.35;
+      const gx = _bPos.x + Math.cos(ang) * distR;
+      const gz = _bPos.z + Math.sin(ang) * distR;
+      if (!track.isRoadsidePositionClear(gx, gz, 0.05) || !isClearOfAllRoads(gx, gz, 0.05)) continue;
+      if (sampleBiomeMask(gx, gz).dirt01 > 0.85) continue;
+      const gy = groundAt(gx, gz);
+      const gsXZ = 0.48 + rand() * 0.38;
+      const gsY = 0.42 + rand() * 0.36;
+      tmpOsmColor.copy(osmGrassDark).lerp(osmGrassLight, rand());
+      grassPoints.push({
+        x: gx,
+        y: gy - 0.14,
+        z: gz,
+        rotY: rand() * Math.PI * 2,
+        scaleXZ: gsXZ,
+        scaleY: gsY,
+        colorHex: tmpOsmColor.getHex(),
+      });
+    }
+  }
+
+  if (grassPoints.length > 0) {
+    const grassMesh = buildInstancedFlora(floraGrassGeo, floraGrassMat, grassPoints, false);
+    grassMesh.name = 'custom-flora-grass';
+    root.add(grassMesh);
+  }
+  if (flowerPoints.length > 0) {
+    const flowerMesh = buildInstancedFlora(floraFlowerGeo, floraFlowerMat, flowerPoints, false);
+    flowerMesh.name = 'custom-flora-wildflowers';
+    root.add(flowerMesh);
+  }
 
   const bStats = HOGSBACK_WORLD_BUNDLE.stats;
   const bExcl = HOGSBACK_WORLD_BUNDLE.excludedCounts;
@@ -2456,8 +2796,12 @@ export function buildCustomStageWorld(
     },
     addWaterRipple: () => {},
     resetWaterRipples: () => {},
-    disposeEnvironment: () => {},
+    disposeEnvironment: () => {
+      bladeField.dispose();
+    },
+    bladeField,
     dispose: () => {
+      bladeField.dispose();
       for (const d of disposables) {
         try {
           d.dispose();

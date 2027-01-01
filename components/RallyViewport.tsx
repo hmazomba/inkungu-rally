@@ -31,6 +31,12 @@ import { ObjectPoolManager } from '@/lib/rally/rendering/ObjectPoolManager';
 import { ResourceTracker } from '@/lib/rally/rendering/ResourceTracker';
 import { updateTexelSnappedSunShadow } from '@/lib/rally/rendering/AtmosphereAndSky';
 import { createPostProcessingPipeline } from '@/lib/rally/rendering/PostProcessingPipeline';
+import { windUniforms } from '@/lib/rally/rendering/ProceduralFlora';
+import {
+  SurfaceDeformationVFX,
+  type SurfaceDeformationEmitParams,
+  type SurfaceDeformationKind,
+} from '@/lib/rally/rendering/SurfaceDeformationVFX';
 import { getSpeedFeedbackIntensity, SPEED_FEEDBACK } from '@/lib/rally/speedFeedback';
 import {
   easeCameraBlend,
@@ -144,6 +150,26 @@ const _rearL = new THREE.Vector3();
 const _rearR = new THREE.Vector3();
 const _frontL = new THREE.Vector3();
 const _frontR = new THREE.Vector3();
+const _grassWheelPositions: readonly THREE.Vector3[] = [_rearL, _rearR, _frontL, _frontR];
+const _noWheelPositions: readonly THREE.Vector3[] = [];
+const _defaultUpNormal = new THREE.Vector3(0, 1, 0);
+const _surfaceEmitParams: SurfaceDeformationEmitParams = {
+  rearL: _rearL,
+  rearR: _rearR,
+  frontL: _frontL,
+  frontR: _frontR,
+  forwardX: 0,
+  forwardZ: -1,
+  rightX: 1,
+  rightZ: 0,
+  speedMs: 0,
+  rearSlide01: 0,
+  braking: false,
+  grounded: true,
+  surfaceKind: 'gravel',
+  terrainNormal: _defaultUpNormal,
+  dt: 0,
+};
 const _wingL = new THREE.Vector3();
 const _wingR = new THREE.Vector3();
 const _rearTrailL = new THREE.Vector3();
@@ -411,11 +437,11 @@ export default function RallyViewport({
       58,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
       0.4,
-      2200
+      4000
     );
 
     // Camera-centred sky: horizon tracks fog.color and drifting upper Amathole clouds thicken on ascent.
-    const skyGeo = new THREE.SphereGeometry(2100, 32, 20);
+    const skyGeo = new THREE.SphereGeometry(3300, 32, 20);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
       uniforms: {
@@ -489,7 +515,7 @@ export default function RallyViewport({
     sunLight.shadow.camera.top = dShadow;
     sunLight.shadow.camera.bottom = -dShadow;
     sunLight.shadow.bias = -0.0005;
-    sunLight.shadow.normalBias = 0.04;
+    sunLight.shadow.normalBias = shadowSize <= 1024 ? 0.065 : 0.05;
     scene.add(sunLight);
     scene.add(sunLight.target);
 
@@ -565,8 +591,8 @@ export default function RallyViewport({
     sunLight.shadow.camera.right = 60;
     sunLight.shadow.camera.top = 60;
     sunLight.shadow.camera.bottom = -60;
-    sunLight.shadow.bias = -0.0004;
-    sunLight.shadow.normalBias = 0.045;
+    sunLight.shadow.bias = -0.0005;
+    sunLight.shadow.normalBias = shadowSize <= 1024 ? 0.065 : 0.05;
     sunLight.shadow.camera.updateProjectionMatrix();
     if (katbergTrack || (customTrack && customRecipe)) {
       skyDome.visible = false;
@@ -829,6 +855,13 @@ export default function RallyViewport({
     const fx = new SkidAndParticleSystem(textures.softSprite);
     scene.add(fx.group);
 
+    const surfaceVfx = new SurfaceDeformationVFX({
+      maxRutDecals: 160,
+      maxGravelChips: 90,
+      maxGrassBlades: 60,
+    });
+    scene.add(surfaceVfx.group);
+
     // 4 dynamic 3D speed ribbon trails (rear spoiler wingtips + rear tire wakes)
     const wingTrailL = new SpeedRibbonTrail(0xfff2dc, 24);
     const wingTrailR = new SpeedRibbonTrail(0xfff2dc, 24);
@@ -840,6 +873,10 @@ export default function RallyViewport({
       wingTrailR.reset();
       tireTrailL.reset();
       tireTrailR.reset();
+      if ('bladeField' in world && world.bladeField) {
+        world.bladeField.resetTireTrail();
+      }
+      surfaceVfx.reset();
     };
 
     // Post-processing pipeline strictly gated on HIGH_DETAIL mode (direct ACES output on STANDARD)
@@ -1295,10 +1332,18 @@ export default function RallyViewport({
           skyMat.uniforms.uMist.value = _atmosphere.mistFactor;
           skyMat.uniforms.uCloudAlpha.value = _atmosphere.skyCloudAlpha;
           skyMat.uniforms.uTime.value = totalTime;
+          windUniforms.uTime.value = totalTime;
+          if ('bladeField' in world && world.bladeField) {
+            world.bladeField.update(carState.pos, totalTime);
+          }
           skyMat.uniforms.uHorizon.value.copy(_atmosphere.skyHorizon);
           skyMat.uniforms.uZenith.value.copy(_atmosphere.skyZenith);
           for (let i = 0; i < 12; i++) {
             totalTime += 1 / 60;
+            windUniforms.uTime.value = totalTime;
+            if ('bladeField' in world && world.bladeField) {
+              world.bladeField.update(carState.pos, totalTime);
+            }
             world.updateAtmosphere(totalTime, fog.density, 0, carState.pos, _carFwdUniform, speedMs, _atmosphere);
             fx.emitWheelEffects(wheels[0], wheels[1], right, speedMs, 0, 'dry_clay', false,
               wheels[2], wheels[3], 1 / 60, { track, grounded: true, ripple: world.addWaterRipple });
@@ -1375,6 +1420,7 @@ export default function RallyViewport({
       lastNow = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 1 / 30);
       totalTime += dt;
+      windUniforms.uTime.value = totalTime;
 
       const curPhase = phaseRef.current;
       const inputs = readInputs();
@@ -1415,14 +1461,47 @@ export default function RallyViewport({
       if (curPhase === 'title') {
         hoodBlend = 0;
         world.startLights?.setPhase('off');
-        // Showcase the active player vehicle up close in a golden-hour 3D turntable orbit at the Alice start line
+        // Showcase turntable orbit inside start gantry clearance, guarded against posts/props & ground clipping
         const panAngle = totalTime * 0.28 + 0.55;
-        _camCurrentPos.set(
-          carState.pos.x + Math.cos(panAngle) * 7.6,
-          carState.pos.y + 2.6 + Math.sin(totalTime * 0.4) * 0.35,
-          carState.pos.z + Math.sin(panAngle) * 7.6
-        );
-        _camCurrentLook.set(carState.pos.x - 1.2, carState.pos.y + 0.85, carState.pos.z - 0.5);
+        const orbitRadius = 5.55;
+        const dirX = Math.cos(panAngle);
+        const dirZ = Math.sin(panAngle);
+        _camCurrentLook.set(carState.pos.x - 0.65, carState.pos.y + 0.85, carState.pos.z - 0.3);
+        let camX = carState.pos.x + dirX * orbitRadius;
+        let camZ = carState.pos.z + dirZ * orbitRadius;
+        let camY = carState.pos.y + 2.3 + Math.sin(totalTime * 0.4) * 0.28;
+
+        // Keep start-line gantry posts and roadside foliage clear of the camera-to-car sightline
+        const startArchSample = track.getSampleAtDistance(15.2);
+        const archHalfSpan = Math.max(5.4, startArchSample.width * 0.5 + 2.15);
+        for (const side of [-1, 1] as const) {
+          const px = startArchSample.position.x + startArchSample.right.x * side * archHalfSpan;
+          const pz = startArchSample.position.z + startArchSample.right.z * side * archHalfSpan;
+          const segDx = camX - _camCurrentLook.x;
+          const segDz = camZ - _camCurrentLook.z;
+          const segLenSq = segDx * segDx + segDz * segDz || 1;
+          const projT = THREE.MathUtils.clamp(
+            ((px - _camCurrentLook.x) * segDx + (pz - _camCurrentLook.z) * segDz) / segLenSq,
+            0.05,
+            1.15
+          );
+          const nearX = _camCurrentLook.x + segDx * projT;
+          const nearZ = _camCurrentLook.z + segDz * projT;
+          const clearDist = Math.hypot(nearX - px, nearZ - pz);
+          if (clearDist < 1.15) {
+            const safeDist = Math.max(3.6, Math.hypot(px - _camCurrentLook.x, pz - _camCurrentLook.z) - 1.25);
+            const curSpan = Math.hypot(segDx, segDz) || 1;
+            const scaleIn = Math.min(1, safeDist / curSpan);
+            camX = _camCurrentLook.x + segDx * scaleIn;
+            camZ = _camCurrentLook.z + segDz * scaleIn;
+          }
+        }
+
+        const terrainYAtCam = track.getTerrainHeight(camX, camZ, false, carState.trackHintIdx).height;
+        const nearestRoadYAtCam = track.projectXZ(camX, camZ, carState.trackHintIdx).sample.position.y;
+        camY = Math.max(camY, Math.max(terrainYAtCam, nearestRoadYAtCam) + 1.4);
+
+        _camCurrentPos.set(camX, camY, camZ);
         camera.position.copy(_camCurrentPos);
         camera.lookAt(_camCurrentLook);
         if (Math.abs(camera.fov - 46) > 0.01) {
@@ -1529,6 +1608,7 @@ export default function RallyViewport({
 
             resetAllTrails();
             fx.update(dt, camera.position);
+            surfaceVfx.update(dt, camera.position);
             postPipeline?.updateMotion(carState.speedMs * 3.6, 0, totalTime, dt, true);
 
             audio.update(
@@ -1765,6 +1845,12 @@ export default function RallyViewport({
         _frontL.set(frontCenterX - _carRight.x * halfTrack, _renderPos.y, frontCenterZ - _carRight.z * halfTrack);
         _frontR.set(frontCenterX + _carRight.x * halfTrack, _renderPos.y, frontCenterZ + _carRight.z * halfTrack);
 
+        const isWetSurface = customTrack
+          ? customTrack.getWetMudWeightAt(carState.distanceM) > 0.35
+          : katbergTrack
+            ? katbergTrack.getWetMudWeightAt(carState.distanceM) > 0.35
+            : false;
+
         fx.emitWheelEffects(
           _rearL,
           _rearR,
@@ -1780,13 +1866,38 @@ export default function RallyViewport({
             track,
             grounded: carState.isGrounded,
             ripple: world.addWaterRipple,
-            isWet: customTrack
-              ? customTrack.getWetMudWeightAt(carState.distanceM) > 0.35
-              : katbergTrack
-                ? katbergTrack.getWetMudWeightAt(carState.distanceM) > 0.35
-                : false,
+            isWet: isWetSurface,
           }
         );
+
+        // Reactive 3D grass blade tire flattening + spring-back recovery
+        if ('bladeField' in world && world.bladeField) {
+          world.bladeField.updateTireTrail(
+            carState.isGrounded ? _grassWheelPositions : _noWheelPositions,
+            dt
+          );
+        }
+
+        // Pooled wheel ruts, gravel chips, torn grass blades, and low-speed dust specks (> 8 km/h)
+        const surfaceKind: SurfaceDeformationKind = carState.isOffRoad
+          ? 'off_road'
+          : isWetSurface || carState.surface === 'water_drift'
+            ? 'wet_mud'
+            : carState.surface === 'pine_needles'
+              ? 'soil'
+              : 'gravel';
+        _surfaceEmitParams.forwardX = -sinY;
+        _surfaceEmitParams.forwardZ = -cosY;
+        _surfaceEmitParams.rightX = _carRight.x;
+        _surfaceEmitParams.rightZ = _carRight.z;
+        _surfaceEmitParams.speedMs = carState.speedMs;
+        _surfaceEmitParams.rearSlide01 = carState.rearSlide01;
+        _surfaceEmitParams.braking = braking;
+        _surfaceEmitParams.grounded = carState.isGrounded;
+        _surfaceEmitParams.surfaceKind = surfaceKind;
+        _surfaceEmitParams.terrainNormal = carState.terrainNormal;
+        _surfaceEmitParams.dt = dt;
+        surfaceVfx.emit(_surfaceEmitParams);
 
         const speedKmhNow = carState.speedMs * 3.6;
         const speedIntensity = getSpeedFeedbackIntensity(speedKmhNow, inputs.brake, inputs.handbrake);
@@ -1978,6 +2089,7 @@ export default function RallyViewport({
           camera.lookAt(_camCurrentLook);
         }
         fx.update(dt, camera.position);
+        surfaceVfx.update(dt, camera.position);
 
         const targetFov = THREE.MathUtils.lerp(SPEED_FEEDBACK.baseFov, SPEED_FEEDBACK.maxFov, speedIntensity);
         if (Math.abs(camera.fov - targetFov) > 0.02) {
@@ -2204,6 +2316,7 @@ export default function RallyViewport({
         _frontR.set(frontCenterX + _carRight.x * halfTrack, _renderPos.y, frontCenterZ + _carRight.z * halfTrack);
 
         if (isPlayingRep && !didSeek) {
+          const repDt = dt * replaySpeedRef.current;
           fx.emitWheelEffects(
             _rearL,
             _rearR,
@@ -2214,9 +2327,34 @@ export default function RallyViewport({
             false,
             _frontL,
             _frontR,
-            dt * replaySpeedRef.current,
+            repDt,
             { track, grounded: true, ripple: world.addWaterRipple }
           );
+          if ('bladeField' in world && world.bladeField) {
+            world.bladeField.updateTireTrail(_grassWheelPositions, repDt);
+          }
+          _surfaceEmitParams.forwardX = -sinY;
+          _surfaceEmitParams.forwardZ = -cosY;
+          _surfaceEmitParams.rightX = _carRight.x;
+          _surfaceEmitParams.rightZ = _carRight.z;
+          _surfaceEmitParams.speedMs = carState.speedMs;
+          _surfaceEmitParams.rearSlide01 = Math.min(1, _replaySample.slipFactor);
+          _surfaceEmitParams.braking = false;
+          _surfaceEmitParams.grounded = true;
+          _surfaceEmitParams.surfaceKind = carState.isOffRoad
+            ? 'off_road'
+            : carState.surface === 'water_drift'
+              ? 'wet_mud'
+              : carState.surface === 'pine_needles'
+                ? 'soil'
+                : 'gravel';
+          _surfaceEmitParams.terrainNormal = carState.terrainNormal;
+          _surfaceEmitParams.dt = repDt;
+          surfaceVfx.emit(_surfaceEmitParams);
+        } else {
+          if ('bladeField' in world && world.bladeField) {
+            world.bladeField.updateTireTrail(_noWheelPositions, dt);
+          }
         }
 
         const speedIntensity = getSpeedFeedbackIntensity(carState.speedMs * 3.6, 0, false);
@@ -2304,6 +2442,7 @@ export default function RallyViewport({
         }
 
         fx.update(dt, camera.position);
+        surfaceVfx.update(dt, camera.position);
         postPipeline?.updateMotion(0, 0, totalTime, dt, false);
 
         if (katbergTrack && 'sunDirection' in world) {
@@ -2364,7 +2503,10 @@ export default function RallyViewport({
       _carFwdUniform.set(-Math.sin(renderYawNow), 0, -Math.cos(renderYawNow));
       applyStageAtmosphere(carState.elevationM, carState.distanceM, totalTime);
       skyMat.uniforms.uTime.value = totalTime;
-      // Custom-stage sky dome is camera-centred (radius 2100 < camera.far × 0.85):
+      if ('bladeField' in world && world.bladeField) {
+        world.bladeField.update(_renderPos, totalTime);
+      }
+      // Custom-stage sky dome is camera-centred (radius 3300 < camera.far × 0.85):
       // pass the camera position, not the car, so the dome never slides off-center
       // when the chase camera pulls away from the car.
       if ('bakeEnvironment' in world) {
@@ -2400,23 +2542,39 @@ export default function RallyViewport({
           compiledScene = true;
           renderer.compile(scene, camera);
         }
-        if ('updateWaterOffscreen' in world && world.updateWaterOffscreen) {
-          world.updateWaterOffscreen(renderer, scene, camera, _renderPos, (hidden) => {
-            fx.setSplashVisible(!hidden);
-          });
-        }
-        if (postPipeline) {
-          postPipeline.composer.render();
-        } else {
-          renderer.render(scene, camera);
+        if (!contextLost && !renderer.getContext().isContextLost()) {
+          if ('updateWaterOffscreen' in world && world.updateWaterOffscreen) {
+            world.updateWaterOffscreen(renderer, scene, camera, _renderPos, (hidden) => {
+              fx.setSplashVisible(!hidden);
+            });
+          }
+          if (!contextLost && !renderer.getContext().isContextLost()) {
+            if (postPipeline) {
+              postPipeline.composer.render();
+            } else {
+              renderer.render(scene, camera);
+            }
+          }
         }
         if (!loggedStageSummary) {
           loggedStageSummary = true;
+          let terrainAntiTilingActive = false;
+          world.root.traverse((obj) => {
+            if (!(obj as THREE.Mesh).isMesh) return;
+            const mat = (obj as THREE.Mesh).material;
+            const mats = Array.isArray(mat) ? mat : [mat];
+            for (let mi = 0; mi < mats.length; mi++) {
+              if (mats[mi]?.userData?.terrainAntiTilingActive) {
+                terrainAntiTilingActive = true;
+              }
+            }
+          });
           // QA probe: read live renderer metrics from the browser console / Playwright.
           (window as unknown as { __rallyQa?: unknown }).__rallyQa = {
             quality: tierCfg.qualityMode,
             stageId,
             biomeId: biome.id,
+            terrainAntiTilingActive,
             calls: renderer.info.render.calls,
             triangles: renderer.info.render.triangles,
             textures: renderer.info.memory.textures,
@@ -2440,6 +2598,7 @@ export default function RallyViewport({
             tracksUpgradedCount: 7,
             existingCarPreserved: Boolean(activePlayerRig?.existingCarMeshPreserved ?? true),
             roadBandRootCauseFixed: true,
+            terrainAntiTilingActive,
             drawCalls: renderer.info.render.calls,
             trianglesRendered: renderer.info.render.triangles,
             batchedMeshGeomsAndInstances: batched ?? { geoms: 0, instances: 0 },
@@ -2523,6 +2682,7 @@ export default function RallyViewport({
       audio.dispose();
       radarRenderer.dispose();
       fx.dispose();
+      surfaceVfx.dispose();
       skyGeo.dispose();
       skyMat.dispose();
       world.disposeEnvironment();

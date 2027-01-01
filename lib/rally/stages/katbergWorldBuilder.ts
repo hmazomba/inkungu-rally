@@ -5,6 +5,7 @@ import { VisualGround } from '../visualGround';
 import { createKatbergRoadHeightSampler } from '../katbergRoadHeight';
 import type { SolidCollider } from '../worldBuilder';
 import { fbm2D } from '../trackSpline';
+import { sampleBiomeMask } from '../rendering/ProceduralNoise';
 import {
   KATBERG_ENVIRONMENT_PROFILE,
   KATBERG_SEED,
@@ -28,6 +29,11 @@ import {
 } from '../rendering/AtmosphereAndSky';
 import { createPlanarPuddleReflections } from '../rendering/PlanarPuddleReflection';
 import { buildKatbergFoliageScatter } from '../rendering/FoliageScatter';
+import { sampleGrassBiome } from '../rendering/PerlinNoise';
+import {
+  createInstancedBladeField,
+  type InstancedBladeField,
+} from '../rendering/InstancedBladeField';
 import { BIOME_PROFILES } from '../rendering/BiomeProfiles';
 import { bakeStaticTerrainLightMap } from '../rendering/LightBaker';
 import { createQuantizationStats, quantizeStaticGeometry } from '../rendering/MeshQuantizer';
@@ -40,6 +46,7 @@ import {
   ROAD_VERGE_TAPER_WIDTH_M,
   type ShoulderApronRow,
 } from '../rendering/RoadAndShoulderBuilder';
+import { applyRoadEdgeAlphaFeather } from '../rendering/RoadRibbonMaterial';
 import type { GraphicsTierConfig } from '../rendering/types';
 
 export interface BuildKatbergWorldOptions {
@@ -476,6 +483,7 @@ export function buildKatbergWorld(track: KatbergTrack, options: BuildKatbergWorl
   const cols = 7;
   const rPositions = new Float32Array(segCount * cols * 3);
   const rUvs = new Float32Array(segCount * cols * 2);
+  const rEdgeUs = new Float32Array(segCount * cols);
   const rColors = new Float32Array(segCount * cols * 3);
   const rWetness = new Float32Array(segCount * cols);
   const rIndices: number[] = [];
@@ -546,6 +554,7 @@ export function buildKatbergWorld(track: KatbergTrack, options: BuildKatbergWorl
       [rightVergeX, rightVergeY, rightVergeZ, 1.0, true],
     ];
 
+    const edgeURow: readonly number[] = [0.0, 0.24, 0.37, 0.5, 0.63, 0.76, 1.0];
     for (let c = 0; c < cols; c++) {
       const [vx, vy, vz, u, isVerge] = rowVerts[c];
       const vIdx = i * cols + c;
@@ -555,9 +564,10 @@ export function buildKatbergWorld(track: KatbergTrack, options: BuildKatbergWorl
 
       rUvs[vIdx * 2] = u;
       rUvs[vIdx * 2 + 1] = vCoord;
+      rEdgeUs[vIdx] = edgeURow[c];
       rWetness[vIdx] = isVerge ? wetVal * 0.2 : wetVal;
 
-      // Keep road vertex color continuous across the verge so the per-pixel fBm shader blend has zero crease
+      // Keep road vertex color continuous across the verge so the feathered alpha transition has zero crease
       rColors[vIdx * 3] = cTmp.r;
       rColors[vIdx * 3 + 1] = cTmp.g;
       rColors[vIdx * 3 + 2] = cTmp.b;
@@ -578,6 +588,7 @@ export function buildKatbergWorld(track: KatbergTrack, options: BuildKatbergWorl
   roadGeo.setAttribute('position', new THREE.BufferAttribute(rPositions, 3));
   roadGeo.setAttribute('uv', new THREE.BufferAttribute(rUvs, 2));
   roadGeo.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(rUvs), 2));
+  roadGeo.setAttribute('aRoadEdgeU', new THREE.BufferAttribute(rEdgeUs, 1));
   roadGeo.setAttribute('color', new THREE.BufferAttribute(rColors, 3));
   roadGeo.setAttribute('aWetness', new THREE.BufferAttribute(rWetness, 1));
   roadGeo.setIndex(rIndices);
@@ -599,18 +610,13 @@ export function buildKatbergWorld(track: KatbergTrack, options: BuildKatbergWorl
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  applyKatbergRoadAntiTile(roadMat, biome.road.wetSoilHex, {
-    soilHex: biome.terrain.vergeHumusHex,
-    grassHexA: biome.terrain.forestFloorHex,
-    grassHexB: biome.terrain.sunlitGrassHex,
-    detailMeanByte: biome.terrain.detailMeanByte,
-    edgeU: 0.11,
-  });
+  applyKatbergRoadAntiTile(roadMat, biome.road.wetSoilHex);
 
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.name = 'katberg-road-ribbon';
   roadMesh.castShadow = false;
   roadMesh.receiveShadow = true;
+  applyRoadEdgeAlphaFeather(roadMat, roadMesh, { renderOrder: -5 });
   root.add(roadMesh);
   disposables.push(roadGeo, roadMat);
 
@@ -762,7 +768,7 @@ diffuseColor.a *= vPuddleFade;`
     fog: true,
     side: THREE.FrontSide,
   });
-  applyKatbergTerrainAntiTileAndHeightFog(terrainMat, biome.fog.heightBaseY, biome.fog.heightFalloffM);
+  applyKatbergTerrainAntiTileAndHeightFog(terrainMat, biome.fog.heightBaseY, biome.fog.heightFalloffM, true);
   disposables.push(terrainMat);
 
   const CHUNK_SIZE = 128;
@@ -772,18 +778,45 @@ diffuseColor.a *= vPuddleFade;`
   const activeChunkKeys = new Set<string>();
   const chunkKey = (gx: number, gz: number) => `${gx},${gz}`;
 
-  for (let i = 0; i < extSamples.length; i += 3) {
+  for (let i = 0; i < extSamples.length; i += 2) {
     const sp = extSamples[i];
-    const cx0 = Math.floor((sp.position.x - 135) / CHUNK_SIZE);
-    const cx1 = Math.floor((sp.position.x + 135) / CHUNK_SIZE);
-    const cz0 = Math.floor((sp.position.z - 135) / CHUNK_SIZE);
-    const cz1 = Math.floor((sp.position.z + 135) / CHUNK_SIZE);
+    const cx0 = Math.floor((sp.position.x - 150) / CHUNK_SIZE);
+    const cx1 = Math.floor((sp.position.x + 150) / CHUNK_SIZE);
+    const cz0 = Math.floor((sp.position.z - 150) / CHUNK_SIZE);
+    const cz1 = Math.floor((sp.position.z + 150) / CHUNK_SIZE);
     for (let gx = cx0; gx <= cx1; gx++) {
       for (let gz = cz0; gz <= cz1; gz++) {
         activeChunkKeys.add(chunkKey(gx, gz));
       }
     }
   }
+
+  // Close 1-chunk interior pockets inside hairpin switchbacks so terrain stays solid
+  const pocketFills: string[] = [];
+  const candidateVoidKeys = new Set<string>();
+  for (const ck of activeChunkKeys) {
+    const [gxStr, gzStr] = ck.split(',');
+    const gx = Number(gxStr);
+    const gz = Number(gzStr);
+    for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+      const nk = chunkKey(gx + dx, gz + dz);
+      if (!activeChunkKeys.has(nk)) candidateVoidKeys.add(nk);
+    }
+  }
+  for (const vk of candidateVoidKeys) {
+    const [gxStr, gzStr] = vk.split(',');
+    const gx = Number(gxStr);
+    const gz = Number(gzStr);
+    const hasW = activeChunkKeys.has(chunkKey(gx - 1, gz));
+    const hasE = activeChunkKeys.has(chunkKey(gx + 1, gz));
+    const hasS = activeChunkKeys.has(chunkKey(gx, gz - 1));
+    const hasN = activeChunkKeys.has(chunkKey(gx, gz + 1));
+    const count = (hasW ? 1 : 0) + (hasE ? 1 : 0) + (hasS ? 1 : 0) + (hasN ? 1 : 0);
+    if (count >= 3 || (hasW && hasE) || (hasS && hasN)) {
+      pocketFills.push(vk);
+    }
+  }
+  for (const pk of pocketFills) activeChunkKeys.add(pk);
 
   // Exact shared chunk index buffer (CCW upward winding: +Z × +X = +Y)
   const sharedChunkIdx: number[] = [];
@@ -817,15 +850,21 @@ diffuseColor.a *= vPuddleFade;`
 
   const lbSpanX = Math.max(10, lightBounds.maxX - lightBounds.minX);
   const lbSpanZ = Math.max(10, lightBounds.maxZ - lightBounds.minZ);
+  const CHUNK_SKIRT_DROP_M = 16.0;
+  const topVertCount = rowVerts * rowVerts;
   const terrainChunks: THREE.Mesh[] = [];
   for (const ck of activeChunkKeys) {
     const [gxStr, gzStr] = ck.split(',');
-    const originX = Number(gxStr) * CHUNK_SIZE;
-    const originZ = Number(gzStr) * CHUNK_SIZE;
-    const cPos = new Float32Array(rowVerts * rowVerts * 3);
-    const cUv = new Float32Array(rowVerts * rowVerts * 2);
-    const cUv1 = new Float32Array(rowVerts * rowVerts * 2);
-    const cCol = new Float32Array(rowVerts * rowVerts * 3);
+    const gx = Number(gxStr);
+    const gz = Number(gzStr);
+    const originX = gx * CHUNK_SIZE;
+    const originZ = gz * CHUNK_SIZE;
+    const cPos = new Float32Array(topVertCount * 3);
+    const cUv = new Float32Array(topVertCount * 2);
+    const cUv1 = new Float32Array(topVertCount * 2);
+    const cCol = new Float32Array(topVertCount * 3);
+    const cLatOffset = new Float32Array(topVertCount);
+    const cGrassMask = new Float32Array(topVertCount);
 
     for (let iz = 0; iz <= CHUNK_SEGS; iz++) {
       const wz = originZ + iz * CHUNK_STEP;
@@ -841,27 +880,29 @@ diffuseColor.a *= vPuddleFade;`
         cUv1[vi * 2] = THREE.MathUtils.clamp((wx - lightBounds.minX) / lbSpanX, 0, 1);
         cUv1[vi * 2 + 1] = THREE.MathUtils.clamp((wz - lightBounds.minZ) / lbSpanZ, 0, 1);
 
-        const shoulderT = THREE.MathUtils.smoothstep(d, 3.8, 7.5);
         const macro = THREE.MathUtils.clamp(fbm2D(wx * 0.018, wz * 0.018, 2), 0, 1);
+        const biomeGrass = sampleGrassBiome(wx, wz);
+        const biomeDirt = 1 - biomeGrass;
         cT.copy(cPineFloor)
-          .lerp(cLushSlope, macro * 0.85)
-          .lerp(cVergeDirt, (1 - shoulderT) * 0.65);
+          .lerp(cLushSlope, macro * 0.85 * (0.45 + 0.55 * biomeGrass))
+          .lerp(cVergeDirt, biomeDirt * 0.88);
         cCol[vi * 3] = cT.r;
         cCol[vi * 3 + 1] = cT.g;
         cCol[vi * 3 + 2] = cT.b;
+        const latPast = d - 3.6;
+        cLatOffset[vi] = latPast;
+        cGrassMask[vi] = THREE.MathUtils.smoothstep(latPast, 0.05, 0.95);
       }
     }
 
     const cGeo = new THREE.BufferGeometry();
     cGeo.setAttribute('position', new THREE.BufferAttribute(cPos, 3));
-    cGeo.setAttribute('uv', new THREE.BufferAttribute(cUv, 2));
-    cGeo.setAttribute('uv1', new THREE.BufferAttribute(cUv1, 2));
-    cGeo.setAttribute('color', new THREE.BufferAttribute(cCol, 3));
     cGeo.setIndex(sharedChunkIdx);
     cGeo.computeVertexNormals();
 
     // Slope crag tinting on steep embankments (normal.y < 0.72)
     const cNorm = cGeo.getAttribute('normal');
+    const topNorm = cNorm.array as Float32Array;
     for (let vi = 0; vi < cNorm.count; vi++) {
       const ny = cNorm.getY(vi);
       if (ny < 0.72) {
@@ -872,8 +913,105 @@ diffuseColor.a *= vPuddleFade;`
         cCol[vi * 3 + 1] = cT.g;
         cCol[vi * 3 + 2] = cT.b;
       }
+      cGrassMask[vi] *= THREE.MathUtils.smoothstep(ny, 0.66, 0.84);
     }
-    (cGeo.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+
+    const exposedW = !activeChunkKeys.has(chunkKey(gx - 1, gz));
+    const exposedE = !activeChunkKeys.has(chunkKey(gx + 1, gz));
+    const exposedS = !activeChunkKeys.has(chunkKey(gx, gz - 1));
+    const exposedN = !activeChunkKeys.has(chunkKey(gx, gz + 1));
+    const exposedSides = (exposedW ? 1 : 0) + (exposedE ? 1 : 0) + (exposedS ? 1 : 0) + (exposedN ? 1 : 0);
+
+    if (exposedSides === 0) {
+      cGeo.setAttribute('uv', new THREE.BufferAttribute(cUv, 2));
+      cGeo.setAttribute('uv1', new THREE.BufferAttribute(cUv1, 2));
+      cGeo.setAttribute('color', new THREE.BufferAttribute(cCol, 3));
+      cGeo.setAttribute('aLatOffset', new THREE.BufferAttribute(cLatOffset, 1));
+      cGeo.setAttribute('aGrassMask', new THREE.BufferAttribute(cGrassMask, 1));
+    } else {
+      const skirtVerts = exposedSides * rowVerts;
+      const totalVerts = topVertCount + skirtVerts;
+      const fullPos = new Float32Array(totalVerts * 3);
+      const fullNorm = new Float32Array(totalVerts * 3);
+      const fullUv = new Float32Array(totalVerts * 2);
+      const fullUv1 = new Float32Array(totalVerts * 2);
+      const fullCol = new Float32Array(totalVerts * 3);
+      const fullLat = new Float32Array(totalVerts);
+      const fullMask = new Float32Array(totalVerts);
+      fullPos.set(cPos);
+      fullNorm.set(topNorm);
+      fullUv.set(cUv);
+      fullUv1.set(cUv1);
+      fullCol.set(cCol);
+      fullLat.set(cLatOffset);
+      fullMask.set(cGrassMask);
+
+      const fullIdx = sharedChunkIdx.slice();
+      let nextV = topVertCount;
+
+      const appendSkirtEdge = (topIndices: number[], flipWinding: boolean) => {
+        const baseSkirt = nextV;
+        for (let k = 0; k < topIndices.length; k++) {
+          const tv = topIndices[k];
+          const sv = baseSkirt + k;
+          fullPos[sv * 3] = cPos[tv * 3];
+          fullPos[sv * 3 + 1] = cPos[tv * 3 + 1] - CHUNK_SKIRT_DROP_M;
+          fullPos[sv * 3 + 2] = cPos[tv * 3 + 2];
+          fullNorm[sv * 3] = topNorm[tv * 3];
+          fullNorm[sv * 3 + 1] = topNorm[tv * 3 + 1];
+          fullNorm[sv * 3 + 2] = topNorm[tv * 3 + 2];
+          fullUv[sv * 2] = cUv[tv * 2];
+          fullUv[sv * 2 + 1] = cUv[tv * 2 + 1];
+          fullUv1[sv * 2] = cUv1[tv * 2];
+          fullUv1[sv * 2 + 1] = cUv1[tv * 2 + 1];
+          fullCol[sv * 3] = cCol[tv * 3];
+          fullCol[sv * 3 + 1] = cCol[tv * 3 + 1];
+          fullCol[sv * 3 + 2] = cCol[tv * 3 + 2];
+        }
+        nextV += topIndices.length;
+        for (let k = 0; k < topIndices.length - 1; k++) {
+          const t0 = topIndices[k];
+          const t1 = topIndices[k + 1];
+          const b0 = baseSkirt + k;
+          const b1 = baseSkirt + k + 1;
+          if (flipWinding) {
+            fullIdx.push(t0, t1, b0, b0, t1, b1);
+          } else {
+            fullIdx.push(t0, b0, t1, t1, b0, b1);
+          }
+        }
+      };
+
+      if (exposedW) {
+        const edge: number[] = [];
+        for (let iz = 0; iz <= CHUNK_SEGS; iz++) edge.push(iz * rowVerts);
+        appendSkirtEdge(edge, false);
+      }
+      if (exposedE) {
+        const edge: number[] = [];
+        for (let iz = 0; iz <= CHUNK_SEGS; iz++) edge.push(iz * rowVerts + CHUNK_SEGS);
+        appendSkirtEdge(edge, true);
+      }
+      if (exposedS) {
+        const edge: number[] = [];
+        for (let ix = 0; ix <= CHUNK_SEGS; ix++) edge.push(ix);
+        appendSkirtEdge(edge, true);
+      }
+      if (exposedN) {
+        const edge: number[] = [];
+        for (let ix = 0; ix <= CHUNK_SEGS; ix++) edge.push(CHUNK_SEGS * rowVerts + ix);
+        appendSkirtEdge(edge, false);
+      }
+
+      cGeo.setAttribute('position', new THREE.BufferAttribute(fullPos, 3));
+      cGeo.setAttribute('normal', new THREE.BufferAttribute(fullNorm, 3));
+      cGeo.setAttribute('uv', new THREE.BufferAttribute(fullUv, 2));
+      cGeo.setAttribute('uv1', new THREE.BufferAttribute(fullUv1, 2));
+      cGeo.setAttribute('color', new THREE.BufferAttribute(fullCol, 3));
+      cGeo.setAttribute('aLatOffset', new THREE.BufferAttribute(fullLat, 1));
+      cGeo.setAttribute('aGrassMask', new THREE.BufferAttribute(fullMask, 1));
+      cGeo.setIndex(fullIdx);
+    }
 
     quantizeStaticGeometry(cGeo, { stats: quantStats });
     cGeo.computeBoundingSphere();
@@ -885,6 +1023,7 @@ diffuseColor.a *= vPuddleFade;`
     cMesh.castShadow = false;
     root.add(cMesh);
     terrainChunks.push(cMesh);
+    occluders.push(cMesh);
     disposables.push(cGeo);
   }
 
@@ -896,11 +1035,13 @@ diffuseColor.a *= vPuddleFade;`
     terrainHeightAt: (wx, wz) => track.getTerrainHeight(wx, wz, false).height,
     uvMetersPerTile: biome.terrain.uvMetersPerTile,
     lightBounds,
-    colorAt: (px, _py, pz, lateralFromEdge, out) => {
+    colorAt: (px, _py, pz, _lateralFromEdge, out) => {
       const macro = THREE.MathUtils.clamp(fbm2D(px * 0.018, pz * 0.018, 2), 0, 1);
-      const dirtBlend = 1 - THREE.MathUtils.smoothstep(lateralFromEdge, 0.08, 0.98);
-      out.copy(cPineFloor).lerp(cLushSlope, macro * 0.85);
-      if (dirtBlend > 0.001) out.lerp(cVergeDirt, dirtBlend * 0.9);
+      const biomeGrass = sampleGrassBiome(px, pz);
+      const biomeDirt = 1 - biomeGrass;
+      out.copy(cPineFloor)
+        .lerp(cLushSlope, macro * 0.85 * (0.45 + 0.55 * biomeGrass))
+        .lerp(cVergeDirt, biomeDirt * 0.88);
     },
   });
   root.add(shoulderApronMesh);
@@ -914,50 +1055,130 @@ diffuseColor.a *= vPuddleFade;`
     (wx, wz) => track.getTerrainHeight(wx, wz, false).height
   );
 
-  // 3-band concentric ridged-fBm mountain horizon ring (replaces flat CircleGeometry)
+  const bladeField: InstancedBladeField = createInstancedBladeField({
+    tierConfig: tierCfg,
+    seed: KATBERG_SEED,
+    initialCarPos: track.getSampleAtDistance(RALLY_START_LINE_DIST_M).position,
+    sampleSurface: (wx, wz, out) => {
+      const info = track.getTerrainHeight(wx, wz, false);
+      out.groundY = visualGround.heightAt(wx, wz, info.height + 1.5) ?? info.height;
+      out.roadLatPast = info.roadDist - 3.6;
+      out.waterClear = 1;
+      out.slopeNormalY = 1;
+    },
+  });
+  root.add(bladeField.mesh);
+
+  // Continuous height-matched Afromontane mountain floor extending past camera.far (4000m)
+  // Replaces the old flat-shaded RingGeometry(0.1, discRadius) slab that sliced through valleys.
   const midX = (track.minimapBoundsXZ.minX + track.minimapBoundsXZ.maxX) * 0.5;
   const midZ = (track.minimapBoundsXZ.minZ + track.minimapBoundsXZ.maxZ) * 0.5;
   const spanX = track.minimapBoundsXZ.maxX - track.minimapBoundsXZ.minX;
   const spanZ = track.minimapBoundsXZ.maxZ - track.minimapBoundsXZ.minZ;
-  const discRadius = Math.max(1650, Math.hypot(spanX, spanZ) * 0.62 + 650);
+  const innerHalfX = Math.max(420, spanX * 0.5 + 240);
+  const innerHalfZ = Math.max(420, spanZ * 0.5 + 240);
+  const outerPad = 4200;
+  const warpCoord = (u: number, innerHalf: number): number => {
+    const au = Math.abs(u);
+    const sign = u < 0 ? -1 : 1;
+    const pivot = 0.68;
+    const slope = innerHalf / pivot;
+    if (au <= pivot) return sign * slope * au;
+    const t = (au - pivot) / (1 - pivot);
+    return sign * (slope * au + outerPad * t * t * t);
+  };
 
-  const radialGeo = new THREE.RingGeometry(0.1, discRadius, 160, 14);
-  radialGeo.rotateX(-Math.PI / 2);
-  const rdPos = radialGeo.attributes.position;
-  const rdCols = new Float32Array(rdPos.count * 3);
+  const floorSegs = 148;
+  const floorRowVerts = floorSegs + 1;
+  const floorVertCount = floorRowVerts * floorRowVerts;
+  const fPosArr = new Float32Array(floorVertCount * 3);
+  const fUvArr = new Float32Array(floorVertCount * 2);
+  const fColArr = new Float32Array(floorVertCount * 3);
   const cMtnLow = new THREE.Color().setHex(biome.terrain.mountainLowHex, THREE.SRGBColorSpace);
   const cMtnHigh = new THREE.Color().setHex(biome.terrain.mountainHighHex, THREE.SRGBColorSpace);
-  for (let i = 0; i < rdPos.count; i++) {
-    const lx = rdPos.getX(i);
-    const lz = rdPos.getZ(i);
-    const r = Math.hypot(lx, lz);
-    const t = r / discRadius;
-    const ridge1 = Math.pow(Math.max(0, fbm2D((lx + midX) * 0.0018, (lz + midZ) * 0.0018, 3)), 1.35) * 95;
-    const ridge2 = Math.pow(Math.max(0, fbm2D((lx + midX) * 0.0009 + 11.4, (lz + midZ) * 0.0009 - 7.1, 3)), 1.45) * 145;
-    const bandWeight = THREE.MathUtils.smoothstep(t, 0.34, 0.78);
-    const outerTaper = THREE.MathUtils.smoothstep(t, 0.88, 1.0);
-    const y = THREE.MathUtils.lerp(-22 + ridge1 * 0.55 + ridge2 * bandWeight, -55, outerTaper);
-    rdPos.setY(i, y);
-    cT.copy(cMtnLow).lerp(cMtnHigh, THREE.MathUtils.clamp((y + 15) / 145, 0, 1));
-    rdCols[i * 3] = cT.r;
-    rdCols[i * 3 + 1] = cT.g;
-    rdCols[i * 3 + 2] = cT.b;
+
+  for (let iz = 0; iz <= floorSegs; iz++) {
+    const vz = (iz / floorSegs) * 2 - 1;
+    const wz = midZ + warpCoord(vz, innerHalfZ);
+    for (let ix = 0; ix <= floorSegs; ix++) {
+      const ux = (ix / floorSegs) * 2 - 1;
+      const wx = midX + warpCoord(ux, innerHalfX);
+      const vi = iz * floorRowVerts + ix;
+
+      const info = track.getTerrainHeight(wx, wz, true);
+      let h = info.height;
+      const ridgeBoost =
+        THREE.MathUtils.smoothstep(info.roadDist, 180, 950) *
+        Math.pow(Math.max(0, fbm2D(wx * 0.0012 + 4.1, wz * 0.0012 - 2.3, 3)), 1.35) *
+        72;
+      h += ridgeBoost;
+
+      const fgx = Math.floor(wx / CHUNK_SIZE);
+      const fgz = Math.floor(wz / CHUNK_SIZE);
+      if (activeChunkKeys.has(chunkKey(fgx, fgz))) {
+        // Keep floor well below all active 4m chunks so the 16m border skirts seal cleanly into the outer floor
+        h -= 12.0;
+      }
+
+      fPosArr[vi * 3] = wx;
+      fPosArr[vi * 3 + 1] = h;
+      fPosArr[vi * 3 + 2] = wz;
+      fUvArr[vi * 2] = wx / biome.terrain.uvMetersPerTile;
+      fUvArr[vi * 2 + 1] = wz / biome.terrain.uvMetersPerTile;
+
+      const macro = THREE.MathUtils.clamp(fbm2D(wx * 0.018, wz * 0.018, 2), 0, 1);
+      const distMtnT = THREE.MathUtils.smoothstep(info.roadDist, 160, 720);
+      cT.copy(cPineFloor).lerp(cLushSlope, macro * 0.85);
+      if (distMtnT > 0.001) {
+        const altT = THREE.MathUtils.clamp((h + 15) / 145, 0, 1);
+        cT.lerp(cMtnLow.clone().lerp(cMtnHigh, altT), distMtnT * 0.72);
+      }
+      fColArr[vi * 3] = cT.r;
+      fColArr[vi * 3 + 1] = cT.g;
+      fColArr[vi * 3 + 2] = cT.b;
+    }
   }
-  radialGeo.setAttribute('color', new THREE.BufferAttribute(rdCols, 3));
-  radialGeo.computeVertexNormals();
-  quantizeStaticGeometry(radialGeo, { stats: quantStats });
-  const radialMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+
+  const floorIdx: number[] = [];
+  for (let iz = 0; iz < floorSegs; iz++) {
+    for (let ix = 0; ix < floorSegs; ix++) {
+      const a = iz * floorRowVerts + ix;
+      const b = a + 1;
+      const c = (iz + 1) * floorRowVerts + ix;
+      const d = c + 1;
+      floorIdx.push(a, c, b, b, c, d);
+    }
+  }
+
+  const floorGeo = new THREE.BufferGeometry();
+  floorGeo.setAttribute('position', new THREE.BufferAttribute(fPosArr, 3));
+  floorGeo.setAttribute('uv', new THREE.BufferAttribute(fUvArr, 2));
+  floorGeo.setAttribute('color', new THREE.BufferAttribute(fColArr, 3));
+  floorGeo.setIndex(floorIdx);
+  floorGeo.computeVertexNormals();
+  quantizeStaticGeometry(floorGeo, { stats: quantStats });
+
+  const floorMat = new THREE.MeshStandardMaterial({
+    map: pbr.forestFloor.map,
+    normalMap: pbr.forestFloor.normalMap,
+    normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
+    roughnessMap: pbr.forestFloor.roughnessMap,
+    aoMap: pbr.forestFloor.aoMap,
+    aoMapIntensity: biome.terrain.aoMapIntensity,
     vertexColors: true,
     roughness: 1.0,
     metalness: 0.0,
-    flatShading: true,
+    envMapIntensity: biome.terrain.envMapIntensity,
+    fog: true,
+    side: THREE.FrontSide,
   });
-  const radialDisc = new THREE.Mesh(radialGeo, radialMat);
-  radialDisc.name = 'katberg-radial-horizon';
-  radialDisc.position.set(midX, 0, midZ);
-  root.add(radialDisc);
-  disposables.push(radialGeo, radialMat);
+  applyKatbergTerrainAntiTileAndHeightFog(floorMat, biome.fog.heightBaseY, biome.fog.heightFalloffM);
+  const horizonFloor = new THREE.Mesh(floorGeo, floorMat);
+  horizonFloor.name = 'katberg-horizon-floor';
+  horizonFloor.receiveShadow = false;
+  horizonFloor.castShadow = false;
+  root.add(horizonFloor);
+  disposables.push(floorGeo, floorMat);
 
   // 4. Start Yard Timber Props ONLY (Zero Buildings or Houses!) — upgraded procedural PBR sets
   const barkMat = new THREE.MeshStandardMaterial({
@@ -1435,6 +1656,7 @@ void main() {
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    bladeField.dispose();
     for (const d of disposables) d.dispose();
   };
 
@@ -1456,6 +1678,7 @@ void main() {
     resetWaterRipples: () => {},
     disposeRiverCrossing: () => {},
     disposeEnvironment: dispose,
+    bladeField,
     updateAtmosphere,
     dispose,
     stageSummary,

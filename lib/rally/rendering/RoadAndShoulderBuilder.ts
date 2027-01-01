@@ -9,8 +9,8 @@ export const ROAD_TERRAIN_RECESS_M = 0.16;
 export const ROAD_TERRAIN_RECESS_PAD_M = 0.6;
 export const ROAD_TERRAIN_BLEND_END_M = 4.5;
 
-/** Default horizontal verge taper width (m) on each side of the drivable gravel edge. */
-export const ROAD_VERGE_TAPER_WIDTH_M = 0.95;
+/** Default horizontal verge taper width (m) on each side of the drivable gravel edge (widened +0.9m for alpha feather). */
+export const ROAD_VERGE_TAPER_WIDTH_M = 1.85;
 
 /**
  * 6-column cross-section per side of the seamless grass-shoulder apron:
@@ -35,10 +35,11 @@ export function computeTaperedRoadVergeY(
   endTaperM = 0
 ): number {
   const safeW = Math.max(0.15, vergeWidthM);
-  const blend = THREE.MathUtils.smoothstep(safeW, 0, 1.65);
-  const blended = THREE.MathUtils.lerp(roadEdgeY, skirtTerrainY + endTaperM, blend) - 0.012;
-  const maxDrop = endTaperM !== 0 ? Math.max(0.22, Math.abs(endTaperM)) : Math.min(0.16, safeW * 0.085);
-  return THREE.MathUtils.clamp(blended, roadEdgeY - maxDrop, roadEdgeY + 0.012);
+  const blend = THREE.MathUtils.smoothstep(safeW, 0, 2.2);
+  const liftY = endTaperM !== 0 ? 0 : 0.018;
+  const blended = THREE.MathUtils.lerp(roadEdgeY, skirtTerrainY + endTaperM, blend) + liftY;
+  const maxDrop = endTaperM !== 0 ? Math.max(0.22, Math.abs(endTaperM)) : Math.min(0.18, safeW * 0.095);
+  return THREE.MathUtils.clamp(blended, roadEdgeY - maxDrop, roadEdgeY + 0.028);
 }
 
 /**
@@ -92,6 +93,8 @@ export interface BuildShoulderApronOptions {
   colorAt: (px: number, py: number, pz: number, lateralFromEdge: number, outColor: THREE.Color) => void;
   /** Optional lateral scale for tighter inner-hairpin shoulders (default 1.0). */
   latScaleAt?: (rowIndex: number, side: -1 | 1) => number;
+  /** Optional multiplier (0..1) zeroing grass inside water channels or intersecting road legs. */
+  grassMaskAt?: (px: number, py: number, pz: number, lateralFromEdge: number) => number;
 }
 
 /**
@@ -111,6 +114,7 @@ export function buildTaperedShoulderApron(options: BuildShoulderApronOptions): {
     lightBounds,
     colorAt,
     latScaleAt,
+    grassMaskAt,
   } = options;
 
   const apronCols = SHOULDER_APRON_LAT_OFFSETS.length;
@@ -118,6 +122,8 @@ export function buildTaperedShoulderApron(options: BuildShoulderApronOptions): {
   const apronUvs: number[] = [];
   const apronUv1s: number[] = [];
   const apronColors: number[] = [];
+  const apronLatOffsets: number[] = [];
+  const apronGrassMasks: number[] = [];
   const apronIndices: number[] = [];
   const tmpColor = new THREE.Color();
   const invTile = 1 / Math.max(0.5, uvMetersPerTile);
@@ -161,6 +167,11 @@ export function buildTaperedShoulderApron(options: BuildShoulderApronOptions): {
         );
         colorAt(px, py, pz, off, tmpColor);
         apronColors.push(tmpColor.r, tmpColor.g, tmpColor.b);
+        apronLatOffsets.push(off);
+        const innerFade = THREE.MathUtils.smoothstep(off, -0.05, 0.95);
+        const outerSkirtFade = 1 - THREE.MathUtils.smoothstep(off, 3.85, 5.25);
+        const customMask = grassMaskAt ? grassMaskAt(px, py, pz, off) : 1;
+        apronGrassMasks.push(THREE.MathUtils.clamp(innerFade * outerSkirtFade * customMask, 0, 1));
       }
 
       if (idx < rowCount - 1) {
@@ -187,6 +198,8 @@ export function buildTaperedShoulderApron(options: BuildShoulderApronOptions): {
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(apronUvs, 2));
   geometry.setAttribute('uv1', new THREE.Float32BufferAttribute(apronUv1s, 2));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(apronColors, 3));
+  geometry.setAttribute('aLatOffset', new THREE.Float32BufferAttribute(apronLatOffsets, 1));
+  geometry.setAttribute('aGrassMask', new THREE.Float32BufferAttribute(apronGrassMasks, 1));
   geometry.setIndex(apronIndices);
   geometry.computeVertexNormals();
   geometry.computeBoundingSphere();

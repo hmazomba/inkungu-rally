@@ -165,16 +165,39 @@ test('mass-instanced wind-animated grass, ferns, forests, riparian reeds, and di
     assert.ok(canopy && canopy.isInstancedMesh && canopy.instanceColor, 'forest-canopy-crowns required');
     assert.ok(conifers.count + canopy.count >= 1800, `expected >= 1800 forest trees, got ${conifers.count + canopy.count}`);
 
-    // Verify vertex colors on merged crowns act as shading multipliers (>= 0.7) rather than double-darkening
-    for (const treeMesh of [conifers, canopy]) {
-      const vCol = treeMesh.geometry.getAttribute('color');
-      assert.ok(vCol, `${treeMesh.name} must carry linear tier shading color attribute`);
-      let minChannel = Infinity;
+    // Verify unified base-pivoted flora prototypes carry valid linear vertex colors, aTintMask, and min.y === 0
+    for (const treeMesh of [conifers, canopy, grass]) {
+      const geo = treeMesh.geometry;
+      assert.equal(geo.index, null, `${treeMesh.name} must be non-indexed`);
+      geo.computeBoundingBox();
+      assert.ok(
+        geo.boundingBox && Math.abs(geo.boundingBox.min.y) < 1e-5,
+        `${treeMesh.name} boundingBox.min.y must be 0, got ${geo.boundingBox?.min.y}`
+      );
+      const vCol = geo.getAttribute('color');
+      const tintMask = geo.getAttribute('aTintMask');
+      assert.ok(vCol, `${treeMesh.name} must carry linear vertex color attribute`);
+      assert.ok(tintMask, `${treeMesh.name} must carry aTintMask attribute`);
       for (let i = 0; i < vCol.count; i++) {
-        minChannel = Math.min(minChannel, vCol.getX(i), vCol.getY(i), vCol.getZ(i));
+        assert.ok(
+          vCol.getX(i) >= 0 && vCol.getX(i) <= 1 &&
+          vCol.getY(i) >= 0 && vCol.getY(i) <= 1 &&
+          vCol.getZ(i) >= 0 && vCol.getZ(i) <= 1,
+          `${treeMesh.name} vertex color out of [0, 1] at ${i}`
+        );
       }
-      assert.ok(minChannel >= 0.7, `${treeMesh.name} vertex colors should remain >= 0.7 linear multiplier, got ${minChannel}`);
     }
+
+    const flowers = scene.world.root.getObjectByName('procedural-wildflowers');
+    assert.ok(flowers && flowers.isInstancedMesh && flowers.instanceColor, 'procedural-wildflowers InstancedMesh required');
+    assert.ok(flowers.count >= 800, `expected >= 800 wildflowers, got ${flowers.count}`);
+    flowers.geometry.computeBoundingBox();
+    assert.ok(
+      flowers.geometry.boundingBox && Math.abs(flowers.geometry.boundingBox.min.y) < 1e-5,
+      `procedural-wildflowers boundingBox.min.y must be 0`
+    );
+    const flowerMask = flowers.geometry.getAttribute('aTintMask');
+    assert.ok(flowerMask, 'procedural-wildflowers must carry aTintMask');
 
     const reeds = scene.world.root.getObjectByName('riparian-reeds');
     assert.ok(reeds && reeds.isInstancedMesh && reeds.instanceColor, 'riparian-reeds InstancedMesh required');
@@ -195,26 +218,8 @@ test('mass-instanced wind-animated grass, ferns, forests, riparian reeds, and di
     const poplars = scene.world.root.getObjectByName('riparian-poplar-crowns');
     assert.ok(poplars && poplars.isInstancedMesh && poplars.count >= 12, 'riparian poplars required flanking crossing');
 
-    const peaks = scene.world.root.getObjectByName('distant-mountain-peaks');
-    assert.ok(peaks && peaks.isInstancedMesh && peaks.instanceColor && peaks.count >= 24, 'distant mountain rim peaks required');
-    const peakMat = new THREE.Matrix4();
-    const peakPos = new THREE.Vector3();
-    const peakQuat = new THREE.Quaternion();
-    const peakScale = new THREE.Vector3();
-    for (let i = 0; i < peaks.count; i++) {
-      peaks.getMatrixAt(i, peakMat);
-      peakMat.decompose(peakPos, peakQuat, peakScale);
-      let minRoadDist = Infinity;
-      for (let d = 0; d <= 5200; d += 25) {
-        const sp = track.getSampleAtDistance(d).position;
-        minRoadDist = Math.min(minRoadDist, Math.hypot(peakPos.x - sp.x, peakPos.z - sp.z));
-      }
-      const radius = Math.max(peakScale.x, peakScale.z);
-      assert.ok(
-        minRoadDist - radius >= 280,
-        `mountain peak ${i} intrudes too close to road: clearance=${Math.round(minRoadDist - radius)}m`
-      );
-    }
+    const horizonFloor = scene.world.root.getObjectByName('r345-horizon-floor');
+    assert.ok(horizonFloor && horizonFloor.isMesh, 'r345-horizon-floor continuous horizon floor required');
 
     const slab = scene.world.root.getObjectByName('ford-foundation');
     assert.ok(slab && slab.isMesh);

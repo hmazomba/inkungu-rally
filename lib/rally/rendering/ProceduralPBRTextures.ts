@@ -139,15 +139,14 @@ function buildRoadSet(
       g = g * (1 - rutMask * 0.42) + rutG * (rutMask * 0.42);
       b = b * (1 - rutMask * 0.42) + rutB * (rutMask * 0.42);
 
-      // Feathered shoulders
-      r = r * (1 - shoulderMask * 0.34) + shR * (shoulderMask * 0.34);
-      g = g * (1 - shoulderMask * 0.34) + shG * (shoulderMask * 0.34);
-      b = b * (1 - shoulderMask * 0.34) + shB * (shoulderMask * 0.34);
-
-      // Organic verge moss edge
-      r = r * (1 - mossMask * 0.55) + mR * (mossMask * 0.55);
-      g = g * (1 - mossMask * 0.55) + mG * (mossMask * 0.55);
-      b = b * (1 - mossMask * 0.55) + mB * (mossMask * 0.55);
+      // Soft warm dust shoulders (no baked green stripe so transparent feather reveals real grass)
+      r = r * (1 - shoulderMask * 0.22) + shR * (shoulderMask * 0.22);
+      g = g * (1 - shoulderMask * 0.22) + shG * (shoulderMask * 0.22);
+      b = b * (1 - shoulderMask * 0.22) + shB * (shoulderMask * 0.22);
+      void mR;
+      void mG;
+      void mB;
+      void mossMask;
 
       const off = idx * 4;
       albedo[off] = clampByte(r);
@@ -249,21 +248,23 @@ function buildNeutralTerrainDetailSet(size: number, anisotropy: number, seed: nu
       const clump = periodicFbm2D(u, v, 10, 10, 3, seed + 239);
       const detail = periodicNoise2D(u * 96, v * 96, 96, 96, seed + 251);
 
-      // Neutral-bright value carrier (mean ~206) so vertex biome colors keep exact calibrated brightness
-      const luma = meanByte + (macro - 0.5) * 26 + (clump - 0.5) * 22 + (detail - 0.5) * 24;
+      // Neutral-bright value carrier (mean ~206) with flattened low-frequency macro/clump variance
+      // so tile corners never show square blotches; large-scale variation comes from world-space GLSL fBm.
+      const luma = meanByte + (macro - 0.5) * 5 + (clump - 0.5) * 6 + (detail - 0.5) * 16;
       const off = idx * 4;
-      albedo[off] = clampByte(luma + (clump - 0.5) * 8);
-      albedo[off + 1] = clampByte(luma + (macro - 0.5) * 6);
-      albedo[off + 2] = clampByte(luma - 4 + (detail - 0.5) * 6);
+      const clampNeutral = (val: number) => clampByte(Math.max(meanByte - 14, Math.min(meanByte + 14, val)));
+      albedo[off] = clampNeutral(luma + (clump - 0.5) * 3);
+      albedo[off + 1] = clampNeutral(luma + (macro - 0.5) * 3);
+      albedo[off + 2] = clampNeutral(luma - 2 + (detail - 0.5) * 4);
       albedo[off + 3] = 255;
 
-      heights[idx] = Math.max(0, Math.min(1, 0.5 + (macro - 0.5) * 0.14 + (clump - 0.5) * 0.16 + (detail - 0.5) * 0.22));
-      rough[idx] = Math.max(0.86, Math.min(0.99, 0.94 + (detail - 0.5) * 0.06));
-      ao[idx] = Math.max(0.66, Math.min(1.0, 0.86 + (macro - 0.5) * 0.16 - (1 - detail) * 0.08));
+      heights[idx] = Math.max(0, Math.min(1, 0.5 + (macro - 0.5) * 0.05 + (clump - 0.5) * 0.09 + (detail - 0.5) * 0.20));
+      rough[idx] = Math.max(0.86, Math.min(0.99, 0.94 + (detail - 0.5) * 0.05));
+      ao[idx] = Math.max(0.80, Math.min(0.98, 0.90 + (macro - 0.5) * 0.04 + (clump - 0.5) * 0.04 - (1 - detail) * 0.06));
     }
   }
 
-  // Fine fallen pine needles / grass straw strokes (subtle brightness variance around neutral-bright)
+  // Fine fallen pine needles / grass straw strokes (subtle micro-grain around neutral-bright)
   const strokes = Math.min(Math.round(size * 12), 12000);
   for (let i = 0; i < strokes; i++) {
     let x = rand() * size;
@@ -272,16 +273,16 @@ function buildNeutralTerrainDetailSet(size: number, anisotropy: number, seed: nu
     const len = 3 + rand() * 7;
     const dx = Math.cos(ang);
     const dy = Math.sin(ang);
-    const bright = rand() > 0.45 ? meanByte + 22 : meanByte - 28;
+    const bright = rand() > 0.45 ? meanByte + 12 : meanByte - 14;
     for (let s = 0; s < len; s++) {
       const px = ((Math.round(x) % size) + size) % size;
       const py = ((Math.round(y) % size) + size) % size;
       const idx = py * size + px;
       const off = idx * 4;
-      albedo[off] = clampByte(albedo[off] * 0.65 + bright * 0.35);
-      albedo[off + 1] = clampByte(albedo[off + 1] * 0.65 + bright * 0.35);
-      albedo[off + 2] = clampByte(albedo[off + 2] * 0.65 + (bright - 8) * 0.35);
-      heights[idx] = Math.min(1, heights[idx] + 0.07);
+      albedo[off] = clampByte(albedo[off] * 0.76 + bright * 0.24);
+      albedo[off + 1] = clampByte(albedo[off + 1] * 0.76 + bright * 0.24);
+      albedo[off + 2] = clampByte(albedo[off + 2] * 0.76 + (bright - 4) * 0.24);
+      heights[idx] = Math.min(1, heights[idx] + 0.06);
       x += dx;
       y += dy;
     }
