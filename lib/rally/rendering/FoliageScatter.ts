@@ -515,23 +515,7 @@ export function buildKatbergFoliageScatter(
     fernData.push({ x: fx, y: fy - 0.06, z: fz, s: 0.78 + rand() * 0.92, ry: rand() * Math.PI * 2, col: new THREE.Color().copy(cFernB).lerp(cFernA, rand()) });
   }
 
-  const targetGrass = Math.round(3600 * scale);
-  for (let i = 0; i < targetGrass * 2 && grassData.length < targetGrass; i++) {
-    const dist = rand() * KATBERG_TOTAL_METERS;
-    const s = track.getSampleAtDistance(dist);
-    const hw = s.width * 0.5;
-    const side = i % 2 === 0 ? 1 : -1;
-    const off = hw + 4.2 + Math.pow(rand(), 1.65) * 16.0;
-    const gx = s.position.x + s.right.x * side * off;
-    const gz = s.position.z + s.right.z * side * off;
-    if (!track.isRoadsidePositionClear(gx, gz, 0.35)) continue;
-    if (sampleBiomeMask(gx, gz).dirt01 > 0.62) continue;
-    const gy = sampleGroundY(gx, gz);
-    const pick = rand();
-    grassData.push({ x: gx, y: gy - 0.14, z: gz, s: 0.85 + rand() * 0.92, ry: rand() * Math.PI * 2, col: new THREE.Color().copy(pick < 0.45 ? cGrassB : pick < 0.84 ? cGrassA : cGrassDry) });
-  }
-
-  // Moderate edge-breaking grass tufts across roadHalfWidth - 0.10m .. +1.4m
+  // Moderate edge-breaking grass tufts across roadHalfWidth - 0.08m .. +1.4m (0.20m-0.38m height)
   const targetVergeGrass = Math.round(380 * scale);
   let vergeGrassCount = 0;
   for (let i = 0; i < targetVergeGrass * 4 && vergeGrassCount < targetVergeGrass; i++) {
@@ -539,10 +523,10 @@ export function buildKatbergFoliageScatter(
     const s = track.getSampleAtDistance(dist);
     const hw = s.width * 0.5;
     const side = i % 2 === 0 ? 1 : -1;
-    const off = hw - 0.10 + rand() * 1.50;
+    const off = hw - 0.08 + rand() * 1.48;
     const gx = s.position.x + s.right.x * side * off;
     const gz = s.position.z + s.right.z * side * off;
-    if (!track.isRoadsidePositionClear(gx, gz, -0.12)) continue;
+    if (!track.isRoadsidePositionClear(gx, gz, -0.10)) continue;
     if (sampleBiomeMask(gx, gz).dirt01 > 0.88) continue;
     const gy = sampleGroundY(gx, gz);
     const pick = rand();
@@ -550,7 +534,7 @@ export function buildKatbergFoliageScatter(
       x: gx,
       y: gy - 0.14,
       z: gz,
-      s: 0.38 + rand() * 0.34,
+      s: 0.35 + rand() * 0.18,
       ry: rand() * Math.PI * 2,
       col: new THREE.Color().copy(pick < 0.45 ? cGrassB : pick < 0.82 ? cGrassA : cGrassDry),
     });
@@ -575,7 +559,7 @@ export function buildKatbergFoliageScatter(
         x: gx,
         y: gy - 0.14,
         z: gz,
-        s: 0.48 + rand() * 0.38,
+        s: 0.36 + rand() * 0.18,
         ry: rand() * Math.PI * 2,
         col: new THREE.Color().copy(pick < 0.40 ? cGrassB : pick < 0.80 ? cGrassA : cGrassDry),
       });
@@ -785,7 +769,7 @@ export function buildKatbergFoliageScatter(
     z: g.z,
     rotY: g.ry,
     scaleXZ: g.s,
-    scaleY: g.s * 1.12,
+    scaleY: g.s,
     colorHex: g.col.getHex(),
   }));
   if (grassPoints.length > 0) {

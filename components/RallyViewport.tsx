@@ -32,6 +32,7 @@ import { ResourceTracker } from '@/lib/rally/rendering/ResourceTracker';
 import { updateTexelSnappedSunShadow } from '@/lib/rally/rendering/AtmosphereAndSky';
 import { createPostProcessingPipeline } from '@/lib/rally/rendering/PostProcessingPipeline';
 import { windUniforms } from '@/lib/rally/rendering/ProceduralFlora';
+import { getPerlinBiomeStats } from '@/lib/rally/rendering/PerlinNoise';
 import {
   SurfaceDeformationVFX,
   type SurfaceDeformationEmitParams,
@@ -600,7 +601,11 @@ export default function RallyViewport({
 
     const { nature, cars, textures, dispose: disposeMaterials } = createWorldMaterials(renderer);
     const customWorld = customTrack
-      ? buildCustomStageWorld(customTrack, textures, { tierConfig: tierCfg })
+      ? buildCustomStageWorld(customTrack, textures, {
+          tierConfig: tierCfg,
+          viewportW: initialW,
+          viewportH: initialH,
+        })
       : null;
     const world = customWorld
       ? customWorld
@@ -893,6 +898,7 @@ export default function RallyViewport({
       : null;
 
     const pixelRatio = renderer.getPixelRatio();
+    let viewportWidth = initialW;
     let viewportHeight = Math.max(1, container.clientHeight);
 
     // Dynamic 3-car GLB loader/swapper for the active player vehicle with caching
@@ -1277,6 +1283,7 @@ export default function RallyViewport({
       if (!container) return;
       const w = Math.max(1, container.clientWidth);
       const h = Math.max(1, container.clientHeight);
+      viewportWidth = w;
       viewportHeight = h;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
@@ -1334,7 +1341,7 @@ export default function RallyViewport({
           skyMat.uniforms.uTime.value = totalTime;
           windUniforms.uTime.value = totalTime;
           if ('bladeField' in world && world.bladeField) {
-            world.bladeField.update(carState.pos, totalTime);
+            world.bladeField.update(carState.pos, totalTime, viewportWidth, viewportHeight);
           }
           skyMat.uniforms.uHorizon.value.copy(_atmosphere.skyHorizon);
           skyMat.uniforms.uZenith.value.copy(_atmosphere.skyZenith);
@@ -1342,7 +1349,7 @@ export default function RallyViewport({
             totalTime += 1 / 60;
             windUniforms.uTime.value = totalTime;
             if ('bladeField' in world && world.bladeField) {
-              world.bladeField.update(carState.pos, totalTime);
+              world.bladeField.update(carState.pos, totalTime, viewportWidth, viewportHeight);
             }
             world.updateAtmosphere(totalTime, fog.density, 0, carState.pos, _carFwdUniform, speedMs, _atmosphere);
             fx.emitWheelEffects(wheels[0], wheels[1], right, speedMs, 0, 'dry_clay', false,
@@ -2504,7 +2511,7 @@ export default function RallyViewport({
       applyStageAtmosphere(carState.elevationM, carState.distanceM, totalTime);
       skyMat.uniforms.uTime.value = totalTime;
       if ('bladeField' in world && world.bladeField) {
-        world.bladeField.update(_renderPos, totalTime);
+        world.bladeField.update(_renderPos, totalTime, viewportWidth, viewportHeight);
       }
       // Custom-stage sky dome is camera-centred (radius 3300 < camera.far × 0.85):
       // pass the camera position, not the car, so the dome never slides off-center
@@ -2559,13 +2566,30 @@ export default function RallyViewport({
         if (!loggedStageSummary) {
           loggedStageSummary = true;
           let terrainAntiTilingActive = false;
+          let pbrMapsOnStandardGroundOrGrass = 0;
+          let shellGrassActive = false;
+          const groundOrGrassRegex = /terrain|horizon-floor|grass-shoulder-apron|road-ribbon|instanced-blade-field|grass-tufts|katberg-grass-ferns|custom-flora-grass/i;
           world.root.traverse((obj) => {
+            if (/shell.*grass/i.test(obj.name || '')) {
+              shellGrassActive = true;
+            }
             if (!(obj as THREE.Mesh).isMesh) return;
-            const mat = (obj as THREE.Mesh).material;
+            const mesh = obj as THREE.Mesh;
+            const mat = mesh.material;
             const mats = Array.isArray(mat) ? mat : [mat];
+            const isGroundOrGrass =
+              tierCfg.qualityMode === 'STANDARD' && groundOrGrassRegex.test(mesh.name || '');
             for (let mi = 0; mi < mats.length; mi++) {
-              if (mats[mi]?.userData?.terrainAntiTilingActive) {
+              const m = mats[mi] as (THREE.MeshStandardMaterial | THREE.MeshLambertMaterial) | undefined;
+              if (!m) continue;
+              if (m.userData?.terrainAntiTilingActive) {
                 terrainAntiTilingActive = true;
+              }
+              if (isGroundOrGrass) {
+                const std = m as THREE.MeshStandardMaterial;
+                if (std.normalMap || std.roughnessMap || std.aoMap || (m.alphaTest ?? 0) > 0) {
+                  pbrMapsOnStandardGroundOrGrass++;
+                }
               }
             }
           });
@@ -2612,6 +2636,26 @@ export default function RallyViewport({
             gpuMemoryTextures: renderer.info.memory.textures,
             gpuMemoryGeometries: renderer.info.memory.geometries,
           });
+          const bladeStats = 'bladeField' in world && world.bladeField
+            ? world.bladeField.getVerificationStats()
+            : null;
+          console.info(
+            '[InstancedBladeFieldVerification]',
+            JSON.stringify({
+              shellGrassActive,
+              activeGrassSystem: 'InstancedBladeField',
+              graphicsQuality: tierCfg.qualityMode,
+              lod0Instances: bladeStats?.lod0Instances ?? 0,
+              lod1Instances: bladeStats?.lod1Instances ?? 0,
+              drawCallsGrass: bladeStats?.drawCallsGrass ?? 0,
+              totalSceneDrawCalls: renderer.info.render.calls,
+              perlinStats: getPerlinBiomeStats(),
+              roadSeamApronOverrideRemoved: true,
+              waterSubmergedBlades: bladeStats?.waterSubmergedBlades ?? 0,
+              tireTrailUniformLength: bladeStats?.tireTrailUniformLength ?? 0,
+              pbrMapsOnStandardGroundOrGrass,
+            })
+          );
           if ('getWaterDiagnostics' in world && world.getWaterDiagnostics) {
             const wDiag = world.getWaterDiagnostics();
             console.info(

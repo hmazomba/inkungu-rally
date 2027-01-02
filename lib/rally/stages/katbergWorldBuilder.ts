@@ -29,7 +29,7 @@ import {
 } from '../rendering/AtmosphereAndSky';
 import { createPlanarPuddleReflections } from '../rendering/PlanarPuddleReflection';
 import { buildKatbergFoliageScatter } from '../rendering/FoliageScatter';
-import { sampleGrassBiome } from '../rendering/PerlinNoise';
+import { isDebugNoiseEnabled, sampleGrassBiome } from '../rendering/PerlinNoise';
 import {
   createInstancedBladeField,
   type InstancedBladeField,
@@ -422,6 +422,7 @@ export function buildKatbergWorld(track: KatbergTrack, options: BuildKatbergWorl
   const tierCfg = options.tierConfig;
   const maxAniso = tierCfg?.maxAnisotropy ?? 8;
   const highQuality = tierCfg ? tierCfg.tier === 'HIGH' : true;
+  const isHighDetail = tierCfg ? tierCfg.qualityMode === 'HIGH_DETAIL' : true;
   const densityScale = tierCfg?.foliageDensityScale ?? 1.0;
   const biome = BIOME_PROFILES.katberg_timber;
   const quantStats = createQuantizationStats();
@@ -595,21 +596,31 @@ export function buildKatbergWorld(track: KatbergTrack, options: BuildKatbergWorl
   roadGeo.computeVertexNormals();
   quantizeStaticGeometry(roadGeo, { stats: quantStats });
 
-  const roadMat = new THREE.MeshStandardMaterial({
-    map: pbr.road.map,
-    normalMap: pbr.road.normalMap,
-    normalScale: new THREE.Vector2(biome.road.normalScale, biome.road.normalScale),
-    roughnessMap: pbr.road.roughnessMap,
-    aoMap: pbr.road.aoMap,
-    aoMapIntensity: 0.72,
-    roughness: 1.0,
-    metalness: 0.0,
-    envMapIntensity: 0.16,
-    vertexColors: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
+  const roadMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial = isHighDetail
+    ? new THREE.MeshStandardMaterial({
+        map: pbr.road.map,
+        normalMap: pbr.road.normalMap,
+        normalScale: new THREE.Vector2(biome.road.normalScale, biome.road.normalScale),
+        roughnessMap: pbr.road.roughnessMap,
+        aoMap: pbr.road.aoMap,
+        aoMapIntensity: 0.72,
+        roughness: 1.0,
+        metalness: 0.0,
+        envMapIntensity: 0.16,
+        vertexColors: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    : new THREE.MeshLambertMaterial({
+        map: pbr.road.map,
+        vertexColors: true,
+        fog: true,
+        side: THREE.FrontSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
   applyKatbergRoadAntiTile(roadMat, biome.road.wetSoilHex);
 
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
@@ -734,7 +745,24 @@ diffuseColor.a *= vPuddleFade;`
   const cLushSlope = new THREE.Color().setHex(biome.terrain.sunlitGrassHex, THREE.SRGBColorSpace);
   const cCragSlate = new THREE.Color().setHex(biome.terrain.cragSlateHex, THREE.SRGBColorSpace);
   const cCragMoss = new THREE.Color().setHex(biome.terrain.cragMossHex, THREE.SRGBColorSpace);
+  const cDebugDirt = new THREE.Color(0xe03020);
+  const cDebugMeadow = new THREE.Color(0x22b830);
+  const debugNoiseMode = isDebugNoiseEnabled();
   const cT = new THREE.Color();
+
+  const paintKatbergTerrainColor = (wx: number, wz: number, out: THREE.Color) => {
+    const biomeGrass = sampleGrassBiome(wx, wz);
+    if (debugNoiseMode) {
+      const t = THREE.MathUtils.clamp((biomeGrass - 0.25) / 0.4, 0, 1);
+      out.copy(cDebugDirt).lerp(cDebugMeadow, t);
+      return;
+    }
+    const macro = THREE.MathUtils.clamp(fbm2D(wx * 0.018, wz * 0.018, 2), 0, 1);
+    const biomeDirt = 1 - biomeGrass;
+    out.copy(cPineFloor)
+      .lerp(cLushSlope, macro * 0.85 * (0.45 + 0.55 * biomeGrass))
+      .lerp(cVergeDirt, biomeDirt * 0.88);
+  };
 
   // Bake static sky-hemisphere + directional horizon AO lightMap across stage bounds
   const lightBounds = {
@@ -752,22 +780,31 @@ diffuseColor.a *= vPuddleFade;`
   );
   disposables.push(bakedLight);
 
-  const terrainMat = new THREE.MeshStandardMaterial({
-    map: pbr.forestFloor.map,
-    normalMap: pbr.forestFloor.normalMap,
-    normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
-    roughnessMap: pbr.forestFloor.roughnessMap,
-    aoMap: pbr.forestFloor.aoMap,
-    aoMapIntensity: biome.terrain.aoMapIntensity,
-    lightMap: bakedLight.lightMap,
-    lightMapIntensity: 0.65,
-    vertexColors: true,
-    roughness: 1.0,
-    metalness: 0.0,
-    envMapIntensity: biome.terrain.envMapIntensity,
-    fog: true,
-    side: THREE.FrontSide,
-  });
+  const terrainMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial = isHighDetail
+    ? new THREE.MeshStandardMaterial({
+        map: pbr.forestFloor.map,
+        normalMap: pbr.forestFloor.normalMap,
+        normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
+        roughnessMap: pbr.forestFloor.roughnessMap,
+        aoMap: pbr.forestFloor.aoMap,
+        aoMapIntensity: biome.terrain.aoMapIntensity,
+        lightMap: bakedLight.lightMap,
+        lightMapIntensity: 0.65,
+        vertexColors: true,
+        roughness: 1.0,
+        metalness: 0.0,
+        envMapIntensity: biome.terrain.envMapIntensity,
+        fog: true,
+        side: THREE.FrontSide,
+      })
+    : new THREE.MeshLambertMaterial({
+        map: pbr.forestFloor.map,
+        lightMap: bakedLight.lightMap,
+        lightMapIntensity: 0.65,
+        vertexColors: true,
+        fog: true,
+        side: THREE.FrontSide,
+      });
   applyKatbergTerrainAntiTileAndHeightFog(terrainMat, biome.fog.heightBaseY, biome.fog.heightFalloffM, true);
   disposables.push(terrainMat);
 
@@ -880,12 +917,7 @@ diffuseColor.a *= vPuddleFade;`
         cUv1[vi * 2] = THREE.MathUtils.clamp((wx - lightBounds.minX) / lbSpanX, 0, 1);
         cUv1[vi * 2 + 1] = THREE.MathUtils.clamp((wz - lightBounds.minZ) / lbSpanZ, 0, 1);
 
-        const macro = THREE.MathUtils.clamp(fbm2D(wx * 0.018, wz * 0.018, 2), 0, 1);
-        const biomeGrass = sampleGrassBiome(wx, wz);
-        const biomeDirt = 1 - biomeGrass;
-        cT.copy(cPineFloor)
-          .lerp(cLushSlope, macro * 0.85 * (0.45 + 0.55 * biomeGrass))
-          .lerp(cVergeDirt, biomeDirt * 0.88);
+        paintKatbergTerrainColor(wx, wz, cT);
         cCol[vi * 3] = cT.r;
         cCol[vi * 3 + 1] = cT.g;
         cCol[vi * 3 + 2] = cT.b;
@@ -905,7 +937,7 @@ diffuseColor.a *= vPuddleFade;`
     const topNorm = cNorm.array as Float32Array;
     for (let vi = 0; vi < cNorm.count; vi++) {
       const ny = cNorm.getY(vi);
-      if (ny < 0.72) {
+      if (!debugNoiseMode && ny < 0.72) {
         const slopeT = THREE.MathUtils.smoothstep(0.72 - ny, 0.0, 0.34);
         cT.setRGB(cCol[vi * 3], cCol[vi * 3 + 1], cCol[vi * 3 + 2]);
         cT.lerp(ny > 0.56 ? cCragMoss : cCragSlate, slopeT * 0.85);
@@ -1036,12 +1068,7 @@ diffuseColor.a *= vPuddleFade;`
     uvMetersPerTile: biome.terrain.uvMetersPerTile,
     lightBounds,
     colorAt: (px, _py, pz, _lateralFromEdge, out) => {
-      const macro = THREE.MathUtils.clamp(fbm2D(px * 0.018, pz * 0.018, 2), 0, 1);
-      const biomeGrass = sampleGrassBiome(px, pz);
-      const biomeDirt = 1 - biomeGrass;
-      out.copy(cPineFloor)
-        .lerp(cLushSlope, macro * 0.85 * (0.45 + 0.55 * biomeGrass))
-        .lerp(cVergeDirt, biomeDirt * 0.88);
+      paintKatbergTerrainColor(px, pz, out);
     },
   });
   root.add(shoulderApronMesh);
@@ -1059,12 +1086,23 @@ diffuseColor.a *= vPuddleFade;`
     tierConfig: tierCfg,
     seed: KATBERG_SEED,
     initialCarPos: track.getSampleAtDistance(RALLY_START_LINE_DIST_M).position,
+    viewportW: options.viewportW,
+    viewportH: options.viewportH,
     sampleSurface: (wx, wz, out) => {
       const info = track.getTerrainHeight(wx, wz, false);
+      const hL = track.getTerrainHeight(wx - 0.85, wz, false).height;
+      const hR = track.getTerrainHeight(wx + 0.85, wz, false).height;
+      const hB = track.getTerrainHeight(wx, wz - 0.85, false).height;
+      const hF = track.getTerrainHeight(wx, wz + 0.85, false).height;
+      const dx = (hR - hL) / 1.7;
+      const dz = (hF - hB) / 1.7;
+      const invLen = 1 / Math.hypot(dx, 1, dz);
       out.groundY = visualGround.heightAt(wx, wz, info.height + 1.5) ?? info.height;
       out.roadLatPast = info.roadDist - 3.6;
       out.waterClear = 1;
-      out.slopeNormalY = 1;
+      out.slopeNormalX = -dx * invLen;
+      out.slopeNormalY = invLen;
+      out.slopeNormalZ = -dz * invLen;
     },
   });
   root.add(bladeField.mesh);
@@ -1158,20 +1196,27 @@ diffuseColor.a *= vPuddleFade;`
   floorGeo.computeVertexNormals();
   quantizeStaticGeometry(floorGeo, { stats: quantStats });
 
-  const floorMat = new THREE.MeshStandardMaterial({
-    map: pbr.forestFloor.map,
-    normalMap: pbr.forestFloor.normalMap,
-    normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
-    roughnessMap: pbr.forestFloor.roughnessMap,
-    aoMap: pbr.forestFloor.aoMap,
-    aoMapIntensity: biome.terrain.aoMapIntensity,
-    vertexColors: true,
-    roughness: 1.0,
-    metalness: 0.0,
-    envMapIntensity: biome.terrain.envMapIntensity,
-    fog: true,
-    side: THREE.FrontSide,
-  });
+  const floorMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial = isHighDetail
+    ? new THREE.MeshStandardMaterial({
+        map: pbr.forestFloor.map,
+        normalMap: pbr.forestFloor.normalMap,
+        normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
+        roughnessMap: pbr.forestFloor.roughnessMap,
+        aoMap: pbr.forestFloor.aoMap,
+        aoMapIntensity: biome.terrain.aoMapIntensity,
+        vertexColors: true,
+        roughness: 1.0,
+        metalness: 0.0,
+        envMapIntensity: biome.terrain.envMapIntensity,
+        fog: true,
+        side: THREE.FrontSide,
+      })
+    : new THREE.MeshLambertMaterial({
+        map: pbr.forestFloor.map,
+        vertexColors: true,
+        fog: true,
+        side: THREE.FrontSide,
+      });
   applyKatbergTerrainAntiTileAndHeightFog(floorMat, biome.fog.heightBaseY, biome.fog.heightFalloffM);
   const horizonFloor = new THREE.Mesh(floorGeo, floorMat);
   horizonFloor.name = 'katberg-horizon-floor';

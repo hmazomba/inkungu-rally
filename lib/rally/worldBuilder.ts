@@ -40,7 +40,7 @@ import {
   type ScatterPoint,
 } from './rendering/ProceduralFlora';
 import { sampleBiomeMask } from './rendering/ProceduralNoise';
-import { sampleGrassBiome } from './rendering/PerlinNoise';
+import { isDebugNoiseEnabled, sampleGrassBiome } from './rendering/PerlinNoise';
 import {
   createInstancedBladeField,
   type InstancedBladeField,
@@ -168,7 +168,7 @@ export function buildPlateauRouteCues(track: RallyTrack): PlateauRouteCue[] {
 // World-space variation keeps the long road and repeated rock meshes from tiling visibly.
 // Exported so the custom stage builder's road ribbon gets the SAME gravel detail as R345.
 export function applySurfaceDetail(
-  material: THREE.MeshStandardMaterial,
+  material: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial,
   scale: number,
   strength: number,
   options?: {
@@ -184,6 +184,7 @@ export function applySurfaceDetail(
 ) {
   const wetApronRoughness = options?.wetApronRoughness;
   const hasWetness = wetApronRoughness !== undefined;
+  const isLambert = (material as THREE.MeshLambertMaterial).isMeshLambertMaterial === true;
   void options?.edgeFeather;
   material.onBeforeCompile = (shader) => {
     shader.vertexShader =
@@ -218,14 +219,16 @@ export function applySurfaceDetail(
       float rallyDetail = detailNoise(rallyP) * 0.65 + detailNoise(rallyP * 2.07) * 0.35;
       diffuseColor.rgb *= 1.0 + (rallyDetail - 0.5) * ${strength.toFixed(3)};
     `);
-    shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `
-      #include <roughnessmap_fragment>
-      roughnessFactor = clamp(roughnessFactor + (rallyDetail - 0.5) * 0.12, 0.28, 1.0);
-      ${hasWetness ? `roughnessFactor = max(0.28, mix(roughnessFactor, ${wetApronRoughness.toFixed(2)}, clamp(vRallyWetness, 0.0, 1.0)));` : ''}
-    `);
+    if (!isLambert) {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `
+        #include <roughnessmap_fragment>
+        roughnessFactor = clamp(roughnessFactor + (rallyDetail - 0.5) * 0.12, 0.28, 1.0);
+        ${hasWetness ? `roughnessFactor = max(0.28, mix(roughnessFactor, ${wetApronRoughness.toFixed(2)}, clamp(vRallyWetness, 0.0, 1.0)));` : ''}
+      `);
+    }
   };
   material.customProgramCacheKey = () =>
-    `rally-detail-v2-${scale}-${strength}${hasWetness ? `-wet-${wetApronRoughness}` : ''}`;
+    `rally-detail-v3-${scale}-${strength}${isLambert ? '-lambert' : ''}${hasWetness ? `-wet-${wetApronRoughness}` : ''}`;
   material.needsUpdate = true;
 }
 
@@ -454,6 +457,7 @@ export function buildRallyWorld(
   const tierCfg = options.tierConfig;
   const maxAniso = tierCfg?.maxAnisotropy ?? 8;
   const highQuality = tierCfg ? tierCfg.tier === 'HIGH' : true;
+  const isHighDetail = tierCfg ? tierCfg.qualityMode === 'HIGH_DETAIL' : true;
   const biome = BIOME_PROFILES.alice_hogsback;
   const quantStats = createQuantizationStats();
   const pbr = createKatbergPBRLibrary(42071, {
@@ -627,20 +631,27 @@ export function buildRallyWorld(
   const cDrySoil = new THREE.Color(0x7c5f3d); // Warm dry clay clearing core
   const cWetMud = new THREE.Color(0x3a2317); // Dark wet clay shoreline near Tyhume drift
   const cRiverBed = new THREE.Color(0x49423b); // Submerged cobble/silt tone
+  const cSlabWet = new THREE.Color(0x3a3530);
+  const cDebugDirt = new THREE.Color(0xe03020);
+  const cDebugMeadow = new THREE.Color(0x22b830);
+  const debugNoiseMode = isDebugNoiseEnabled();
   const tmpColor = new THREE.Color();
 
-  for (let i = 0; i < posAttr.count; i++) {
-    const vx = posAttr.getX(i);
-    const vy = posAttr.getY(i);
-    const vz = posAttr.getZ(i);
-    const ny = normAttr.getY(i);
-    const info = infoCache[i];
+  const paintTerrainVertexColor = (
+    vx: number,
+    vy: number,
+    vz: number,
+    ny: number,
+    info: ReturnType<RallyTrack['getTerrainHeight']>,
+    outColor: THREE.Color
+  ) => {
     const s = info.nearestSample;
-
-    const localRoadHalfW =
-      fordWeight(s.distance) > 0.01
-        ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordWeight(s.distance))
-        : 3.6;
+    if (debugNoiseMode) {
+      const b = sampleGrassBiome(vx, vz);
+      const t = THREE.MathUtils.clamp((b - 0.25) / 0.4, 0, 1);
+      outColor.copy(cDebugDirt).lerp(cDebugMeadow, t);
+      return;
+    }
 
     // 1. Sunlit Montane Grassland (#7d9c38 to #567829) blended with Perlin fBm bare-dirt clearings
     const bm = sampleBiomeMask(vx, vz);
@@ -648,15 +659,15 @@ export function buildRallyWorld(
     const biomeDirt = 1 - biomeGrass;
     const grassVar = fbm2D(vx * 0.022, vz * 0.022, 3);
     const sunSlope = THREE.MathUtils.smoothstep(ny, 0.68, 0.94);
-    tmpColor.copy(cRichGrass).lerp(cSunlitGrass, THREE.MathUtils.clamp(grassVar * 0.75 + sunSlope * 0.35, 0, 1));
+    outColor.copy(cRichGrass).lerp(cSunlitGrass, THREE.MathUtils.clamp(grassVar * 0.75 + sunSlope * 0.35, 0, 1));
     if (biomeDirt > 0.01) {
       const soilR = THREE.MathUtils.lerp(cOchreDirt.r, cDrySoil.r, grassVar);
       const soilG = THREE.MathUtils.lerp(cOchreDirt.g, cDrySoil.g, grassVar);
       const soilB = THREE.MathUtils.lerp(cOchreDirt.b, cDrySoil.b, grassVar);
       const dirtBlend = biomeDirt * 0.92;
-      tmpColor.r = THREE.MathUtils.lerp(tmpColor.r, soilR, dirtBlend);
-      tmpColor.g = THREE.MathUtils.lerp(tmpColor.g, soilG, dirtBlend);
-      tmpColor.b = THREE.MathUtils.lerp(tmpColor.b, soilB, dirtBlend);
+      outColor.r = THREE.MathUtils.lerp(outColor.r, soilR, dirtBlend);
+      outColor.g = THREE.MathUtils.lerp(outColor.g, soilG, dirtBlend);
+      outColor.b = THREE.MathUtils.lerp(outColor.b, soilB, dirtBlend);
     }
 
     // 2. Valley & Gully Indigenous Forest (#1b3617 to #2b4d21) + shared biome forest floor
@@ -681,9 +692,9 @@ export function buildRallyWorld(
     const crR = THREE.MathUtils.lerp(cValleyForest.r, cGullyForest.r, forestShade);
     const crG = THREE.MathUtils.lerp(cValleyForest.g, cGullyForest.g, forestShade);
     const crB = THREE.MathUtils.lerp(cValleyForest.b, cGullyForest.b, forestShade);
-    tmpColor.r = THREE.MathUtils.lerp(tmpColor.r, crR, forestMask);
-    tmpColor.g = THREE.MathUtils.lerp(tmpColor.g, crG, forestMask);
-    tmpColor.b = THREE.MathUtils.lerp(tmpColor.b, crB, forestMask);
+    outColor.r = THREE.MathUtils.lerp(outColor.r, crR, forestMask);
+    outColor.g = THREE.MathUtils.lerp(outColor.g, crG, forestMask);
+    outColor.b = THREE.MathUtils.lerp(outColor.b, crB, forestMask);
 
     // 3. Dolerite Crag Mottling (#5e5a54) along steep cliffs (ny < 0.68) & upper escarpments (> 75m) — no sin() horizontal striping
     const steepRock = 1 - THREE.MathUtils.smoothstep(ny, 0.54, 0.70);
@@ -701,9 +712,9 @@ export function buildRallyWorld(
       const rockR = THREE.MathUtils.lerp(cDoleriteDark.r, cDoleriteCrag.r, strataWave);
       const rockG = THREE.MathUtils.lerp(cDoleriteDark.g, cDoleriteCrag.g, strataWave);
       const rockB = THREE.MathUtils.lerp(cDoleriteDark.b, cDoleriteCrag.b, strataWave);
-      tmpColor.r = THREE.MathUtils.lerp(tmpColor.r, rockR, doleriteMask);
-      tmpColor.g = THREE.MathUtils.lerp(tmpColor.g, rockG, doleriteMask);
-      tmpColor.b = THREE.MathUtils.lerp(tmpColor.b, rockB, doleriteMask);
+      outColor.r = THREE.MathUtils.lerp(outColor.r, rockR, doleriteMask);
+      outColor.g = THREE.MathUtils.lerp(outColor.g, rockG, doleriteMask);
+      outColor.b = THREE.MathUtils.lerp(outColor.b, rockB, doleriteMask);
     }
 
     // 4. Distant Forested Peaks (#4d6658 -> #6d848f) along outer flanks
@@ -713,12 +724,10 @@ export function buildRallyWorld(
       const distR = THREE.MathUtils.lerp(cDistantRidge.r, cDistantPeak.r, elevT);
       const distG = THREE.MathUtils.lerp(cDistantRidge.g, cDistantPeak.g, elevT);
       const distB = THREE.MathUtils.lerp(cDistantRidge.b, cDistantPeak.b, elevT);
-      tmpColor.r = THREE.MathUtils.lerp(tmpColor.r, distR, distantBlend * 0.85);
-      tmpColor.g = THREE.MathUtils.lerp(tmpColor.g, distG, distantBlend * 0.85);
-      tmpColor.b = THREE.MathUtils.lerp(tmpColor.b, distB, distantBlend * 0.85);
+      outColor.r = THREE.MathUtils.lerp(outColor.r, distR, distantBlend * 0.85);
+      outColor.g = THREE.MathUtils.lerp(outColor.g, distG, distantBlend * 0.85);
+      outColor.b = THREE.MathUtils.lerp(outColor.b, distB, distantBlend * 0.85);
     }
-
-    // Keep terrain color seamlessly unified directly beneath the alpha-feathered gravel road ribbon
 
     // Wet mud & river-stone shoreline darkening within 0.45m above waterY
     const distFromFord = Math.hypot(vx - track.driftOrigin.x, vz - track.driftOrigin.z);
@@ -730,28 +739,44 @@ export function buildRallyWorld(
         (1 - THREE.MathUtils.smoothstep(rInfo.t, 0.84, 0.96));
       if (riverMask > 0.001) {
         const wetness = 1 - THREE.MathUtils.smoothstep(vy - track.riverSpec.waterY, -0.08, 0.45);
-        tmpColor.lerp(cWetMud, wetness * riverMask * 0.94);
+        outColor.lerp(cWetMud, wetness * riverMask * 0.94);
         const submerged = 1 - THREE.MathUtils.smoothstep(vy - track.riverSpec.waterY, -0.55, -0.1);
-        tmpColor.lerp(cRiverBed, submerged * riverMask * 0.68);
+        outColor.lerp(cRiverBed, submerged * riverMask * 0.68);
       }
     }
 
-    // Causeway concrete darkening: any vertex within 0.18m of water surface gets wet asphalt
-    // roughness so the deck reads as damp concrete, not a glossy mirror.
+    // Causeway concrete darkening
     if (vy <= track.riverSpec.waterY + 0.18 && distFromFord < 62) {
       const rInfo = track.getRiverDistance(vx, vz);
       const onSlab = (1 - THREE.MathUtils.smoothstep(rInfo.dist, track.riverSpec.halfWidth * 0.6, track.riverSpec.halfWidth + 2.5)) *
         THREE.MathUtils.smoothstep(rInfo.t, 0.06, 0.14) *
         (1 - THREE.MathUtils.smoothstep(rInfo.t, 0.86, 0.94));
       if (onSlab > 0.001) {
-        tmpColor.lerp(new THREE.Color(0x3a3530), onSlab * 0.55);
+        outColor.lerp(cSlabWet, onSlab * 0.55);
       }
     }
+  };
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const vx = posAttr.getX(i);
+    const vy = posAttr.getY(i);
+    const vz = posAttr.getZ(i);
+    const ny = normAttr.getY(i);
+    const info = infoCache[i];
+    const s = info.nearestSample;
+
+    const localRoadHalfW =
+      fordWeight(s.distance) > 0.01
+        ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordWeight(s.distance))
+        : 3.6;
+
+    paintTerrainVertexColor(vx, vy, vz, ny, info, tmpColor);
 
     colors[i * 3] = tmpColor.r;
     colors[i * 3 + 1] = tmpColor.g;
     colors[i * 3 + 2] = tmpColor.b;
 
+    const distFromFord = Math.hypot(vx - track.driftOrigin.x, vz - track.driftOrigin.z);
     const latPastRoad = info.roadDist - localRoadHalfW;
     terrainLatOffsets[i] = latPastRoad;
     const roadClear = THREE.MathUtils.smoothstep(latPastRoad, 0.05, 0.95);
@@ -768,21 +793,30 @@ export function buildRallyWorld(
   quantizeStaticGeometry(terrainGeo, { stats: quantStats });
   disposables.push(terrainGeo, pbr, trimAtlas, bakedTerrainLight);
 
-  const terrainMat = new THREE.MeshStandardMaterial({
-    map: pbr.forestFloor.map,
-    normalMap: pbr.forestFloor.normalMap,
-    normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
-    roughnessMap: pbr.forestFloor.roughnessMap,
-    aoMap: pbr.forestFloor.aoMap,
-    aoMapIntensity: biome.terrain.aoMapIntensity,
-    lightMap: bakedTerrainLight.lightMap,
-    lightMapIntensity: 0.65,
-    vertexColors: true,
-    roughness: 1.0,
-    metalness: 0.0,
-    envMapIntensity: biome.terrain.envMapIntensity,
-    flatShading: false,
-  });
+  const terrainMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial = isHighDetail
+    ? new THREE.MeshStandardMaterial({
+        map: pbr.forestFloor.map,
+        normalMap: pbr.forestFloor.normalMap,
+        normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
+        roughnessMap: pbr.forestFloor.roughnessMap,
+        aoMap: pbr.forestFloor.aoMap,
+        aoMapIntensity: biome.terrain.aoMapIntensity,
+        lightMap: bakedTerrainLight.lightMap,
+        lightMapIntensity: 0.65,
+        vertexColors: true,
+        roughness: 1.0,
+        metalness: 0.0,
+        envMapIntensity: biome.terrain.envMapIntensity,
+        flatShading: false,
+      })
+    : new THREE.MeshLambertMaterial({
+        map: pbr.forestFloor.map,
+        lightMap: bakedTerrainLight.lightMap,
+        lightMapIntensity: 0.65,
+        vertexColors: true,
+        fog: true,
+        side: THREE.FrontSide,
+      });
   applyKatbergTerrainAntiTileAndHeightFog(terrainMat, biome.fog.heightBaseY, biome.fog.heightFalloffM, true);
   disposables.push(terrainMat);
 
@@ -865,20 +899,27 @@ export function buildRallyWorld(
     floorGeo.setIndex(fIdx);
     floorGeo.computeVertexNormals();
     quantizeStaticGeometry(floorGeo, { stats: quantStats });
-    const floorMat = new THREE.MeshStandardMaterial({
-      map: pbr.forestFloor.map,
-      normalMap: pbr.forestFloor.normalMap,
-      normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
-      roughnessMap: pbr.forestFloor.roughnessMap,
-      aoMap: pbr.forestFloor.aoMap,
-      aoMapIntensity: biome.terrain.aoMapIntensity,
-      vertexColors: true,
-      roughness: 1.0,
-      metalness: 0.0,
-      envMapIntensity: biome.terrain.envMapIntensity,
-      fog: true,
-      side: THREE.FrontSide,
-    });
+    const floorMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial = isHighDetail
+      ? new THREE.MeshStandardMaterial({
+          map: pbr.forestFloor.map,
+          normalMap: pbr.forestFloor.normalMap,
+          normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
+          roughnessMap: pbr.forestFloor.roughnessMap,
+          aoMap: pbr.forestFloor.aoMap,
+          aoMapIntensity: biome.terrain.aoMapIntensity,
+          vertexColors: true,
+          roughness: 1.0,
+          metalness: 0.0,
+          envMapIntensity: biome.terrain.envMapIntensity,
+          fog: true,
+          side: THREE.FrontSide,
+        })
+      : new THREE.MeshLambertMaterial({
+          map: pbr.forestFloor.map,
+          vertexColors: true,
+          fog: true,
+          side: THREE.FrontSide,
+        });
     applyKatbergTerrainAntiTileAndHeightFog(floorMat, biome.fog.heightBaseY, biome.fog.heightFalloffM);
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.name = 'r345-horizon-floor';
@@ -1036,21 +1077,31 @@ export function buildRallyWorld(
   quantizeStaticGeometry(roadGeo, { stats: quantStats });
   disposables.push(roadGeo);
 
-  const roadMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    map: pbr.road.map,
-    normalMap: pbr.road.normalMap,
-    normalScale: new THREE.Vector2(biome.road.normalScale, biome.road.normalScale),
-    roughnessMap: pbr.road.roughnessMap,
-    aoMap: pbr.road.aoMap,
-    aoMapIntensity: 0.72,
-    roughness: 1.0,
-    metalness: 0.0,
-    envMapIntensity: 0.16,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
+  const roadMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial = isHighDetail
+    ? new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        map: pbr.road.map,
+        normalMap: pbr.road.normalMap,
+        normalScale: new THREE.Vector2(biome.road.normalScale, biome.road.normalScale),
+        roughnessMap: pbr.road.roughnessMap,
+        aoMap: pbr.road.aoMap,
+        aoMapIntensity: 0.72,
+        roughness: 1.0,
+        metalness: 0.0,
+        envMapIntensity: 0.16,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    : new THREE.MeshLambertMaterial({
+        vertexColors: true,
+        map: pbr.road.map,
+        fog: true,
+        side: THREE.FrontSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
   applySurfaceDetail(roadMat, 0.52, 0.28, {
     wetApronRoughness: 0.30,
   });
@@ -1072,27 +1123,12 @@ export function buildRallyWorld(
     terrainHeightAt: (px, pz) => track.getTerrainHeight(px, pz, false).height,
     uvMetersPerTile: biome.terrain.uvMetersPerTile,
     lightBounds: { minX: tMinX, maxX: tMaxX, minZ: tMinZ, maxZ: tMaxZ },
-    colorAt: (px, py, pz, off, apronColColor) => {
-      const biomeDirt = 1 - sampleGrassBiome(px, pz);
-      const grassVar = fbm2D(px * 0.022, pz * 0.022, 3);
-      apronColColor.copy(cRichGrass).lerp(cSunlitGrass, THREE.MathUtils.clamp(grassVar * 0.75 + 0.18, 0, 1));
-      if (biomeDirt > 0.01) {
-        apronColColor.lerp(cOchreDirt, biomeDirt * 0.88);
-      }
-      const distFromFord = Math.hypot(px - track.driftOrigin.x, pz - track.driftOrigin.z);
-      if (distFromFord < 62) {
-        const rInfo = track.getRiverDistance(px, pz);
-        const riverMask =
-          (1 - THREE.MathUtils.smoothstep(rInfo.dist, track.riverSpec.halfWidth * 0.8, track.riverSpec.halfWidth + 8.5)) *
-          THREE.MathUtils.smoothstep(rInfo.t, 0.04, 0.16) *
-          (1 - THREE.MathUtils.smoothstep(rInfo.t, 0.84, 0.96));
-        if (riverMask > 0.001) {
-          const wetness = 1 - THREE.MathUtils.smoothstep(py - track.riverSpec.waterY, -0.08, 0.45);
-          apronColColor.lerp(cWetMud, wetness * riverMask * 0.94);
-          const submerged = 1 - THREE.MathUtils.smoothstep(py - track.riverSpec.waterY, -0.55, -0.1);
-          apronColColor.lerp(cRiverBed, submerged * riverMask * 0.68);
-        }
-      }
+    colorAt: (px, py, pz, _off, apronColColor) => {
+      const info = track.getTerrainHeight(px, pz, false);
+      const hRx = track.getTerrainHeight(px + 0.85, pz, false).height;
+      const hFz = track.getTerrainHeight(px, pz + 0.85, false).height;
+      const ny = 1 / Math.hypot(hRx - py, 0.85, hFz - py);
+      paintTerrainVertexColor(px, py, pz, ny, info, apronColColor);
     },
     grassMaskAt: (px, py, pz) => {
       const distFromFord = Math.hypot(px - track.driftOrigin.x, pz - track.driftOrigin.z);
@@ -1343,9 +1379,18 @@ export function buildRallyWorld(
     tierConfig: tierCfg,
     seed: 351048,
     initialCarPos: track.getSampleAtDistance(RALLY_START_LINE_DIST_M).position,
+    viewportW: options.viewportW,
+    viewportH: options.viewportH,
     sampleSurface: (wx, wz, out) => {
       const info = track.getTerrainHeight(wx, wz, false);
       const groundY = visualGround.heightAt(wx, wz, info.height + 1.5) ?? info.height;
+      const hL = track.getTerrainHeight(wx - 0.85, wz, false).height;
+      const hR = track.getTerrainHeight(wx + 0.85, wz, false).height;
+      const hB = track.getTerrainHeight(wx, wz - 0.85, false).height;
+      const hF = track.getTerrainHeight(wx, wz + 0.85, false).height;
+      const dx = (hR - hL) / 1.7;
+      const dz = (hF - hB) / 1.7;
+      const invLen = 1 / Math.hypot(dx, 1, dz);
       const s = info.nearestSample;
       const fw = fordWeight(s.distance);
       const localHalfW = fw > 0.01 ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fw) : 3.6;
@@ -1355,7 +1400,9 @@ export function buildRallyWorld(
       out.groundY = groundY;
       out.roadLatPast = info.roadDist - localHalfW;
       out.waterClear = inFordWater || !clearYard ? 0 : 1;
-      out.slopeNormalY = 1;
+      out.slopeNormalX = -dx * invLen;
+      out.slopeNormalY = invLen;
+      out.slopeNormalZ = -dz * invLen;
     },
   });
   root.add(bladeField.mesh);
@@ -1612,7 +1659,7 @@ export function buildRallyWorld(
     if (!isClearOfSawmillYards(px, pz, 2.2)) continue;
 
     const info = track.getTerrainHeight(px, pz);
-    if (info.roadDist < s.width * 0.5 + 2.8) continue;
+    if (info.roadDist < Math.max(3.6, s.width * 0.5) + 2.4) continue;
     if (s.zone === 'drift' && Math.hypot(px - driftOrigin.x, pz - driftOrigin.z) < 40 && info.height < track.riverSpec.waterY + 0.5) continue;
 
     // Cluster tall pine plantations (12m-22m) inside shared biome forest macro-zones, gullies & valleys
@@ -1633,7 +1680,7 @@ export function buildRallyWorld(
     const isTallPineZone = bm.pineForest01 > 0.56;
     const targetPineHeightM = isTallPineZone ? 12.0 + rand() * 10.0 : 8.5 + rand() * 6.0;
     const scale = targetPineHeightM / 8.675; // createConiferPrototype top tip ~8.675m
-    if (info.roadDist < s.width * 0.5 + 3.0) continue;
+    if (info.roadDist < Math.max(3.6, s.width * 0.5) + 2.4) continue;
     if (!track.isRoadsidePositionClear(px, pz, 0.72 * Math.min(scale, 1.6), 1.2)) continue;
 
     const exactY = visualGround.heightAt(px, pz, info.height + 1.5) ?? info.height;
@@ -1676,7 +1723,7 @@ export function buildRallyWorld(
       if (d % 20 === 0) {
         const isForest = s.zone === 'forest' || s.zone === 'plateau';
         const side = isForest ? (rand() > 0.5 ? 1 : -1) : 1;
-        const offset = s.width * 0.5 + 2.8 + rand() * 4.2;
+        const offset = Math.max(3.6, s.width * 0.5) + 2.8 + rand() * 4.2;
         const rx = s.position.x + s.right.x * side * offset;
         const rz = s.position.z + s.right.z * side * offset;
         const ry = groundAt(rx, rz);
@@ -1689,7 +1736,12 @@ export function buildRallyWorld(
           sz: 1.2 + rand() * 1.7,
           r: rand() * Math.PI * 2,
         };
-        if (track.isRoadsidePositionClear(rx, rz, Math.max(rock.sx, rock.sz) * 0.7)) rockPositions.push(rock);
+        if (
+          track.getTerrainHeight(rx, rz, false).roadDist >= Math.max(3.6, s.width * 0.5) + 2.4 &&
+          track.isRoadsidePositionClear(rx, rz, Math.max(rock.sx, rock.sz) * 0.7)
+        ) {
+          rockPositions.push(rock);
+        }
       }
     }
 
@@ -1917,52 +1969,12 @@ export function buildRallyWorld(
 
 
 
-  // 3D Wind-Swaying Grass Tufts (3,650 instances, seated flush on VisualGround outside road edge)
+  // Short edge-breaking grass tufts across roadHalfWidth - 0.08m .. +1.4m (0.20m-0.38m height)
   const grassTuftData: { x: number; y: number; z: number; s: number; r: number; col: THREE.Color }[] = [];
   const cGrassSunlit = new THREE.Color(0x6c8d2f);
   const cGrassMid = new THREE.Color(0x476b22);
   const cGrassFern = new THREE.Color(0x28471b);
-  let culledInWaterGrassCount = 0;
-  for (let i = 0; i < 9500 && grassTuftData.length < 3650; i++) {
-    const dist = rand() * STAGE_TOTAL_METERS;
-    const s = track.getSampleAtDistance(dist);
-    const side = i % 2 === 0 ? 1 : -1;
-    const visualHalfW =
-      fordWeight(dist) > 0.01
-        ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordWeight(dist))
-        : 3.6;
-    const offset = visualHalfW + 4.35 + Math.pow(rand(), 1.45) * 115.6;
-    const x = s.position.x + s.right.x * side * offset;
-    const z = s.position.z + s.right.z * side * offset;
-    if (!isClearOfSawmillYards(x, z, 0.8)) continue;
-
-    const info = track.getTerrainHeight(x, z, true);
-    if (info.roadDist < visualHalfW + 4.1) continue;
-    const groundY = visualGround.heightAt(x, z, info.height + 1.5);
-    if (groundY === undefined) continue;
-    // Kill dry grass tufts inside the river channel (terrain below water + 0.22m)
-    // so no mid-water grass shows through the shallow ford.
-    if (Math.hypot(x - driftOrigin.x, z - driftOrigin.z) < 42 && groundY < track.riverSpec.waterY + 0.22) {
-      culledInWaterGrassCount++;
-      continue;
-    }
-    if (sampleBiomeMask(x, z).dirt01 > 0.62) continue;
-
-    const patchRoll = rand();
-    const col = new THREE.Color().copy(
-      patchRoll < 0.42 ? cGrassSunlit : patchRoll < 0.82 ? cGrassMid : cGrassFern
-    );
-    grassTuftData.push({
-      x,
-      y: groundY - 0.03,
-      z,
-      s: 0.72 + rand() * 0.95,
-      r: rand() * Math.PI * 2,
-      col,
-    });
-  }
-
-  // Moderate edge-breaking grass tufts across roadHalfWidth - 0.10m .. +1.4m
+  const culledInWaterGrassCount = 0;
   let vergeTuftCount = 0;
   for (let i = 0; i < 1800 && vergeTuftCount < 380; i++) {
     const dist = rand() * STAGE_TOTAL_METERS;
@@ -1972,13 +1984,13 @@ export function buildRallyWorld(
       fordWeight(dist) > 0.01
         ? THREE.MathUtils.lerp(3.6, s.width * 0.5, fordWeight(dist))
         : 3.6;
-    const offset = visualHalfW - 0.10 + rand() * 1.50;
+    const offset = visualHalfW - 0.08 + rand() * 1.48;
     const x = s.position.x + s.right.x * side * offset;
     const z = s.position.z + s.right.z * side * offset;
     if (!isClearOfSawmillYards(x, z, 0.8)) continue;
 
     const info = track.getTerrainHeight(x, z, true);
-    if (info.roadDist < visualHalfW - 0.12) continue;
+    if (info.roadDist < visualHalfW - 0.10) continue;
     const groundY = visualGround.heightAt(x, z, info.height + 1.5);
     if (groundY === undefined) continue;
     if (Math.hypot(x - driftOrigin.x, z - driftOrigin.z) < 42 && groundY < track.riverSpec.waterY + 0.22) {
@@ -1994,7 +2006,7 @@ export function buildRallyWorld(
       x,
       y: groundY - 0.03,
       z,
-      s: 0.38 + rand() * 0.34,
+      s: 0.35 + rand() * 0.18,
       r: rand() * Math.PI * 2,
       col,
     });
@@ -2073,15 +2085,15 @@ export function buildRallyWorld(
         x: rx,
         y: groundY - 0.03,
         z: rz,
-        s: 0.48 + rand() * 0.38,
+        s: 0.36 + rand() * 0.18,
         r: rand() * Math.PI * 2,
         col,
       });
     }
   }
 
-  const grassPoints: ScatterPoint[] = grassTuftData.map((g, i) => {
-    const sY = g.s * (1.05 + (i % 3) * 0.15);
+  const grassPoints: ScatterPoint[] = grassTuftData.map((g) => {
+    const sY = g.s;
     return {
       x: g.x,
       y: g.y - 0.11, // net -0.14m below VisualGround for steep-slope grounding

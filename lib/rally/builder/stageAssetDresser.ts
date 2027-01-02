@@ -42,7 +42,7 @@ import {
   type ScatterPoint,
 } from '../rendering/ProceduralFlora';
 import { sampleBiomeMask } from '../rendering/ProceduralNoise';
-import { sampleGrassBiome } from '../rendering/PerlinNoise';
+import { isDebugNoiseEnabled, sampleGrassBiome } from '../rendering/PerlinNoise';
 import {
   createInstancedBladeField,
   type InstancedBladeField,
@@ -127,7 +127,7 @@ export interface CustomStageWorldHandles {
   startLights: StartLightsController;
   skyDome: THREE.Mesh;
   skyMat: THREE.ShaderMaterial;
-  roadMaterial: THREE.MeshStandardMaterial;
+  roadMaterial: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
   summary: BuildVerificationSummary;
   biome?: BiomeProfile;
   cullingChunks?: THREE.Object3D[];
@@ -577,7 +577,7 @@ const SKY_FRAG = /* glsl */ `
 export function buildCustomStageWorld(
   track: CustomStageTrack,
   sharedTextures?: WorldTextures,
-  options: { tierConfig?: GraphicsTierConfig } = {}
+  options: { tierConfig?: GraphicsTierConfig; viewportW?: number; viewportH?: number } = {}
 ): CustomStageWorldHandles {
   const root = new THREE.Group();
   root.name = `CustomStage_${track.recipe.id}`;
@@ -594,6 +594,7 @@ export function buildCustomStageWorld(
   const tierCfg = options.tierConfig;
   const maxAniso = tierCfg?.maxAnisotropy ?? 8;
   const highQuality = tierCfg ? tierCfg.tier === 'HIGH' : true;
+  const isHighDetail = tierCfg ? tierCfg.qualityMode === 'HIGH_DETAIL' : true;
   const quantStats = createQuantizationStats();
   const pbr = createKatbergPBRLibrary(track.recipe.seed || 351048, {
     maxAnisotropy: maxAniso,
@@ -1024,23 +1025,33 @@ export function buildCustomStageWorld(
   roadGeo.computeVertexNormals();
   quantizeStaticGeometry(roadGeo, { stats: quantStats });
 
-  const roadMaterial = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    map: pbr.road.map,
-    normalMap: pbr.road.normalMap,
-    normalScale: new THREE.Vector2(biome.road.normalScale, biome.road.normalScale),
-    roughnessMap: pbr.road.roughnessMap,
-    aoMap: pbr.road.aoMap,
-    aoMapIntensity: 0.72,
-    roughness: 1.0,
-    metalness: 0.0,
-    envMapIntensity: 0.16,
-    side: THREE.FrontSide,
-    flatShading: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
+  const roadMaterial: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial = isHighDetail
+    ? new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        map: pbr.road.map,
+        normalMap: pbr.road.normalMap,
+        normalScale: new THREE.Vector2(biome.road.normalScale, biome.road.normalScale),
+        roughnessMap: pbr.road.roughnessMap,
+        aoMap: pbr.road.aoMap,
+        aoMapIntensity: 0.72,
+        roughness: 1.0,
+        metalness: 0.0,
+        envMapIntensity: 0.16,
+        side: THREE.FrontSide,
+        flatShading: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    : new THREE.MeshLambertMaterial({
+        vertexColors: true,
+        map: pbr.road.map,
+        fog: true,
+        side: THREE.FrontSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
   applySurfaceDetail(roadMaterial, 0.52, 0.28);
   const roadMesh = new THREE.Mesh(roadGeo, roadMaterial);
   roadMesh.name = 'custom-road-ribbon';
@@ -1067,24 +1078,75 @@ export function buildCustomStageWorld(
   );
   disposables.push(bakedTerrainLight);
 
-  const terrainMat = new THREE.MeshStandardMaterial({
-    map: pbr.forestFloor.map,
-    normalMap: pbr.forestFloor.normalMap,
-    normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
-    roughnessMap: pbr.forestFloor.roughnessMap,
-    aoMap: pbr.forestFloor.aoMap,
-    aoMapIntensity: biome.terrain.aoMapIntensity,
-    lightMap: bakedTerrainLight.lightMap,
-    lightMapIntensity: 0.65,
-    vertexColors: true,
-    roughness: 1.0,
-    metalness: 0.0,
-    envMapIntensity: biome.terrain.envMapIntensity,
-    fog: true,
-    side: THREE.FrontSide,
-  });
+  const terrainMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial = isHighDetail
+    ? new THREE.MeshStandardMaterial({
+        map: pbr.forestFloor.map,
+        normalMap: pbr.forestFloor.normalMap,
+        normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
+        roughnessMap: pbr.forestFloor.roughnessMap,
+        aoMap: pbr.forestFloor.aoMap,
+        aoMapIntensity: biome.terrain.aoMapIntensity,
+        lightMap: bakedTerrainLight.lightMap,
+        lightMapIntensity: 0.65,
+        vertexColors: true,
+        roughness: 1.0,
+        metalness: 0.0,
+        envMapIntensity: biome.terrain.envMapIntensity,
+        fog: true,
+        side: THREE.FrontSide,
+      })
+    : new THREE.MeshLambertMaterial({
+        map: pbr.forestFloor.map,
+        lightMap: bakedTerrainLight.lightMap,
+        lightMapIntensity: 0.65,
+        vertexColors: true,
+        fog: true,
+        side: THREE.FrontSide,
+      });
   applyKatbergTerrainAntiTileAndHeightFog(terrainMat, biome.fog.heightBaseY, biome.fog.heightFalloffM, true);
   disposables.push(terrainMat);
+
+  const cTFloor = new THREE.Color(biome.terrain.forestFloorHex);
+  const cTGrass = new THREE.Color(biome.terrain.sunlitGrassHex);
+  const cTCragMoss = new THREE.Color(biome.terrain.cragMossHex);
+  const cTVerge = new THREE.Color(biome.terrain.vergeHumusHex);
+  const cTSlate = new THREE.Color(biome.terrain.cragSlateHex);
+  const cTOchreDirt = new THREE.Color(0x9e7d52);
+  const cDebugDirt = new THREE.Color(0xe03020);
+  const cDebugMeadow = new THREE.Color(0x22b830);
+  const debugNoiseMode = isDebugNoiseEnabled();
+
+  const paintCustomTerrainColor = (wx: number, wz: number, out: THREE.Color, lcOverride?: ReturnType<typeof sampleLandcoverAt>): ReturnType<typeof sampleLandcoverAt> => {
+    const lc = lcOverride ?? sampleLandcoverAt(wx, wz);
+    const biomeGrass = sampleGrassBiome(wx, wz);
+    if (debugNoiseMode) {
+      const t = THREE.MathUtils.clamp((biomeGrass - 0.25) / 0.4, 0, 1);
+      out.copy(cDebugDirt).lerp(cDebugMeadow, t);
+      return lc;
+    }
+    const macroNoise = fbm2D(wx * 0.018, wz * 0.018, 2) * 0.5 + 0.5;
+    const microNoise = fbm2D(wx * 0.06, wz * 0.06, 2) * 0.5 + 0.5;
+    const biomeDirt = 1 - biomeGrass;
+    if (lc === 'forest_pine') {
+      out.copy(cTFloor).lerp(cTGrass, microNoise * 0.4);
+    } else if (lc === 'wood_indigenous') {
+      out.copy(cTFloor).lerp(cTCragMoss, microNoise * 0.5);
+    } else if (lc === 'wetland') {
+      out.copy(cTCragMoss);
+    } else if (lc === 'scrub') {
+      out.copy(cTVerge).lerp(cTGrass, microNoise * 0.55);
+    } else if (lc === 'rock_scree') {
+      out.copy(cTSlate).lerp(cTCragMoss, microNoise * 0.35);
+    } else {
+      out.copy(cTFloor).lerp(cTGrass, macroNoise * 0.72);
+    }
+    if (lc !== 'wetland' && lc !== 'rock_scree' && biomeDirt > 0.01) {
+      out.lerp(cTOchreDirt, biomeDirt * 0.86);
+    }
+    const vary = (microNoise - 0.5) * 0.07;
+    out.offsetHSL(0, 0, vary);
+    return lc;
+  };
 
   const CHUNK_SIZE = 128;
   const CHUNK_STEP = 4; // uniform 4m spacing across every corridor chunk -> zero T-junctions, zero cracks, zero spikes!
@@ -1208,28 +1270,7 @@ export function buildCustomStageWorld(
         cUv1[vi * 2] = THREE.MathUtils.clamp((wx - tMinX) / spanX, 0, 1);
         cUv1[vi * 2 + 1] = THREE.MathUtils.clamp((wz - tMinZ) / spanZ, 0, 1);
 
-        const lc = sampleLandcoverAt(wx, wz);
-        const macroNoise = fbm2D(wx * 0.018, wz * 0.018, 2) * 0.5 + 0.5;
-        const microNoise = fbm2D(wx * 0.06, wz * 0.06, 2) * 0.5 + 0.5;
-        const biomeDirt = 1 - sampleGrassBiome(wx, wz);
-        if (lc === 'forest_pine') {
-          _color.setHex(biome.terrain.forestFloorHex).lerp(new THREE.Color(biome.terrain.sunlitGrassHex), microNoise * 0.4);
-        } else if (lc === 'wood_indigenous') {
-          _color.setHex(biome.terrain.forestFloorHex).lerp(new THREE.Color(biome.terrain.cragMossHex), microNoise * 0.5);
-        } else if (lc === 'wetland') {
-          _color.setHex(biome.terrain.cragMossHex);
-        } else if (lc === 'scrub') {
-          _color.setHex(biome.terrain.vergeHumusHex).lerp(new THREE.Color(biome.terrain.sunlitGrassHex), microNoise * 0.55);
-        } else if (lc === 'rock_scree') {
-          _color.setHex(biome.terrain.cragSlateHex).lerp(new THREE.Color(biome.terrain.cragMossHex), microNoise * 0.35);
-        } else {
-          _color.setHex(biome.terrain.forestFloorHex).lerp(new THREE.Color(biome.terrain.sunlitGrassHex), macroNoise * 0.72);
-        }
-        if (lc !== 'wetland' && lc !== 'rock_scree' && biomeDirt > 0.01) {
-          _color.lerp(new THREE.Color(0x9e7d52), biomeDirt * 0.86);
-        }
-        const vary = (microNoise - 0.5) * 0.07;
-        _color.offsetHSL(0, 0, vary);
+        const lc = paintCustomTerrainColor(wx, wz, _color);
         cCol[vi * 3] = _color.r;
         cCol[vi * 3 + 1] = _color.g;
         cCol[vi * 3 + 2] = _color.b;
@@ -1367,9 +1408,6 @@ export function buildCustomStageWorld(
   }
 
   // Seamless UV-mapped grass shoulder apron bridging mitered road edges flush into terrain (skips bridge spans)
-  const cApronFloor = new THREE.Color(biome.terrain.forestFloorHex);
-  const cApronGrass = new THREE.Color(biome.terrain.sunlitGrassHex);
-  const cApronVerge = new THREE.Color(biome.terrain.vergeHumusHex);
   const { mesh: shoulderApronMesh, geometry: shoulderApronGeo } = buildTaperedShoulderApron({
     name: 'grass-shoulder-apron',
     rows: apronRows,
@@ -1384,10 +1422,7 @@ export function buildCustomStageWorld(
       return isInnerTight ? 0.5 : 1.0;
     },
     colorAt: (px, _py, pz, _lateralFromEdge, out) => {
-      const macroNoise = fbm2D(px * 0.018, pz * 0.018, 2) * 0.5 + 0.5;
-      const biomeDirt = 1 - sampleGrassBiome(px, pz);
-      out.copy(cApronFloor).lerp(cApronGrass, macroNoise * 0.72);
-      if (biomeDirt > 0.01) out.lerp(new THREE.Color(0x9e7d52), biomeDirt * 0.86);
+      paintCustomTerrainColor(px, pz, out);
     },
     grassMaskAt: (px, _py, pz) => (track.isRoadsidePositionClear(px, pz, 0.05) ? 1 : 0),
   });
@@ -1500,20 +1535,27 @@ export function buildCustomStageWorld(
   floorGeo.computeVertexNormals();
   quantizeStaticGeometry(floorGeo, { stats: quantStats });
 
-  const floorMat = new THREE.MeshStandardMaterial({
-    map: pbr.forestFloor.map,
-    normalMap: pbr.forestFloor.normalMap,
-    normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
-    roughnessMap: pbr.forestFloor.roughnessMap,
-    aoMap: pbr.forestFloor.aoMap,
-    aoMapIntensity: biome.terrain.aoMapIntensity,
-    vertexColors: true,
-    roughness: 1.0,
-    metalness: 0.0,
-    envMapIntensity: biome.terrain.envMapIntensity,
-    fog: true,
-    side: THREE.FrontSide,
-  });
+  const floorMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial = isHighDetail
+    ? new THREE.MeshStandardMaterial({
+        map: pbr.forestFloor.map,
+        normalMap: pbr.forestFloor.normalMap,
+        normalScale: new THREE.Vector2(biome.terrain.normalScale, biome.terrain.normalScale),
+        roughnessMap: pbr.forestFloor.roughnessMap,
+        aoMap: pbr.forestFloor.aoMap,
+        aoMapIntensity: biome.terrain.aoMapIntensity,
+        vertexColors: true,
+        roughness: 1.0,
+        metalness: 0.0,
+        envMapIntensity: biome.terrain.envMapIntensity,
+        fog: true,
+        side: THREE.FrontSide,
+      })
+    : new THREE.MeshLambertMaterial({
+        map: pbr.forestFloor.map,
+        vertexColors: true,
+        fog: true,
+        side: THREE.FrontSide,
+      });
   applyKatbergTerrainAntiTileAndHeightFog(floorMat, biome.fog.heightBaseY, biome.fog.heightFalloffM);
   const floorMesh = new THREE.Mesh(floorGeo, floorMat);
   floorMesh.name = 'custom-horizon-floor';
@@ -1727,15 +1769,26 @@ export function buildCustomStageWorld(
     tierConfig: tierCfg,
     seed: track.recipe.seed || 351048,
     initialCarPos: track.getSampleAtDistance(RALLY_START_LINE_DIST_M).position,
+    viewportW: options.viewportW,
+    viewportH: options.viewportH,
     sampleSurface: (wx, wz, out) => {
       const info = track.getTerrainHeight(wx, wz, false);
+      const hL = track.getTerrainHeight(wx - 0.85, wz, false).height;
+      const hR = track.getTerrainHeight(wx + 0.85, wz, false).height;
+      const hB = track.getTerrainHeight(wx, wz - 0.85, false).height;
+      const hF = track.getTerrainHeight(wx, wz + 0.85, false).height;
+      const dx = (hR - hL) / 1.7;
+      const dz = (hF - hB) / 1.7;
+      const invLen = 1 / Math.hypot(dx, 1, dz);
       const tProj = track.projectXZ(wx, wz);
       const roadClearAll = isClearOfAllRoads(wx, wz, 0.05);
       const lc = sampleLandcoverAt(wx, wz);
       out.groundY = visualGround.heightAt(wx, wz, info.height + 1.5) ?? info.height;
       out.roadLatPast = roadClearAll ? Math.abs(tProj.lateral) - tProj.sample.width * 0.5 : -1.0;
       out.waterClear = lc === 'rock_scree' ? 0.15 : 1.0;
-      out.slopeNormalY = 1;
+      out.slopeNormalX = -dx * invLen;
+      out.slopeNormalY = invLen;
+      out.slopeNormalZ = -dz * invLen;
     },
   });
   root.add(bladeField.mesh);
@@ -2178,7 +2231,6 @@ export function buildCustomStageWorld(
   const boulderMatrices: THREE.Matrix4[] = [];
   const fenceMatrices: THREE.Matrix4[] = [];
   const parapetMatrices: THREE.Matrix4[] = [];
-  const grassMatrices: THREE.Matrix4[] = [];
   const osmFlowerPalette = [0xfff8e7, 0xf6d55c, 0xc7a4ff, 0xf29cb8, 0x9ad1f5, 0xffb36b];
   const osmPineDark = new THREE.Color(0xb8c8b0);
   const osmPineLight = new THREE.Color(0xf2f7e8);
@@ -2397,21 +2449,7 @@ export function buildCustomStageWorld(
       }
       case 'grass': {
         if (sampleBiomeMask(inst.x, inst.z).dirt01 > 0.62) break;
-        // Keep foreground grass low, soft and deeply grounded (net -0.14m below triangle)
-        const gsY = THREE.MathUtils.clamp(inst.scaleY * 0.92, 0.78, 1.18);
-        const gsXZ = THREE.MathUtils.clamp(inst.scaleXZ * 0.85, 0.72, 1.12);
         const gY = inst.y - 0.09; // inst.y already has -0.05m tuck -> -0.14m total
-        placePropMatrix(grassMatrices, inst.x, gY, inst.z, inst.rotY, gsXZ, gsY, gsXZ);
-        tmpOsmColor.copy(osmGrassDark).lerp(osmGrassLight, rand());
-        grassPoints.push({
-          x: inst.x,
-          y: gY,
-          z: inst.z,
-          rotY: inst.rotY,
-          scaleXZ: gsXZ,
-          scaleY: gsY,
-          colorHex: tmpOsmColor.getHex(),
-        });
         // Add triangle-grounded wildflowers clustered naturally near roadside grass
         if (rand() < 0.36 && isClearOfAllRoads(inst.x, inst.z, 0.35)) {
           const ang = rand() * Math.PI * 2;
@@ -2432,7 +2470,6 @@ export function buildCustomStageWorld(
             colorHex: osmFlowerPalette[Math.floor(rand() * osmFlowerPalette.length)],
           });
         }
-        counts.grassTufts++;
         break;
       }
     }
@@ -2542,7 +2579,7 @@ export function buildCustomStageWorld(
   applyFoliageWindShader(reedMat, foliageTime, 0.18, 1.3);
   makeInstanced(createGrassTuftGeometry(), reedMat, reedMatrices, false, true);
 
-  // Moderate edge-breaking grass tufts across roadHalfWidth - 0.10m .. +1.4m
+  // Short edge-breaking grass tufts across roadHalfWidth - 0.08m .. +1.4m (0.20m-0.38m height)
   const targetVergeGrass = Math.min(420, Math.round(cond.totalLengthM * 0.28));
   let vergeGrassCount = 0;
   for (let i = 0; i < targetVergeGrass * 4 && vergeGrassCount < targetVergeGrass; i++) {
@@ -2550,25 +2587,25 @@ export function buildCustomStageWorld(
     const sp = track.getSampleAtDistance(dist);
     const hw = sp.width * 0.5;
     const side = i % 2 === 0 ? 1 : -1;
-    const off = hw - 0.10 + rand() * 1.50;
+    const off = hw - 0.08 + rand() * 1.48;
     const gx = sp.position.x + sp.right.x * side * off;
     const gz = sp.position.z + sp.right.z * side * off;
-    if (!track.isRoadsidePositionClear(gx, gz, -0.12) || !isClearOfAllRoads(gx, gz, -0.12)) continue;
+    if (!track.isRoadsidePositionClear(gx, gz, -0.10) || !isClearOfAllRoads(gx, gz, -0.10)) continue;
     if (sampleBiomeMask(gx, gz).dirt01 > 0.88) continue;
     const gy = groundAt(gx, gz);
-    const gsXZ = 0.38 + rand() * 0.34;
-    const gsY = 0.36 + rand() * 0.32;
+    const gs = 0.35 + rand() * 0.18;
     tmpOsmColor.copy(osmGrassDark).lerp(osmGrassLight, rand());
     grassPoints.push({
       x: gx,
       y: gy - 0.14,
       z: gz,
       rotY: rand() * Math.PI * 2,
-      scaleXZ: gsXZ,
-      scaleY: gsY,
+      scaleXZ: gs,
+      scaleY: gs,
       colorHex: tmpOsmColor.getHex(),
     });
     vergeGrassCount++;
+    counts.grassTufts++;
   }
 
   // Small angular shoulder pebbles (0.04m..0.11m, castShadow=false) breaking the feathered gravel rim
@@ -2628,18 +2665,18 @@ export function buildCustomStageWorld(
       if (!track.isRoadsidePositionClear(gx, gz, 0.05) || !isClearOfAllRoads(gx, gz, 0.05)) continue;
       if (sampleBiomeMask(gx, gz).dirt01 > 0.85) continue;
       const gy = groundAt(gx, gz);
-      const gsXZ = 0.48 + rand() * 0.38;
-      const gsY = 0.42 + rand() * 0.36;
+      const gs = 0.36 + rand() * 0.18;
       tmpOsmColor.copy(osmGrassDark).lerp(osmGrassLight, rand());
       grassPoints.push({
         x: gx,
         y: gy - 0.14,
         z: gz,
         rotY: rand() * Math.PI * 2,
-        scaleXZ: gsXZ,
-        scaleY: gsY,
+        scaleXZ: gs,
+        scaleY: gs,
         colorHex: tmpOsmColor.getHex(),
       });
+      counts.grassTufts++;
     }
   }
 

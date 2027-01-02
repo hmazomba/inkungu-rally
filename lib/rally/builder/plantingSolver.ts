@@ -478,7 +478,7 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
     const probeR = canopyR + 12;
     const road = clearance.minDistanceTo(tx, tz, probeR);
     if (road.kind === 'road' || road.kind === 'spur') {
-      const need = road.halfWidth + Math.max(metrics.trunkRadius + 2.2, canopyR + 1.2);
+      const need = road.halfWidth + Math.max(2.4, metrics.trunkRadius + 2.2, canopyR + 1.2);
       if (road.dist < need) {
         rejected.tooCloseToRoadOrHairpin++;
         return null;
@@ -675,15 +675,15 @@ export function runPlantingSolver(opts: PlantingSolverOptions): {
 
       // Sparse roadside boulders & crags (independent of tree slot).
       if (rand() < 0.28 * density) {
-        const bx = s.x + s.rx * side * (s.halfWidth + 1.8 + rand() * 14);
-        const bz = s.z + s.rz * side * (s.halfWidth + 1.8 + rand() * 14);
+        const bx = s.x + s.rx * side * (s.halfWidth + 2.4 + rand() * 14);
+        const bz = s.z + s.rz * side * (s.halfWidth + 2.4 + rand() * 14);
         if (bx < plantMinX || bx > plantMaxX || bz < plantMinZ || bz > plantMaxZ) {
           rejected.outOfTerrainBounds++;
           continue;
         }
         const bs = 0.85 + rand() * 1.45;
         const bRoad = clearance.minDistanceTo(bx, bz, bs + 10);
-        if ((bRoad.kind === 'road' || bRoad.kind === 'spur') && bRoad.dist < bRoad.halfWidth + bs * 0.65 + 1.4) {
+        if ((bRoad.kind === 'road' || bRoad.kind === 'spur') && bRoad.dist < bRoad.halfWidth + Math.max(2.4, bs * 0.65 + 1.4)) {
           rejected.tooCloseToRoadOrHairpin++;
           continue;
         }

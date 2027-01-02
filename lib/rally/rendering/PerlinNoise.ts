@@ -59,7 +59,7 @@ export function perlin2D(x: number, y: number): number {
   return x1 * (1 - v) + x2 * v;
 }
 
-/** Multi-octave 2D gradient Perlin fBm returning signed values in ~[-0.7, +0.7]. */
+/** Multi-octave 2D gradient Perlin fBm returning signed values in ~[-0.5, +0.5]. */
 export function perlinFbm(x: number, y: number, octaves = 3): number {
   let sum = 0;
   let amp = 0.55;
@@ -75,17 +75,35 @@ export function perlinFbm(x: number, y: number, octaves = 3): number {
 }
 
 /**
- * Shared domain-warped 2D Perlin biome mask driving BOTH terrain vertex coloring
- * and the car-following instanced 3D grass blade field:
- * - 0 = bare ochre dirt clearing
- * - 1 = dense lush olive meadow
+ * Shared domain-warped 2D Perlin biome mask driving terrain vertex coloring,
+ * grass height/density, shrubs, and verge breakup:
+ * Normalized from [-0.45, 0.45] -> [0, 1] (zero harsh binary clip):
+ * - < 0.25: bare ochre dirt clearing
+ * - > 0.65: dense lush olive meadow
  */
 export function sampleGrassBiome(x: number, z: number): number {
-  const wx = x * 0.024 + perlinFbm(x * 0.011 + 17.3, z * 0.011 - 9.1, 2) * 1.45;
-  const wz = z * 0.024 + perlinFbm(x * 0.011 - 23.7, z * 0.011 + 31.4, 2) * 1.45;
-  const v = 0.5 + 0.72 * perlinFbm(wx, wz, 3);
-  const t = Math.max(0, Math.min(1, (v - 0.36) / (0.64 - 0.36)));
-  return t * t * (3 - 2 * t);
+  const wx = x * 0.022 + perlinFbm(x * 0.011 + 17.3, z * 0.011 - 9.1, 2) * 1.45;
+  const wz = z * 0.022 + perlinFbm(x * 0.011 - 23.7, z * 0.011 + 31.4, 2) * 1.45;
+  const raw = perlinFbm(wx, wz, 3);
+  const n = (raw + 0.45) / 0.9;
+  return n < 0 ? 0 : n > 1 ? 1 : n;
+}
+
+/** Returns true when `?debugNoise=1` is present in the browser URL to visualize bare-dirt vs meadow patches. */
+export function isDebugNoiseEnabled(): boolean {
+  if (typeof window === 'undefined' || !window.location?.search) return false;
+  try {
+    return new URLSearchParams(window.location.search).get('debugNoise') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export interface PerlinBiomeStats {
+  min: number;
+  max: number;
+  dirtFraction: number;
+  meadowFraction: number;
 }
 
 export interface PerlinSelfTestResult {
@@ -93,6 +111,7 @@ export interface PerlinSelfTestResult {
   perlinMax: number;
   biomeMin: number;
   biomeMax: number;
+  dirtFraction: number;
   meadowFraction: number;
 }
 
@@ -101,18 +120,20 @@ export function runPerlinSelfTest(): PerlinSelfTestResult {
   let perlinMax = -Infinity;
   let biomeMin = Infinity;
   let biomeMax = -Infinity;
+  let dirtHits = 0;
   let meadowHits = 0;
   let total = 0;
 
-  for (let gz = -180; gz <= 180; gz += 12) {
-    for (let gx = -180; gx <= 180; gx += 12) {
+  for (let gz = -480; gz <= 480; gz += 12) {
+    for (let gx = -480; gx <= 480; gx += 12) {
       const p = perlin2D(gx * 0.037, gz * 0.037);
       const b = sampleGrassBiome(gx, gz);
       if (p < perlinMin) perlinMin = p;
       if (p > perlinMax) perlinMax = p;
       if (b < biomeMin) biomeMin = b;
       if (b > biomeMax) biomeMax = b;
-      if (b > 0.5) meadowHits++;
+      if (b < 0.25) dirtHits++;
+      if (b > 0.65) meadowHits++;
       total++;
     }
   }
@@ -120,10 +141,24 @@ export function runPerlinSelfTest(): PerlinSelfTestResult {
   return {
     perlinMin,
     perlinMax,
-    biomeMin,
-    biomeMax,
-    meadowFraction: total > 0 ? meadowHits / total : 0,
+    biomeMin: Number(biomeMin.toFixed(4)),
+    biomeMax: Number(biomeMax.toFixed(4)),
+    dirtFraction: Number((total > 0 ? dirtHits / total : 0).toFixed(4)),
+    meadowFraction: Number((total > 0 ? meadowHits / total : 0).toFixed(4)),
   };
+}
+
+let _cachedStats: PerlinBiomeStats | null = null;
+export function getPerlinBiomeStats(): PerlinBiomeStats {
+  if (_cachedStats) return _cachedStats;
+  const res = runPerlinSelfTest();
+  _cachedStats = {
+    min: res.biomeMin,
+    max: res.biomeMax,
+    dirtFraction: res.dirtFraction,
+    meadowFraction: res.meadowFraction,
+  };
+  return _cachedStats;
 }
 
 let _selfTestLogged = false;
@@ -134,7 +169,7 @@ if (!_selfTestLogged) {
     console.info(
       `[PerlinNoise] self-test perlin2D=[${res.perlinMin.toFixed(3)}, ${res.perlinMax.toFixed(3)}] ` +
         `sampleGrassBiome=[${res.biomeMin.toFixed(3)}, ${res.biomeMax.toFixed(3)}] ` +
-        `meadow=${(res.meadowFraction * 100).toFixed(1)}%`
+        `dirt=${(res.dirtFraction * 100).toFixed(1)}% meadow=${(res.meadowFraction * 100).toFixed(1)}%`
     );
   }
 }
